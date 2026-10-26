@@ -35,7 +35,10 @@
 
 | 改动 | 位置 | 状态 |
 |---|---|---|
-| fork 规范文档 | `AGENTS.md`（重构为唯一权威）、`CLAUDE.md`（改为指针）、`docs/fork/*` | 已落盘 |
+| fork 规范文档 | `AGENTS.md`（重构为唯一权威）、`CLAUDE.md`（改为指针）、`docs/fork/*` | 已落盘（12a4a6dc） |
+| CLI 数据外发斩断 | sync.js/serve.js/init.js/cli.js/bin/status/doctor/diagnostics | 代码完成+测试通过（16ac2e60/e6176de0/后续修正） |
+| local-api 云端点切除 | local-api.js 3699→2356 行；runtime-config 恒空；local-sync 纯本地版 | 代码完成+测试通过 |
+| WebDAV 同步核心 | src/lib/webdav/* + src/lib/sync-store/* + serve 接入 + /api/webdav/* | 代码完成；模拟双设备 5/5 通过（cfbdd832/e6176de0） |
 
 ### 3.2 计划中（按里程碑，详见 STATUS.md）
 
