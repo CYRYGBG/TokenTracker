@@ -44,7 +44,7 @@
 |---|---|---|
 | 2026-10-26 | 上游基线 `npm test` @ `b7ae2660` | 4396 tests / 4376 pass；真实失败仅 local-device-token-cache（云功能，后删） |
 | 2026-10-26 | M2 中期 | 3688 / 3669 pass，3 失败（后修 2） |
-| 2026-10-26 | M2 收尾全量（最终轮结果见提交后日志） | 预期：除 `native-qa-server`（基线即失败的重沙箱测试）外全绿 |
+| 2026-10-26 | **M2 收尾全量**（@ `52b9a302`） | **3688 tests / 3671 pass / 1 fail / 16 skip**；唯一失败 `native-qa-server`（上游基线即失败，环境相关，非 fork 引入） |
 
 ## 下一步（按优先级）
 
@@ -66,7 +66,7 @@
 - `test/native-qa-server.test.js`：上游基线即失败（90 秒重沙箱隔离测试，环境相关），非 fork 引入；记录在案，不为此改动。
 - dashboard 未手术前：云页面 UI 仍在但后端端点已 404（fail-closed，无数据出站）；正式移除在 M2c。
 - WebDAV 同步当前只覆盖 buckets/projects 两类文档；sessions 明细与 prefs（隐藏/别名/自定义价格）文档类型设计已定（SYNC_DESIGN §3.3/3.5）但实现排期在 M3。
-- 全量最终轮测试结果待落盘后回填本表（见 /tmp/tt-final.log）。
+- /tmp/tt-final.log 已回填至上方测试记录表。
 
 ## 已作出的实现决策（默认，可被用户推翻）
 
