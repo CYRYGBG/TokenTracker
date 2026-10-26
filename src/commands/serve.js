@@ -256,6 +256,28 @@ async function cmdServe(argv) {
       process.stdout.write(`Background local sync warning: ${e?.message || e}\n`),
   });
 
+  // Fork WebDAV sync runs inside this serve process (docs/fork
+  // /SYNC_DESIGN.md §5): change-detection export/import on a minutes cadence,
+  // with backoff and an auth-failure pause. Leaving the dashboard window open
+  // is not required — only this process staying alive (status bar / tray).
+  let webdavStop = null;
+  try {
+    const { getOrCreateMachineId } = require("../lib/machine-id");
+    const { createWebdavScheduler, webdavDirFor } = require("../lib/webdav/scheduler");
+    const { loadWebdavPassword } = require("../lib/webdav/credential-store");
+    const { readJson } = require("../lib/fs");
+    const { trackerDir: serveTrackerDir } = await resolveTrackerPaths();
+    const scheduler = createWebdavScheduler({
+      trackerDir: serveTrackerDir,
+      loadPassword: async ({ username }) => loadWebdavPassword({ username, trackerDir: serveTrackerDir }),
+      getConfig: async () => readJson(path.join(webdavDirFor(serveTrackerDir), "config.json"), null),
+      machineIdProvider: async () => getOrCreateMachineId(path.join(serveTrackerDir, "queue.jsonl")),
+    });
+    webdavStop = scheduler.start();
+  } catch (e) {
+    process.stdout.write(`WebDAV sync disabled (${e?.message || e})\n`);
+  }
+
   server.on("error", (e) => {
     process.stderr.write(`Server error: ${e.message}\n`);
     process.exitCode = 1;
@@ -265,6 +287,7 @@ async function cmdServe(argv) {
   const shutdown = () => {
     process.stdout.write("\nShutting down...\n");
     nativeBackgroundSync?.stop();
+    webdavStop?.();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 3000);
   };

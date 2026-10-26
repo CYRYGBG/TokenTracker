@@ -990,8 +990,141 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     return hasAllowedLoopbackOrigin(req?.headers || {});
   }
 
+  // --- WebDAV fork sync (docs/fork/SYNC_DESIGN.md) --------------------------
+  const webdavConfigPath = path.join(trackerDataDir, "webdav", "config.json");
+  function readWebdavConfigSync() {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(webdavConfigPath, "utf8"));
+      return parsed && typeof parsed === "object" ? parsed : null;
+    } catch { return null; }
+  }
+  async function writeWebdavConfig(next) {
+    fs.mkdirSync(path.dirname(webdavConfigPath), { recursive: true });
+    fs.writeFileSync(webdavConfigPath, JSON.stringify(next, null, 2), { encoding: "utf8", mode: 0o600 });
+  }
+  let webdavSchedulerInstance = null;
+  function getWebdavScheduler() {
+    if (!webdavSchedulerInstance) {
+      const { createWebdavScheduler } = require("./webdav/scheduler");
+      const { loadWebdavPassword } = require("./webdav/credential-store");
+      webdavSchedulerInstance = createWebdavScheduler({
+        trackerDir,
+        loadPassword: async ({ username }) => loadWebdavPassword({ username, trackerDir }),
+        getConfig: async () => readWebdavConfigSync(),
+        machineIdProvider: async () => getOrCreateMachineId(qp),
+      });
+    }
+    return webdavSchedulerInstance;
+  }
+  async function webdavStatusSummary() {
+    const scheduler = getWebdavScheduler();
+    void scheduler; // scheduler instance created lazily; summary reads files only
+    const config = readWebdavConfigSync();
+    const { loadWebdavPassword } = require("./webdav/credential-store");
+    const credentialPresent = Boolean(
+      config?.username && await loadWebdavPassword({ username: config.username, trackerDir }),
+    );
+    return {
+      config: config ? {
+        url: config.url || null,
+        username: config.username || null,
+        directory: config.directory || "tokentracker-fork",
+        device_name: config.device_name || null,
+        enabled: config.enabled !== false,
+        interval_minutes: Number(config.interval_minutes) || 5,
+      } : null,
+      credential_present: credentialPresent,
+      machine_id: getOrCreateMachineId(qp),
+    };
+  }
+
   return async function handleLocalApi(req, res, url) {
     const p = url.pathname;
+    if (p === "/api/webdav/config") {
+      if (!isAuthorizedLocalMutation(req)) { json(res, { code: "unauthorized" }, 401); return true; }
+      try {
+        if (req.method === "GET") {
+          json(res, await webdavStatusSummary());
+        } else if (req.method === "PUT") {
+          const body = JSON.parse((await readBodyLimited(req, 64 * 1024)).toString("utf8"));
+          const current = readWebdavConfigSync() || {};
+          const next = {
+            ...current,
+            url: typeof body.url === "string" ? body.url.trim() : current.url || "",
+            username: typeof body.username === "string" ? body.username.trim() : current.username || "",
+            directory: typeof body.directory === "string" && body.directory.trim()
+              ? body.directory.trim() : current.directory || "tokentracker-fork",
+            device_name: typeof body.device_name === "string" ? body.device_name.trim() : current.device_name || null,
+            enabled: typeof body.enabled === "boolean" ? body.enabled : current.enabled !== false,
+            interval_minutes: Number(body.interval_minutes) > 0 ? Number(body.interval_minutes) : current.interval_minutes || 5,
+          };
+          if (typeof body.password === "string" && body.password.length > 0) {
+            const { saveWebdavPassword, clearWebdavPassword } = require("./webdav/credential-store");
+            if (body.password === "__clear__") {
+              await clearWebdavPassword({ username: next.username, trackerDir });
+            } else {
+              await saveWebdavPassword({ username: next.username, password: body.password, trackerDir });
+            }
+          }
+          await writeWebdavConfig(next);
+          json(res, await webdavStatusSummary());
+        } else json(res, { code: "method_not_allowed" }, 405);
+      } catch (error) {
+        json(res, { code: "webdav_config_failed", error: String(error?.message || error) }, 400);
+      }
+      return true;
+    }
+    if (p === "/api/webdav/test") {
+      if (!isAuthorizedLocalMutation(req)) { json(res, { code: "unauthorized" }, 401); return true; }
+      if (String(req.method).toUpperCase() !== "POST") { json(res, { code: "method_not_allowed" }, 405); return true; }
+      try {
+        const { WebDavClient } = require("./webdav/client");
+        const { loadWebdavPassword } = require("./webdav/credential-store");
+        const config = readWebdavConfigSync();
+        if (!config?.url || !config?.username) { json(res, { ok: false, code: "not_configured" }, 400); return true; }
+        const password = await loadWebdavPassword({ username: config.username, trackerDir });
+        if (!password) { json(res, { ok: false, code: "missing_credential" }, 400); return true; }
+        const client = new WebDavClient({ baseUrl: config.url, username: config.username, password });
+        const directory = (typeof config.directory === "string" && config.directory.trim()) || "tokentracker-fork";
+        const ensured = await client.ensureCollection(`/${directory}/devices`);
+        if (!ensured.ok) { json(res, { ok: false, code: "webdav_http", status: ensured.status }, 502); return true; }
+        const capabilities = await client.probeCapabilities("/");
+        json(res, { ok: true, dav_class: capabilities.davClass, allowed: capabilities.allowed });
+      } catch (error) {
+        json(res, { ok: false, code: error.code || "webdav_error", error: String(error?.message || error) }, 502);
+      }
+      return true;
+    }
+    if (p === "/api/webdav/sync-now") {
+      if (!isAuthorizedLocalMutation(req)) { json(res, { code: "unauthorized" }, 401); return true; }
+      if (String(req.method).toUpperCase() !== "POST") { json(res, { code: "method_not_allowed" }, 405); return true; }
+      try {
+        const result = await getWebdavScheduler().syncNow();
+        json(res, result);
+      } catch (error) {
+        json(res, { ok: false, code: error.code || "webdav_error", error: String(error?.message || error) }, 500);
+      }
+      return true;
+    }
+    if (p === "/api/webdav/status") {
+      if (!isAuthorizedLocalMutation(req)) { json(res, { code: "unauthorized" }, 401); return true; }
+      try {
+        const scheduler = getWebdavScheduler();
+        const state = await scheduler.readState();
+        json(res, { ...(await webdavStatusSummary()), sync: {
+          last_success_at: state.last_success_at || null,
+          last_failure: state.last_failure || null,
+          backoff_until_ms: state.backoff_until_ms || 0,
+          paused_auth: Boolean(state.paused_auth),
+          docs: state.docs || {},
+          imported: state.imported || {},
+          notes: state.notes || [],
+        } });
+      } catch (error) {
+        json(res, { code: "webdav_status_failed", error: String(error?.message || error) }, 500);
+      }
+      return true;
+    }
     if (p === "/api/local-usage") {
       if (!isAuthorizedLocalMutation(req)) { json(res, { code: "unauthorized" }, 401); return true; }
       try {
