@@ -55,7 +55,7 @@ test("init first sync keeps local data and credentials without uploading when no
       delete env.TOKENTRACKER_SKIP_FIRST_SYNC;
       delete env.TOKENTRACKER_LOCAL_SYNC_ATTEMPT_ID;
       const result = await new Promise((resolve, reject) => {
-        const child = spawn(process.execPath, [path.join(repoRoot, "bin", "tracker.js"), "init", "--yes", "--no-open", "--base-url", `http://127.0.0.1:${server.address().port}`], { cwd: repoRoot, env });
+        const child = spawn(process.execPath, [path.join(repoRoot, "bin", "tracker.js"), "init", "--yes", "--no-open"], { cwd: repoRoot, env });
         let output = "";
         child.stdout.on("data", (chunk) => { output += chunk; });
         child.stderr.on("data", (chunk) => { output += chunk; });
