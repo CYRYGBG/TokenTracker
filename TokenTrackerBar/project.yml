@@ -183,6 +183,7 @@ targets:
       - path: TokenTrackerBar/Models/SyncRequestPolicy.swift
       - path: TokenTrackerBar/Models/UsagePublicationPolicy.swift
       - path: TokenTrackerBar/Models/DashboardPresentationPolicy.swift
+      - path: TokenTrackerBar/Models/LoginLaunchPresentationPolicy.swift
       - path: TokenTrackerBar/Services/ResumableDownloader.swift
       - path: TokenTrackerBar/Services/LocalAPIConfiguration.swift
       - path: TokenTrackerBar/Services/QueueActivityMonitor.swift
