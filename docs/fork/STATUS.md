@@ -2,7 +2,7 @@
 
 > 每次任务结束时更新。区分"设计完成 / 代码完成 / 测试通过 / 平台构建通过 / 真实网盘与双机实测通过"。
 
-**更新时间**：2026-10-26（第 1 个工作日，会话末）
+**更新时间**：2026-12-01（上游核对会话；上次实质工作见 git log）
 **当前阶段**：M2 后半——CLI 侧云切除**代码完成+测试通过**；WebDAV 同步核心**代码完成+模拟双设备测试通过**；dashboard/原生端切除**未开始**（用量中断，见阻塞）。
 
 ## 提交记录（本地 main，未推送）
@@ -48,6 +48,7 @@
 
 ## 下一步（按优先级）
 
+0. **上游跟进（2026-12-01 核对完毕，详见 UPSTREAM.md §6）**：36 天新增 246 提交（upstream/main=`2febc51c`），**已评估、未合并**。建议先做批次 1（采集修复 + 价格表 + DSH sessions，fork 对 rollout.js/pricing/session-analytics 零改动，预计低冲突；DSH=DeepSeek Harness 与 zcode 的修复直接影响主要工具的数字正确性），批次 2 整块 limits 管线择机，批次 3 等 M2c 后。不合入 Cloudflare auth/leaderboard/billing/灵动岛/SEO。
 1. **M2c dashboard 切除**（未开始——今日子代理因账号用量上限中断，未产生任何文件改动；限额 18:48 重置后重跑）：删登录/排行榜/云付费/自部署页面与路由、InsforgeAuthContext、@insforge/sdk 依赖、PostHog/Sentry、api.ts 云函数块；地图见 UPSTREAM.md §3.2。
 2. **M2d 原生端**：macOS/Windows OAuth 深链与窗口、灵动岛/宠物入口、WidgetKit target 排除。
 3. **M3 读取层接入**：usage/sessions/projects 端点加 `device=local|all|<id>` 过滤（合并器已就绪）；sessions 明细导出（白名单脱敏）+ 隐藏/别名 prefs。

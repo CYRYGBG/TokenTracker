@@ -11,7 +11,7 @@
 | upstream/main 首次检查 | `b7ae26604241b5dcdbe86fd0c7901e3f4d0d3aeb` | 2026-10-26 | fix(windows): dedicated OAuth login window (#882) |
 | 共同基线（merge-base） | `905a54e8` | — | fork 零独有提交 |
 | **本 fork 工作基线** | `b7ae2660` | 2026-10-26 | 本地 main 已快进至 upstream HEAD（fork 改动开始前对齐，避免日后冲突） |
-| 上次核对时间 | — | 2026-10-26 | 网络经代理 127.0.0.1:7897 |
+| 上次核对时间 | `2febc51c`（upstream/main） | 2026-12-01 | 距上次核对 36 天，新增 246 提交（v1.4.12→v1.5.35）；评估结论见 §6，**未合并** |
 
 快进时合入的 3 个上游提交（fork 无任何本地改动时直接 ff，无冲突）：
 - `72d83158` fix(trae-cn): discover classic "Trae CN" data directory (#881) — 采集器目录发现修复，**采纳**。
@@ -92,3 +92,37 @@
 - **queue.jsonl 桶行对"源删除"保留**（append-only 无例行删除，修复有 GUARD）——上游 0.26.3 曾因误清 Claude jsonl 丢 21.7 亿 token 后回滚（sync.js:255-268 注释）。fork 同样不得引入此类清理。
 - **`project.queue.jsonl` 无 model 列**——项目视图按 source 聚合不含模型分解，上游现状，fork 同步格式如实沿用（不扩列，避免重写上游聚合）。
 - 上游云的 `cloud-usage-reset`（清空设备用量整队列重放）语义与 fork"历史保留"原则冲突——fork 不移植该行为。
+
+## 6. 2026-12-01 上游核对（b7ae2660 → 2febc51c，246 提交，未合并）
+
+上游这个月的三大动作：**Cloudflare 云后端迁移**（替代 InsForge，约 10+ 提交）、**限额共享缓存管线重构**（`shared last-good cache pipeline`，issue #941，约 20 提交）、**一批采集器正确性修复 + 新工具**。其余为 leaderboard/SEO 运营、发布 chore。
+
+**结论：值得分层跟进，不整体合并。** 关键有利条件：fork 对 `rollout.js`、`pricing/`、`session-analytics.js` **零改动**，上游统计修复几乎都落在这些文件，cherry-pick/局部 merge 冲突极小；冲突只会集中在 `sync.js`/`serve.js`/`local-api.js`（上游 +227/+17/+923 行 vs fork 大删，且多为云逻辑，本来就不要）。
+
+### 批次 1（建议尽快——统计正确性影响已落盘数据，拖久错误累积；预计低冲突）
+
+- **采集器修复**（rollout.js 为主）：`78ac3efa` Claude CLI SDK 去重（含 209 行新测试）、`8dbf8d8e` qoder cache 读双计、`5d0b3a2c`+`c3b8643c` codex legacy buckets 配对、`0258ac0b` codex session/小时账本对齐、`ae64e97c` codex daily distinct models、**`f1fdd150`+`cf29548d` DSH 去重/历史修复（DeepSeek Harness = 主要工具，此前存在重复计数）**、`d7228d0b`+`529227df` workbuddy JSONL 尾部/游标、`2f19cd46` qoder shape drift、`bf256b72` qoder auto 归属、**`559d7c7f` zcode providerId 字段重命名适配（主要工具）**、`775d525f`/`6f181912`/`e5e7edce` antigravity 发现修复、`dc0c5ff5` cursor CSV request-only、`cb02b713` Cursor Grok Bot 成本、`ba3d29d0` omp perf。
+- **新采集器**：`5b0a5a2e` DeepAI Code、`a2483443` pi、`2ea40108` workbuddy CN/AI 分拆。
+- **DSH sessions 明细**：`64bbaa5d`（+1242 行 `src/lib/dsh-session.js` + session-analytics 接入）+ `0397a2cd` 性能指标 + `47dd7775` 重试剔除——主要工具新增会话明细，直接对接 fork M3 计划。
+- **价格表**（curated-overrides.json 纯数据 + index.js/matcher.js）：`b37fc286` GPT-6.2 Healthcare、`ce771c64` GPT-6.2 系列、`fea3574b` Gemini 4 Neon、`c2e0585e` qwen4-max+Claude Mythos、`31929b8f` Claude Fable 5.2、`c58cf512` Gemini 4/Cursor 变体、`6a0a1a76`+`42102e02` Antigravity 修正、`669e989f` grok-4.7、`03bfd5b2` LiteLLM-only 提升 curated；`432156a1` 的成本保留修复（注意其跨 dashboard/native 多文件，只摘 src 侧）。
+- 合入后必测：`npm test` + **连续两次 sync 不重复** + 源日志删除后历史保留（AGENTS.md 规则 6）。
+
+### 批次 2（择机整块合入）
+
+- limits 共享 last-good 缓存管线（`d54f1650` 起约 20 提交，新 helper + 各 provider 迁移）——fork 保留厂商额度查询，建议整块不拆。
+- sessions 性能：`196eaf36` payload 缩减、`5afb70b0` 响应缓存（对 fork M3 有用）。
+- serve/startup：`a704de6b` 先服务后维护、`04ffbc6f` local-sync 扫描超时窗口、`6ec5473b` desktop 不开浏览器——serve.js 有 fork 改动，手术式摘取。
+- macOS native：`d3212357` **bundled Node 的 Keychain CA**（fork EmbeddedServer 同场景）、`1f9486e5` SMAppService 静默、`ce8bc2da` macOS 12 guard、`17b8ac09` popover 全屏遮挡。
+- Windows：`d4a6241a` 最大化窗口工作区、`eaad1644`+`26638f9e` 静默升级崩溃修复（fork 已默认禁用静默更新但代码保留，修复仍适用）。
+
+### 批次 3（M2c dashboard 切除完成后再进）
+
+- dashboard 侧：DSH session browser UI、状态页卡片（Devin/Factory/DeepSeek/OpenCode）、`0e4e20a5` storage quota 处理、`87e8d3bd` 等 UI 修正。
+
+### 不合入（与 §2 策略一致）
+
+- Cloudflare auth 迁移：`ec27e830`/`8482cc49`/`e9c9a89f`/`633d4654`/`1dcc4b9d`/`ba0114b4` 及后续。
+- leaderboard：`79e5218c`/`2970caeb`/`e01a599e`/`7dedbeba`/`1a41bec9`；billing：`4c4f0a1f`/`45bba935`。
+- 灵动岛：`1bd6bc72`/`c638d187`/`03b1bd89`/`9631b9d8`；Pro membership：`974825d0`/`ea663eb5`/`e2ff7493`；SEO badges 十余条；`633d4654` legacy CLI 升级引导。
+
+另：上游新分支 `fix/1210-antigravity-gemini-quota-merge` 开发中，上游节奏快（月均 200+ 提交），建议保持每月至少核对一次。
