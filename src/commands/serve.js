@@ -80,42 +80,11 @@ async function cmdServe(argv) {
     return;
   }
 
-  // 0. First-time setup: if tracker dir doesn't exist, run init first
+  // 0. Resolve paths early so the HTTP listener can bind before first-run
+  //    init, runtime refresh and the first sync (a704de6b): health probes and
+  //    the dashboard must already work while that maintenance is in progress.
   const { trackerDir, binDir } = await resolveTrackerPaths();
-  if (!fssync.existsSync(path.join(trackerDir, "cursors.json"))) {
-    process.stdout.write("First time? Setting up Token Tracker...\n\n");
-    try {
-      const { cmdInit } = require("./init");
-      await cmdInit(["--yes"]);
-    } catch (e) {
-      process.stdout.write(`Init warning: ${e?.message || e}\n`);
-    }
-  }
-
-  try {
-    const { installLocalTrackerApp, repairRuntimeIntegrations } = require("./init");
-    await installLocalTrackerApp({ appDir: path.join(trackerDir, "app") });
-    const repairResult = await repairRuntimeIntegrations({ trackerDir, binDir, safeMode: true });
-    for (const warning of repairResult?.warnings || []) {
-      process.stdout.write(
-        `Runtime integration repair warning (${warning.integration}): ${warning.error}\n`,
-      );
-    }
-  } catch (e) {
-    process.stdout.write(`Runtime refresh warning: ${e?.message || e}\n`);
-  }
-
-  // 1. Optional sync
-  if (opts.sync) {
-    process.stdout.write("Syncing local data...\n");
-    try {
-      const { cmdSync } = require("./sync");
-      await cmdSync(["--auto"]);
-      process.stdout.write("Sync done.\n");
-    } catch (e) {
-      process.stdout.write(`Sync warning: ${e?.message || e}\n`);
-    }
-  }
+  const needsFirstRunSetup = !fssync.existsSync(path.join(trackerDir, "cursors.json"));
 
   // 2. Resolve paths
   const queuePath = resolveQueuePath();
@@ -243,6 +212,47 @@ async function cmdServe(argv) {
 
     if (opts.open) {
       openInBrowser(url);
+    }
+  }
+
+  // First-time setup AFTER the listener is accepting health probes. Init still
+  // runs inline (including first sync) so the dashboard fills in, but native
+  // hosts can mark the server Running without racing that sync (#961).
+  if (needsFirstRunSetup) {
+    process.stdout.write("First time? Setting up Token Tracker...\n\n");
+    try {
+      const { cmdInit } = require("./init");
+      await cmdInit(["--yes"]);
+    } catch (e) {
+      process.stdout.write(`Init warning: ${e?.message || e}\n`);
+    }
+  }
+
+  // Runtime refresh (bundled app install + hook repair) also runs after
+  // listen: a large runtime copy can take tens of seconds and must never
+  // delay the dashboard (a704de6b).
+  try {
+    const { installLocalTrackerApp, repairRuntimeIntegrations } = require("./init");
+    await installLocalTrackerApp({ appDir: path.join(trackerDir, "app") });
+    const repairResult = await repairRuntimeIntegrations({ trackerDir, binDir, safeMode: true });
+    for (const warning of repairResult?.warnings || []) {
+      process.stdout.write(
+        `Runtime integration repair warning (${warning.integration}): ${warning.error}\n`,
+      );
+    }
+  } catch (e) {
+    process.stdout.write(`Runtime refresh warning: ${e?.message || e}\n`);
+  }
+
+  // 1. Optional sync (first-run sync already happened inside cmdInit)
+  if (opts.sync && !needsFirstRunSetup) {
+    process.stdout.write("Syncing local data...\n");
+    try {
+      const { cmdSync } = require("./sync");
+      await cmdSync(["--auto"]);
+      process.stdout.write("Sync done.\n");
+    } catch (e) {
+      process.stdout.write(`Sync warning: ${e?.message || e}\n`);
     }
   }
 
