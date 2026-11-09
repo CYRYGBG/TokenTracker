@@ -92,7 +92,11 @@ const {
 // v26 retains Codex Ultrafast (service_tier ultrafast) subset columns so
 // date-filtered session views and cached sidecars keep the 6x premium.
 // v27 adds oh-my-pi (omp) sessions from ~/.omp/agent/sessions/**/*.jsonl.
-const SIDECAR_VERSION = 27;
+// v28 adds DSH request timing and first-response samples from step/stream
+// metadata. (Upstream's v28 — per-minute usage buckets — rides a sessions
+// payload refactor this fork has not picked; the next sync that brings it
+// must renumber to keep cache invalidation monotonic.)
+const SIDECAR_VERSION = 28;
 // Invalidate only Codex token summaries; other sources keep their cached rows.
 const CODEX_USAGE_VERSION = 1;
 const EDIT_TOOLS = new Set([
