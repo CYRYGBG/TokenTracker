@@ -96,7 +96,9 @@ const {
 // metadata. (Upstream's v28 — per-minute usage buckets — rides a sessions
 // payload refactor this fork has not picked; the next sync that brings it
 // must renumber to keep cache invalidation monotonic.)
-const SIDECAR_VERSION = 28;
+// v29 drops DSH v1 failed-finish chunks (error/aborted) from request samples.
+// v28 cached those retries as clean timings; unchanged logs must be rebuilt.
+const SIDECAR_VERSION = 29;
 // Invalidate only Codex token summaries; other sources keep their cached rows.
 const CODEX_USAGE_VERSION = 1;
 const EDIT_TOOLS = new Set([
