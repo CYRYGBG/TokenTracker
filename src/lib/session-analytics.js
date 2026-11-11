@@ -39,6 +39,7 @@ const { USD_TICKS_PER_USD, normalizeGrokUsage } = require("./grok-usage");
 const wsl = require("./wsl-probe");
 const { discoverKimiWireFiles, kimiSessionDependencies, readKimiSessions } = require("./kimi-session");
 const { discoverOmpSessionFiles, ompSessionDependencies, readOmpSessions } = require("./omp-session");
+const { discoverPiSessionFiles, piSessionDependencies, piSessionProbe, digestIssues, readPiSessions } = require("./pi-session");
 const { discoverDshSessionFiles, readDshSessions } = require("./dsh-session");
 const {
   appendUniqueDirs,
@@ -98,7 +99,11 @@ const {
 // must renumber to keep cache invalidation monotonic.)
 // v29 drops DSH v1 failed-finish chunks (error/aborted) from request samples.
 // v28 cached those retries as clean timings; unchanged logs must be rebuilt.
-const SIDECAR_VERSION = 29;
+// v30 adds pi (@mariozechner/pi-coding-agent) sessions from
+// ~/.pi/agent/sessions/**/*.jsonl, with pi-subagents fork transcripts folded
+// into their parent session. A new source always takes the next number:
+// bumping the version invalidates every cached row, so one is never reused.
+const SIDECAR_VERSION = 30;
 // Invalidate only Codex token summaries; other sources keep their cached rows.
 const CODEX_USAGE_VERSION = 1;
 const EDIT_TOOLS = new Set([
@@ -1980,6 +1985,27 @@ async function scanOmpSession(filePath) {
   return rows[0] || null;
 }
 
+async function scanPiSessions(filePaths) {
+  // Batch the whole pi inventory so `pi --fork` copies, which replay their
+  // parent's entry ids, are counted once across sessions (same contract as the
+  // hourly pi reader's seenIds set).
+  const rows = await readPiSessions(Array.isArray(filePaths) ? filePaths : [filePaths]);
+  return rows.map(({ identity, files, title, ...row }) => finalizeRecord({
+    ...row,
+    title: cleanSessionTitle(title),
+    version: SIDECAR_VERSION,
+    source: "pi",
+    session_hash: sessionHash("pi", identity),
+    project_key: projectKey(row.project_ref, files[0]),
+    ...sessionStorageUsage(files),
+  }));
+}
+
+async function scanPiSession(filePath) {
+  const rows = await scanPiSessions([filePath]);
+  return rows[0] || null;
+}
+
 async function scanDshSessions(filePaths) {
   // Batch the whole inventory: a seeded Harness session replays its parent's
   // message ids, so cross-file identity is resolved before any row is emitted
@@ -2124,7 +2150,15 @@ async function discoverSessionFiles(home, env = process.env, deps = {}) {
     ? { ...env, HOME: home }
     : { HOME: home, OMP_HOME: path.join(home, ".omp") };
   const omp = discoverOmpSessionFiles(ompEnv, incomplete);
-  return { claude, codex: groupCodexFiles([...codex, ...archived]), grok, zcode, opencode, kimi, omp, dsh, incomplete };
+  // pi keeps the same gate as omp: a caller-supplied fixture home must never
+  // pick up the logged-in user's transcripts through PI_CODING_AGENT_DIR, which
+  // pi itself also honors. Pointing the resolver at the asked-for home keeps
+  // Usage and Sessions agreeing on one inventory.
+  const piEnv = usingMachineHome
+    ? { ...env, HOME: home }
+    : { HOME: home, TOKENTRACKER_PI_AGENT_DIR: path.join(home, ".pi", "agent") };
+  const pi = discoverPiSessionFiles(piEnv, incomplete);
+  return { claude, codex: groupCodexFiles([...codex, ...archived]), grok, zcode, opencode, kimi, omp, dsh, pi, incomplete };
 }
 
 // Warn once per unreadable directory per process: the dashboard polls this
@@ -2231,6 +2265,21 @@ function analyticsEntryStatKey(source, filePath) {
   if (source === "omp") {
     return `${sessionStat}|metadata:${filesSignature(ompSessionDependencies([filePaths].flat()))}`;
   }
+  if (source === "pi") {
+    // The overall sidecar signature already covers piSessionDependencies, but
+    // the per-entry reuse below compares this key alone. Without the nested
+    // transcripts, a pi-subagents child that gained usage would leave the entry
+    // stat key unchanged and the previous pi rows would be reused.
+    //
+    // Traversal problems are part of the key for the same reason: a transcript
+    // that cannot be listed is invisible to the dependency list, so an unreadable
+    // child appearing would otherwise leave the key untouched and reuse stale
+    // totals. With the note in the key the batch is rescanned, where the strict
+    // read surfaces it as an incomplete scan and keeps the last complete rows.
+    const probe = piSessionProbe([filePaths].flat());
+    const issues = probe.issues.length > 0 ? `|issues:${digestIssues(probe.issues)}` : "";
+    return `${sessionStat}|metadata:${filesSignature(probe.deps)}${issues}`;
+  }
   if (source === "grok") {
     const primary = filePaths[0];
     return `${sessionStat}|summary:${sessionFileStatKey(grokSummaryPathFor(primary)) || "missing"}|signals:${sessionFileStatKey(grokSignalsPathFor(primary)) || "missing"}`;
@@ -2276,13 +2325,15 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
   const retryOmpScan = fs.existsSync(incompleteOmpPath);
   const incompleteDshPath = `${metaPath}.dsh-incomplete`;
   const retryDshScan = fs.existsSync(incompleteDshPath);
+  const incompletePiPath = `${metaPath}.pi-incomplete`;
+  const retryPiScan = fs.existsSync(incompletePiPath);
   let previousMeta = null;
   if (!force) {
     try {
       previousMeta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
       const checkedAt = Date.parse(previousMeta.checked_at || previousMeta.generated_at || "");
       if (
-        !retryZcodeScan && !retryOpencodeScan && !retryKimiScan && !retryOmpScan && !retryDshScan && previousMeta.version === SIDECAR_VERSION && previousMeta.codex_usage_version === CODEX_USAGE_VERSION &&
+        !retryZcodeScan && !retryOpencodeScan && !retryKimiScan && !retryOmpScan && !retryDshScan && !retryPiScan && previousMeta.version === SIDECAR_VERSION && previousMeta.codex_usage_version === CODEX_USAGE_VERSION &&
         Number.isFinite(checkedAt) &&
         Date.now() - checkedAt < Math.max(0, Number(cacheTtlMs) || 0)
       ) {
@@ -2316,6 +2367,8 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
     ...kimiSessionDependencies(discovered.kimi),
     ...discovered.omp,
     ...ompSessionDependencies(discovered.omp),
+    ...discovered.pi,
+    ...piSessionDependencies(discovered.pi),
     ...discovered.dsh,
     ...discovered.grok,
     ...discovered.grok.map(grokSummaryPathFor),
@@ -2323,7 +2376,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
     // db + its WAL sidecars: the trio is one logical file for change detection.
     ...[...(discovered.zcode || []), ...(discovered.opencode || [])].flatMap((dbPath) => [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]),
   ]);
-  if (!force && !retryZcodeScan && !retryOpencodeScan && !retryKimiScan && !retryOmpScan && !retryDshScan && previousMeta?.version === SIDECAR_VERSION && previousMeta.codex_usage_version === CODEX_USAGE_VERSION && previousMeta.signature === signature) {
+  if (!force && !retryZcodeScan && !retryOpencodeScan && !retryKimiScan && !retryOmpScan && !retryDshScan && !retryPiScan && previousMeta?.version === SIDECAR_VERSION && previousMeta.codex_usage_version === CODEX_USAGE_VERSION && previousMeta.signature === signature) {
     await writeAtomic(metaPath, `${JSON.stringify({ ...previousMeta, checked_at: new Date().toISOString() })}\n`);
     return readSidecar(sidecarPath);
   }
@@ -2348,6 +2401,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
     ...(discovered.kimi.length ? [{ source: "kimi", filePath: discovered.kimi, scan: scanKimiSessions }] : []),
     ...(discovered.omp.length ? [{ source: "omp", filePath: discovered.omp, scan: scanOmpSessions }] : []),
     ...(discovered.dsh.length ? [{ source: "dsh", filePath: discovered.dsh, scan: scanDshSessions }] : []),
+    ...(discovered.pi.length ? [{ source: "pi", filePath: discovered.pi, scan: scanPiSessions }] : []),
   ];
   // Files we could not turn into a row (permission denied, half-written line,
   // vanished mid-scan). Swallowing these silently made sessions disappear with
@@ -2359,6 +2413,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
   let incompleteKimiScan = false;
   let incompleteOmpScan = false;
   let incompleteDshScan = false;
+  let incompletePiScan = false;
   for (const entry of entries) {
     const cacheKey = sessionFileCacheKey(entry.source, entry.filePath);
     const statKey = analyticsEntryStatKey(entry.source, entry.filePath);
@@ -2370,11 +2425,12 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
       if (entry.source === "kimi") incompleteKimiScan = true;
       if (entry.source === "omp") incompleteOmpScan = true;
       if (entry.source === "dsh") incompleteDshScan = true;
+      if (entry.source === "pi") incompletePiScan = true;
       continue;
     }
     let rows = null;
-    if (!force && !(entry.source === "codex" && previousMeta?.codex_usage_version !== CODEX_USAGE_VERSION) && !(entry.source === "zcode" && retryZcodeScan) && !(entry.source === "opencode" && retryOpencodeScan) && !(entry.source === "kimi" && retryKimiScan) && !(entry.source === "omp" && retryOmpScan) && !(entry.source === "dsh" && retryDshScan) && previousFiles[cacheKey]?.stat_key === statKey) {
-      if (entry.source === "zcode" || entry.source === "opencode" || entry.source === "kimi" || entry.source === "omp" || entry.source === "dsh") {
+    if (!force && !(entry.source === "codex" && previousMeta?.codex_usage_version !== CODEX_USAGE_VERSION) && !(entry.source === "zcode" && retryZcodeScan) && !(entry.source === "opencode" && retryOpencodeScan) && !(entry.source === "kimi" && retryKimiScan) && !(entry.source === "omp" && retryOmpScan) && !(entry.source === "dsh" && retryDshScan) && !(entry.source === "pi" && retryPiScan) && previousFiles[cacheKey]?.stat_key === statKey) {
+      if (entry.source === "zcode" || entry.source === "opencode" || entry.source === "kimi" || entry.source === "omp" || entry.source === "dsh" || entry.source === "pi") {
         // One db scans to many cached rows; recover them all from the previous
         // pass. An empty recovery means the sidecar lost its rows — rescan.
         const cached = previousRows.filter((row) => row?.source === entry.source);
@@ -2409,6 +2465,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
         if (entry.source === "kimi") incompleteKimiScan = true;
         if (entry.source === "omp") incompleteOmpScan = true;
         if (entry.source === "dsh") incompleteDshScan = true;
+        if (entry.source === "pi") incompletePiScan = true;
         if (!process.env.NODE_TEST_CONTEXT) {
           console.warn(`[session-analytics] skipped ${entry.source} session file: ${error?.message || error}`);
         }
@@ -2422,7 +2479,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
       // so key each by the db path plus its session id; a bare session id as a
       // separate path element would be path.resolve()d against the process cwd
       // and never match across runs.
-      row._cache_key = (entry.source === "zcode" || entry.source === "opencode" || entry.source === "kimi" || entry.source === "omp" || entry.source === "dsh") && (row.session_id || row.session_hash)
+      row._cache_key = (entry.source === "zcode" || entry.source === "opencode" || entry.source === "kimi" || entry.source === "omp" || entry.source === "dsh" || entry.source === "pi") && (row.session_id || row.session_hash)
         ? `${cacheKey}#${sessionHash(entry.source, row.session_id || row.session_hash)}`
         : cacheKey;
       sessions.push(row);
@@ -2450,6 +2507,14 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
     await writeAtomic(incompleteOmpPath, "1\n");
     sessions.push(...readSidecar(sidecarPath).filter((row) => row.source === "omp" && row.version === SIDECAR_VERSION));
   }
+  if (incompletePiScan) {
+    await writeAtomic(incompletePiPath, "1\n");
+    // pi forks replay their parent's entry ids, so ownership depends on the
+    // whole inventory: keep the last complete batch rather than mixing partial
+    // re-attribution with cached rows.
+    sessions.push(...readSidecar(sidecarPath).filter((row) =>
+      row.source === "pi" && row.version === SIDECAR_VERSION));
+  }
   if (incompleteDshScan) {
     await writeAtomic(incompleteDshPath, "1\n");
     // Replay ownership depends on the entire inventory. A readable fork may
@@ -2461,7 +2526,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
   sessions.sort((a, b) => String(b.ended_at || "").localeCompare(String(a.ended_at || "")));
   // A failed database scan is an incomplete inventory. Keep the last complete
   // snapshot and signature so an unchanged database is retried next build.
-  if (incompleteDirs.length === 0 && !incompleteZcodeScan && !incompleteOpencodeScan && !incompleteKimiScan && !incompleteOmpScan && !incompleteDshScan) {
+  if (incompleteDirs.length === 0 && !incompleteZcodeScan && !incompleteOpencodeScan && !incompleteKimiScan && !incompleteOmpScan && !incompleteDshScan && !incompletePiScan) {
     const content = sessions.map(serializeSessionRecord).join("\n") + (sessions.length ? "\n" : "");
     await writeAtomic(sidecarPath, content);
     const generatedAt = new Date().toISOString();
@@ -2478,6 +2543,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
     await fsp.rm(incompleteKimiPath, { force: true });
     await fsp.rm(incompleteOmpPath, { force: true });
     await fsp.rm(incompleteDshPath, { force: true });
+    await fsp.rm(incompletePiPath, { force: true });
   }
   // Non-enumerable so the array still behaves exactly like a plain row list
   // for every existing caller (map/filter/JSON of the rows is unaffected).
@@ -2764,6 +2830,9 @@ function resumeCommandFor(source, sessionId) {
   // command must still be run from the session's project_ref cwd.
   if (source === "grok") return `grok --resume ${id}`;
   if (source === "omp") return `omp --resume ${id}`;
+  // pi: `--session` accepts a full or partial session id, unlike `--resume`,
+  // which opens an interactive picker and so is not copy-paste resumable.
+  if (source === "pi") return `pi --session ${id}`;
   return null;
 }
 
@@ -3110,6 +3179,8 @@ module.exports = {
   scanOmpSession,
   scanDshSessions,
   scanDshSession,
+  scanPiSessions,
+  scanPiSession,
   buildSessionAnalytics,
   summarizeSessions,
   listSessionsForBrowser,
