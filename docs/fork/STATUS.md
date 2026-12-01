@@ -4,6 +4,9 @@
 
 **更新时间**：2026-12-01（personal-v1.5.13 发布会话末）
 **当前阶段**：**personal-v1.5.13 已发布**（release 464587328，latest）。出货线 = `codex/personal-release-20261027`，已整体合并 main（上游 2febc51c 统计层 + zcode 账号切换修复）。
+## 补充：personal-v1.5.14 hotfix（2026-12-01 晚）
+
+用户报告 1.5.13 仪表盘卡 "Loading Dashboard…"。**根因**（确诊）：占位层移除依赖双 requestAnimationFrame 绘制信号，窗口被其他 Space 全屏应用遮挡时 macOS 暂停 rAF，回调永不执行；webview 实际已渲染完整 dashboard（AX 树可见主导航、菜单栏数据正常）。诊断中排除项：serve/API/HTML 全正常、浏览器直开正常、WebKit XPC 由 launchd 重父化（"无子进程"是误判）。**修复**（d237607e）：绘制信号 race 1.5s 超时 + didChangeOcclusionState 窗口重新可见时强制 dismiss（随窗口 teardown 清理观察者）。双平台 1.5.14 重建（verify 353 文件一致，双端冒烟 serverVersion=1.5.14），发布 release 464875044。1.5.13 已被 latest 取代。
 
 ## 本轮：上游合并 + 双修复 + 1.5.13 发布（2026-12-01）
 

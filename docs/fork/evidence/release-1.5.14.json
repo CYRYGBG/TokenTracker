@@ -1,0 +1,23 @@
+{
+  "version": "1.5.14",
+  "releasedAt": "2026-12-01T22:12:00+08:00",
+  "sourceCommit": "d237607e65919b0dd825c5fe228dfa131f26beba",
+  "releaseId": 464875044,
+  "branch": "codex/personal-release-20261027",
+  "hotfixFor": "1.5.13 卡 Loading Dashboard（macOS webview 占位层在窗口被遮挡时永不移除）",
+  "rootCause": "didFinish 的双 requestAnimationFrame 绘制信号在不可见窗口被 macOS 节流停摆，占位层移除回调永不执行；webview 实际已渲染完整 dashboard（AX 树可见主导航）",
+  "fix": [
+    "waitForPaint 与 1.5s 超时 race（didFinish 内）",
+    "NSWindow.didChangeOcclusionState 观察者：窗口重新可见且占位仍在时移除（随窗口 teardown 清理）"
+  ],
+  "verification": {
+    "repro": "AX 树确认 webview 已含主导航；窗口 raise 前后对照；无 WebKit 子进程误判（XPC 由 launchd 重父化）",
+    "build": "DMG 1.5.14（Info.plist + embedded package.json 均 1.5.14）；verify-windows-package 353 文件字节一致 sourceSha=d237607e；wine ISCC 编译成功",
+    "smoke": "隔离 HOME :17895 serverVersion=1.5.14"
+  },
+  "assets": {
+    "macOS": { "sha256": "0d76c4ba512e6a661fc4d7ba93468fa163a3522d4018f6389dd85e58773510d7", "localSize": 64044443 },
+    "windows": { "sha256": "c26c81246030e92f76736350096f537bf98902fa4f31b2ba67c5ba4b8a6f12a8", "localSize": 385220140 }
+  },
+  "pending": ["上传后 digest 比对", "releases/latest 指向"]
+}
