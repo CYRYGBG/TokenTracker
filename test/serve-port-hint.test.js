@@ -112,6 +112,7 @@ test("serve respects explicit port from --port and PORT env", (t) => {
     wslDefaultPort: false,
     open: true,
     sync: true,
+    replace: true, // d3212357: healthy same-install listeners may be replaced in place
   });
   assert.deepEqual(parseArgs(["--port", "7701", "--no-open", "--no-sync"], { PORT: "7700" }), {
     port: 7701,
@@ -119,6 +120,7 @@ test("serve respects explicit port from --port and PORT env", (t) => {
     wslDefaultPort: false,
     open: false,
     sync: false,
+    replace: true,
   });
   assert.deepEqual(parseArgs([], {}), {
     port: 7680,
@@ -126,6 +128,7 @@ test("serve respects explicit port from --port and PORT env", (t) => {
     wslDefaultPort: false,
     open: true,
     sync: true,
+    replace: true,
   });
 });
 
