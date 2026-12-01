@@ -1541,15 +1541,20 @@ test("parseDshIncremental cannot use a detected same-size rewrite as its histori
   try {
     fs.utimesSync(logPath, new Date(T0), new Date(T0));
     const cursors = await legacyDshState([logPath], queuePath);
-    const beforeSize = fs.statSync(logPath).size;
+    const beforeSize = cursors.dsh.files[logPath].size;
     await writeSessionLog(path.dirname(logPath), path.basename(logPath), [
       headerLine("same-size"), requestHeaderLine(0),
       assistantLine(1, { inputTokens: 10 }, { id: "copied" }),
       assistantLine(2, { inputTokens: 100 }, { id: "copied" }), seedMarker(3),
     ]);
     fs.appendFileSync(logPath, " "); // false -> true removes exactly one byte.
-    assert.equal(fs.statSync(logPath).size, beforeSize);
-    fs.utimesSync(logPath, new Date(T0 + 1000), new Date(T0 + 1000));
+    const descriptor = fs.openSync(logPath, "r+");
+    try {
+      assert.equal(fs.fstatSync(descriptor).size, beforeSize);
+      fs.futimesSync(descriptor, new Date(T0 + 1000), new Date(T0 + 1000));
+    } finally {
+      fs.closeSync(descriptor);
+    }
     const result = await parseDshIncremental({ sessionFiles: [logPath], cursors, queuePath });
     assert.equal(result.deferredMigrations, 1);
     assert.equal(latestDshTotal(queuePath), 110);

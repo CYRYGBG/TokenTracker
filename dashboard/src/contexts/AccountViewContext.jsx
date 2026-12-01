@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from "react";
 import { useInsforgeAuth } from "./InsforgeAuthContext.jsx";
 import { invalidateAccountResponseCache } from "../lib/api";
+import { isNativeEmbed } from "../lib/native-bridge";
 import {
   CLOUD_USAGE_SYNCED_EVENT,
   getCloudSyncEnabled,
@@ -16,7 +17,8 @@ import {
  *
  * Two host modes:
  *   - localhost dashboard: signed-in user can opt in via Settings →
- *     Account → Cloud sync toggle. When on, reads switch to cloud.
+ *     Account → Cloud sync toggle. The Mac app opens on local usage unless
+ *     the user last selected the account view.
  *   - non-localhost (e.g. www.tokentracker.cc): the local CLI endpoints
  *     are unreachable, so signed-in users are pinned to cloud reads. A
  *     signed-out visitor on the public host has nothing to render — the
@@ -27,6 +29,7 @@ import {
  * other scope while the new fetch is in flight.
  */
 const AccountViewContext = createContext(null);
+const MAC_USAGE_SCOPE_KEY = "tokentracker.macos.usage-scope";
 
 export const CLOUD_SYNC_CHANGE_EVENT = "tt.cloudSyncChanged";
 export function emitCloudSyncChange() {
@@ -44,6 +47,15 @@ export function AccountViewProvider({ children }) {
   const [cloudSyncOn, setCloudSyncOn] = useState(() => getCloudSyncEnabled());
   const [cloudUsageReady, setCloudUsageReady] = useState(() => getCloudUsageReady());
   const [revision, setRevision] = useState(0);
+  const macDashboard = localHost && isNativeEmbed();
+  const [scopeOverride, setScopeOverride] = useState(() => {
+    if (!macDashboard) return null;
+    try {
+      return localStorage.getItem(MAC_USAGE_SCOPE_KEY) === "account" ? null : "local";
+    } catch {
+      return "local";
+    }
+  });
   const cloudUsageReadyRef = React.useRef(cloudUsageReady);
 
   useEffect(() => {
@@ -90,12 +102,18 @@ export function AccountViewProvider({ children }) {
 
   // Public host: cloud is mandatory for signed-in users; signed-out users
   // get a no-data state (false) but the page should redirect to /login.
-  // Local host: opt-in via the toggle.
+  // Local host: opt-in via the toggle, overridable per session (issue 979
+  // part 3) once the first sync has landed. The switcher is only offered
+  // where both scopes are live — public hosts are pinned to cloud, and
+  // signed-out or not-yet-synced states have nothing to switch between.
+  const scopeSwitchable = Boolean(
+    authEnabled && signedIn && localHost && cloudSyncOn && cloudUsageReady,
+  );
   const accountView = useMemo(() => {
     if (!authEnabled || !signedIn) return false;
     if (!localHost) return true;
-    return cloudSyncOn && cloudUsageReady;
-  }, [authEnabled, signedIn, localHost, cloudSyncOn, cloudUsageReady]);
+    return cloudSyncOn && cloudUsageReady && scopeOverride !== "local";
+  }, [authEnabled, signedIn, localHost, cloudSyncOn, cloudUsageReady, scopeOverride]);
 
   // Single source of truth for revision bumps: fire when the *resolved*
   // accountView flips. Covers signIn/signOut, host change, and the
@@ -117,12 +135,29 @@ export function AccountViewProvider({ children }) {
   // instead of committing the soon-to-be-discarded local fetch. We only gate
   // when cloud is the *likely* resolved scope; a local-only user (no cloud
   // sync, signed out) must still get instant local data.
-  const expectCloud = authEnabled && (!localHost || (cloudSyncOn && cloudUsageReady));
+  const expectCloud = authEnabled && (!localHost || (cloudSyncOn && cloudUsageReady && scopeOverride !== "local"));
   const resolving = authLoading && expectCloud;
 
+  const updateScopeOverride = React.useCallback((next) => {
+    setScopeOverride(next);
+    if (macDashboard) {
+      try {
+        localStorage.setItem(MAC_USAGE_SCOPE_KEY, next === "local" ? "local" : "account");
+      } catch { /* the choice still applies to this window */ }
+    }
+  }, [macDashboard]);
+
   const value = useMemo(
-    () => ({ accountView, revision, localHost, resolving }),
-    [accountView, revision, localHost, resolving],
+    () => ({
+      accountView,
+      revision,
+      localHost,
+      resolving,
+      scopeSwitchable,
+      scopeOverride,
+      setScopeOverride: updateScopeOverride,
+    }),
+    [accountView, revision, localHost, resolving, scopeSwitchable, scopeOverride, updateScopeOverride],
   );
 
   return (
@@ -133,5 +168,13 @@ export function AccountViewProvider({ children }) {
 export function useAccountView() {
   const ctx = useContext(AccountViewContext);
   if (ctx) return ctx;
-  return { accountView: false, revision: 0, localHost: true, resolving: false };
+  return {
+    accountView: false,
+    revision: 0,
+    localHost: true,
+    resolving: false,
+    scopeSwitchable: false,
+    scopeOverride: null,
+    setScopeOverride: () => {},
+  };
 }

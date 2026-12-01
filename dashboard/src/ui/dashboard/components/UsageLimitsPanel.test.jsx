@@ -8,6 +8,8 @@ import { UsageLimitsPanel } from "./UsageLimitsPanel.jsx";
 
 vi.mock("../../../lib/api", () => ({
   saveProviderApiKey: vi.fn(),
+  isLocalhostHost: () => true,
+  updateCursorConnection: vi.fn(),
 }));
 
 function formatExpiry(iso) {
@@ -53,6 +55,16 @@ afterEach(() => {
 });
 
 describe("UsageLimitsPanel", () => {
+  it.each([
+    [EN_LOCALE, "Custom backend — Anthropic limits not applicable"],
+    [ZH_CN_LOCALE, "自定义后端 — Anthropic 限额不适用"],
+  ])("shows custom Claude limits explicitly in %s", async (locale, message) => {
+    setCopyLocale(locale);
+    render(<UsageLimitsPanel order={["claude"]} claude={{ configured: true, backend: "custom", limits_status: "not_applicable" }} />);
+    await waitFor(() => expect(screen.getByText(message)).toBeVisible());
+    expect(screen.queryByText("0%")).not.toBeInTheDocument();
+  });
+
   afterEach(() => {
     setCopyLocale(EN_LOCALE);
   });
@@ -137,6 +149,52 @@ describe("UsageLimitsPanel", () => {
     expect(screen.getByText("98%")).toBeInTheDocument();
   });
 
+  it("renders the other region's log snapshot as an independently collapsible section", () => {
+    render(
+      <UsageLimitsPanel
+        order={["zcode"]}
+        displayMode="remaining"
+        zcode={{
+          configured: true, plan_label: "Pro", plan_kind: "coding-plan",
+          primary_window: { used_percent: 2 },
+          secondary_window: { used_percent: 30 },
+          other_region: {
+            source: "zcode-log", region: "zai", provider_key: "account:zai-start-plan",
+            plan_kind: "start-plan", plan_label: "Start",
+            log_timestamp: "2026-07-08T01:08:30.077Z",
+            buckets: [{
+              label: "GLM-5.3", plan_name: "ZCode Start Plan", period: "daily",
+              remaining_units: 2_400_000, total_units: 3_000_000,
+              window: { used_percent: 20, reset_at: "2030-10-07T16:00:00.000Z" },
+            }],
+            primary_window: { used_percent: 20, reset_at: "2030-10-07T16:00:00.000Z" },
+          },
+        }}
+      />,
+    );
+    const section = screen.getByRole("button", { name: "Z.ai · Start" });
+    expect(section).toHaveAttribute("aria-expanded", "false");
+    const snapshot = copy("limits.zcode.other_region.snapshot", { time: formatExpiry("2026-07-08T01:08:30.077Z") });
+    expect(screen.queryByText(snapshot)).not.toBeInTheDocument();
+    fireEvent.click(section);
+    expect(section).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText(snapshot)).toBeInTheDocument();
+    expect(screen.getByText("80%")).toBeInTheDocument();
+  });
+
+  it("hides the other-region section when the payload has no snapshot", () => {
+    render(
+      <UsageLimitsPanel
+        order={["zcode"]}
+        zcode={{
+          configured: true, plan_label: "Pro", plan_kind: "coding-plan",
+          primary_window: { used_percent: 2 },
+        }}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Z.ai · Start" })).not.toBeInTheDocument();
+  });
+
   it("shows separate usable 5h and weekly reset counts with their earliest expiries", () => {
     render(<UsageLimitsPanel order={["zcode"]} zcode={{
       configured: true, plan_label: "Pro", plan_kind: "coding-plan",
@@ -149,7 +207,13 @@ describe("UsageLimitsPanel", () => {
         weekly: [{ expires_at: "2030-10-20T09:00:00Z" }],
       },
     }} />);
+    // Collapsed: the header shows only the total live-card badge.
     expect(screen.getByText(copy("limits.zcode.reset_bank.title"))).toBeInTheDocument();
+    expect(screen.getByText(copy("limits.zcode.reset_bank.count", { count: 3 }))).toBeInTheDocument();
+    expect(screen.queryByText(copy("limits.zcode.reset_bank.count", { count: 2 }))).not.toBeInTheDocument();
+
+    // Expanding reveals the per-group counts and earliest expiries.
+    fireEvent.click(screen.getByText(copy("limits.zcode.reset_bank.title")));
     expect(screen.getByText(copy("limits.zcode.reset_bank.count", { count: 2 }))).toBeInTheDocument();
     expect(screen.getByText(copy("limits.zcode.reset_bank.count", { count: 1 }))).toBeInTheDocument();
     expect(screen.getByText(copy("limits.zcode.reset_bank.earliest", {
@@ -161,6 +225,47 @@ describe("UsageLimitsPanel", () => {
     expect(screen.getByText("2%")).toBeInTheDocument();
   });
 
+  it("clips reset countdown bars at the fixed 5h and weekly scales", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-10-28T00:00:00.000Z"));
+    render(<UsageLimitsPanel order={["zcode"]} zcode={{
+      configured: true, plan_label: "Pro", plan_kind: "coding-plan",
+      primary_window: { used_percent: 2 },
+      reset_credits: {
+        // 10 days out: beyond the fixed 5h scale, so the fill clips at 100%.
+        five_hour: [{ expires_at: "2026-11-07T00:00:00Z" }],
+        // 3 of 7 days left: a fractional fill.
+        weekly: [{ expires_at: "2026-10-31T00:00:00Z" }],
+      },
+    }} />);
+    fireEvent.click(screen.getByText(copy("limits.zcode.reset_bank.title")));
+    const section = screen.getByText(copy("limits.zcode.reset_bank.title")).closest("div");
+    const fiveRow = within(section).getByText(copy("limits.label.zcode_5h")).closest("div");
+    expect(fiveRow.querySelector("div[style]").style.width).toBe("100%");
+    const weeklyRow = within(section).getByText(copy("limits.label.zcode_weekly")).closest("div");
+    expect(weeklyRow.querySelector("div[style]").style.width).toContain("42.8571");
+  });
+
+  it("batches same-instant reset cards into one time-by-count tooltip entry", () => {
+    render(<UsageLimitsPanel order={["zcode"]} zcode={{
+      configured: true, plan_label: "Pro", plan_kind: "coding-plan",
+      primary_window: { used_percent: 2 },
+      reset_credits: {
+        five_hour: [
+          { expires_at: "2030-10-19T10:00:00Z" }, { expires_at: "2030-10-19T10:00:00Z" },
+          { expires_at: "2030-10-18T10:00:00Z" },
+        ],
+      },
+    }} />);
+    fireEvent.click(screen.getByText(copy("limits.zcode.reset_bank.title")));
+    const batchedTitle = `${formatExpiry("2030-10-18T10:00:00Z")}\n${formatExpiry("2030-10-19T10:00:00Z")} ×2`;
+    // Both the bar track and the earliest-expiry label carry the batched tooltip.
+    // The default title matcher normalizes the attribute's newline away but not
+    // the query string, so match on the raw attribute to keep asserting the
+    // newline separator between batches.
+    expect(screen.getAllByTitle(batchedTitle, { normalizer: (text) => text })).toHaveLength(2);
+  });
+
   it("keeps reset inventory failures separate from normal Pro quota bars", () => {
     render(<UsageLimitsPanel order={["zcode"]} zcode={{
       configured: true, plan_label: "Pro", plan_kind: "coding-plan",
@@ -168,8 +273,60 @@ describe("UsageLimitsPanel", () => {
       reset_credits: { error: "Reset status unavailable" },
     }} />);
     expect(screen.getByText("2%")).toBeInTheDocument();
+    // The failure stays visible even while the section is collapsed.
     expect(screen.getByText(/Reset status unavailable/)).toBeInTheDocument();
     expect(screen.queryByText(copy("limits.zcode.reset_bank.count", { count: 0 }))).not.toBeInTheDocument();
+    // Expanding keeps showing the failure instead of empty group rows.
+    fireEvent.click(screen.getByText(copy("limits.zcode.reset_bank.title")));
+    expect(screen.getByText(/Reset status unavailable/)).toBeInTheDocument();
+    const section = screen.getByText(copy("limits.zcode.reset_bank.title")).closest("div");
+    expect(within(section).queryByText(copy("limits.label.zcode_5h"))).not.toBeInTheDocument();
+  });
+
+  it("hides the whole reset section when no window has live cards", () => {
+    render(<UsageLimitsPanel order={["zcode"]} zcode={{
+      configured: true, plan_label: "Pro", plan_kind: "coding-plan",
+      primary_window: { used_percent: 2 },
+      // An expired card and an empty list are both "spent": neither may
+      // resurrect the section the way the Codex reset bank never does.
+      reset_credits: {
+        five_hour: [{ expires_at: "2000-01-01T00:00:00Z" }],
+        weekly: [],
+      },
+    }} />);
+    expect(screen.queryByText(copy("limits.zcode.reset_bank.title"))).not.toBeInTheDocument();
+    expect(screen.queryByText(copy("limits.zcode.reset_bank.count", { count: 0 }))).not.toBeInTheDocument();
+  });
+
+  it("drops zero-count reset rows while keeping the window that still has cards", () => {
+    render(<UsageLimitsPanel order={["zcode"]} zcode={{
+      configured: true, plan_label: "Pro", plan_kind: "coding-plan",
+      primary_window: { used_percent: 2 },
+      reset_credits: {
+        five_hour: [],
+        weekly: [{ expires_at: "2030-10-20T09:00:00Z" }],
+      },
+    }} />);
+    // The collapsed badge counts only the window that still has cards.
+    expect(screen.getByText(copy("limits.zcode.reset_bank.count", { count: 1 }))).toBeInTheDocument();
+    fireEvent.click(screen.getByText(copy("limits.zcode.reset_bank.title")));
+    const section = screen.getByText(copy("limits.zcode.reset_bank.title")).closest("div");
+    expect(within(section).queryByText(copy("limits.label.zcode_5h"))).not.toBeInTheDocument();
+    expect(within(section).getByText(copy("limits.label.zcode_weekly"))).toBeInTheDocument();
+    expect(within(section).getByText(copy("limits.zcode.reset_bank.earliest", {
+      time: formatExpiry("2030-10-20T09:00:00Z"),
+    }))).toBeInTheDocument();
+  });
+
+  it("lets the no-data placeholder through when the reset bank is spent", () => {
+    render(<UsageLimitsPanel order={["zcode"]} zcode={{
+      configured: true, plan_label: "Pro", plan_kind: "coding-plan",
+      reset_credits: { five_hour: [], weekly: [] },
+    }} />);
+    // A spent bank must hand LimitWindowSection a real null: a truthy element
+    // that renders nothing would suppress the placeholder and blank the body.
+    expect(screen.getByText(copy("limits.status.no_data"))).toBeInTheDocument();
+    expect(screen.queryByText(copy("limits.zcode.reset_bank.title"))).not.toBeInTheDocument();
   });
 
   it("shows provider status rows instead of hiding configured providers with errors", () => {
@@ -236,7 +393,6 @@ describe("UsageLimitsPanel", () => {
     expect(screen.getByText("5h")).toBeInTheDocument();
     expect(screen.getByText("Total")).toBeInTheDocument();
     expect(screen.getByText("Parallel: 20")).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: /Usage Limits\s*·\s*Used/ })).toBeInTheDocument();
     expect(screen.getByText("64%")).toBeInTheDocument();
     expect(screen.getByText("4%")).toBeInTheDocument();
     expect(screen.getByText("1%")).toBeInTheDocument();
@@ -429,6 +585,95 @@ describe("UsageLimitsPanel", () => {
     expect(screen.queryByText(/launchctl/)).not.toBeInTheDocument();
   });
 
+  it("renders the DeepSeek balance card with one row per currency and no bars", () => {
+    render(
+      <UsageLimitsPanel
+        deepseek={{
+          configured: true,
+          error: null,
+          is_available: true,
+          balances: [
+            { currency: "CNY", total: 110.02, granted: 0, topped_up: 110.02 },
+            { currency: "USD", total: 15.5, granted: 2, topped_up: 13.5 },
+          ],
+        }}
+        order={["deepseek"]}
+      />,
+    );
+
+    expect(screen.getByText("DeepSeek")).toBeInTheDocument();
+    expect(screen.getByText("Balance (CNY)")).toBeInTheDocument();
+    expect(screen.getByText("Balance (USD)")).toBeInTheDocument();
+    expect(screen.getByText("110.02")).toBeInTheDocument();
+    expect(screen.getByText("15.5")).toBeInTheDocument();
+    expect(screen.getByText("incl. grant 2")).toBeInTheDocument();
+    // A pay-as-you-go balance invents no window bar (issue 960): no progress bar
+    // may appear inside the balance card.
+    expect(document.querySelector("[data-deepseek-balance] .rounded-full")).toBeNull();
+  });
+
+  it("shows the DeepSeek unavailable notice while keeping balances visible", () => {
+    render(
+      <UsageLimitsPanel
+        deepseek={{
+          configured: true,
+          error: null,
+          is_available: false,
+          balances: [{ currency: "CNY", total: 0, granted: 0, topped_up: 0 }],
+        }}
+        order={["deepseek"]}
+      />,
+    );
+
+    expect(screen.getByText("Balance (CNY)")).toBeInTheDocument();
+    expect(screen.getByText(/unavailable/)).toBeInTheDocument();
+  });
+
+  it("shows the DeepSeek setup hint with the platform link when not connected", () => {
+    render(<UsageLimitsPanel deepseek={{ configured: false }} order={["deepseek"]} />);
+
+    expect(screen.getByText("Not connected")).toBeInTheDocument();
+    expect(screen.getByText("Connect DeepSeek")).toBeInTheDocument();
+    expect(screen.getByText("Open platform.deepseek.com")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("Paste API key")).toBeInTheDocument();
+  });
+
+  it("keeps the DeepSeek setup hint on an error row so a rejected key can be replaced", () => {
+    render(
+      <UsageLimitsPanel
+        deepseek={{ configured: true, error: "DeepSeek API key was rejected (401). Check the key in the DeepSeek platform console.", auth_error: true }}
+        order={["deepseek"]}
+      />,
+    );
+
+    expect(screen.getByText(/rejected \(401\)/)).toBeInTheDocument();
+    expect(screen.getByText("Connect DeepSeek")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("Paste API key")).toBeInTheDocument();
+  });
+
+  it("explains an environment-provided DeepSeek key on an error row so the saved key can take over", () => {
+    vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)" });
+    render(
+      <UsageLimitsPanel
+        deepseek={{
+          configured: true,
+          error: "DeepSeek API key was rejected (401). Check the key in the DeepSeek platform console.",
+          auth_error: true,
+          credential_source: "env",
+        }}
+        order={["deepseek"]}
+      />,
+    );
+
+    expect(screen.getByText(/rejected \(401\)/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/Using DEEPSEEK_API_KEY from the environment\./),
+    ).toBeInTheDocument();
+    expect(screen.getByText("launchctl unsetenv DEEPSEEK_API_KEY")).toBeInTheDocument();
+    // One input from the setup hint, one from the env notice.
+    expect(screen.getAllByPlaceholderText("Paste API key")).toHaveLength(2);
+  });
+
   it("explains an environment-provided OpenCode Go key and lets the user save one from the notice", async () => {
     vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)" });
     const onProviderKeySaved = vi.fn();
@@ -534,12 +779,12 @@ describe("UsageLimitsPanel", () => {
     }));
 
     const group = screen.getByText("Grok Build").closest("[role='button']");
-    expect(within(group).getByText("3%")).toBeInTheDocument();
+    expect(within(group).getByText("97%")).toBeInTheDocument();
     const markers = group.querySelectorAll("div.absolute.top-0.h-full");
     expect(markers).toHaveLength(2);
-    expect(markers[1].style.left).toContain("14.285");
+    expect(markers[1].style.left).toContain("85.714");
     fireEvent.click(group);
-    expect(within(group).getByText(copy("limits.explain.body"))).toBeInTheDocument();
+    expect(within(group).getByText(copy("limits.explain.body_remaining"))).toBeInTheDocument();
 
     rerender(createElement(UsageLimitsPanel, {
       grok: { ...grok, primary_window: { ...grok.primary_window, used_percent: 0 } },
@@ -549,7 +794,7 @@ describe("UsageLimitsPanel", () => {
     expect(group.querySelectorAll("div.absolute.top-0.h-full")).toHaveLength(0);
   });
 
-  it("shows Grok's whole pool collapsed and splits it into product slices with a legend on click", () => {
+  it("shows Grok's remaining pool as one bar and lists used product shares on click", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-09-25T00:00:00.000Z"));
     const resetAt = "2026-10-01T00:00:00.000Z";
@@ -570,29 +815,30 @@ describe("UsageLimitsPanel", () => {
       displayMode: "remaining",
     }));
 
-    // Collapsed: one whole-pool bar, no slices or legend yet.
+    // Collapsed: one whole-pool bar in the selected remaining orientation.
     expect(document.querySelector("[data-limit-legend]")).toBeNull();
+    expect(document.querySelector("[data-limit-share-note]")).toBeNull();
     expect(document.querySelectorAll("[data-limit-segment]")).toHaveLength(0);
-    const group = screen.getByText("62%").closest("[role='button']");
-    // The pool stays "used" even in Remaining mode, so it equals the slices' sum.
-    expect(within(group).queryByText("38%")).toBeNull();
+    const group = screen.getByText("38%").closest("[role='button']");
+    expect(within(group).queryByText("62%")).toBeNull();
     // Products are legend entries, not rows with their own 0–100% track.
     const rowLabels = [...group.querySelectorAll("[data-limit-label]")].map((el) => el.textContent);
     expect(rowLabels).toEqual([copy("limits.label.grok_week")]);
-    // Pace mark in used orientation: one day of seven elapsed.
+    // Pace mark in remaining orientation: one day of seven elapsed.
     let markers = group.querySelectorAll("div.absolute.top-0.h-full");
     expect(markers).toHaveLength(2);
-    expect(markers[1].style.left).toContain("14.285");
+    expect(markers[1].style.left).toContain("85.714");
 
-    // Clicking the group reveals each product's share.
+    // Clicking the group reveals each product's used share. The bar stays a
+    // single remaining fill so the headline is not the sum of those shares.
     fireEvent.click(group);
     const legend = group.querySelector("[data-limit-legend]");
     expect(legend).not.toBeNull();
-    expect(group.querySelectorAll("[data-limit-segment]")).toHaveLength(4);
-    expect([...group.querySelectorAll("[data-limit-segment]")].map((el) => el.style.flexGrow)).toEqual(["45", "13", "3", "0.4"]);
-    expect(Number(group.querySelector("[data-limit-unallocated-used]").style.flexGrow)).toBeCloseTo(0.6);
-    expect(Number(group.querySelector("[data-limit-remainder]").style.flexGrow)).toBe(38);
-    expect(within(group).getByText("62%")).toBeInTheDocument();
+    expect(group.querySelectorAll("[data-limit-segment]")).toHaveLength(0);
+    expect(group.querySelector("[data-limit-share-note]")).not.toBeNull();
+    expect(within(group).getByText(copy("limits.grok.shares_are_used"))).toBeInTheDocument();
+    expect(within(group).getByText("38%")).toBeInTheDocument();
+    expect(within(group).queryByText("62%")).toBeNull();
     expect(within(legend).getByText("Grok Build")).toBeInTheDocument();
     expect(within(legend).getByText(copy("limits.label.grok_chat"))).toBeInTheDocument();
     expect(within(legend).getByText(copy("limits.label.grok_voice"))).toBeInTheDocument();
@@ -601,11 +847,11 @@ describe("UsageLimitsPanel", () => {
     expect(within(legend).getByText(`${copy("limits.bar.sub_one_percent")}%`)).toBeInTheDocument();
     markers = group.querySelectorAll("div.absolute.top-0.h-full");
     expect(markers).toHaveLength(2);
-    expect(markers[1].style.left).toContain("14.285");
-    expect(within(group).getByText(copy("limits.explain.body"))).toBeInTheDocument();
+    expect(markers[1].style.left).toContain("85.714");
+    expect(within(group).getByText(copy("limits.explain.body_remaining"))).toBeInTheDocument();
   });
 
-  it.each([[], [{ product: "GrokBuild", window: { used_percent: 0 } }]])("keeps the Grok pool in used mode after reset with products %j", (products) => {
+  it.each([[], [{ product: "GrokBuild", window: { used_percent: 0 } }]])("shows a full Grok pool in remaining mode after reset with products %j", (products) => {
     render(<UsageLimitsPanel order={["grok"]} displayMode="remaining" grok={{
       configured: true, period_type: "weekly",
       primary_window: { used_percent: 0 },
@@ -613,15 +859,16 @@ describe("UsageLimitsPanel", () => {
       products,
     }} />);
     const group = screen.getByRole("button", { name: /^Grok Build/ });
-    expect(within(group).getByText("0%")).toBeInTheDocument();
+    expect(within(group).getByText("100%")).toBeInTheDocument();
     expect(within(group).getByText("80%")).toBeInTheDocument();
     fireEvent.click(group);
     expect(group.querySelector("[data-limit-segments]")).toBeNull();
-    expect(within(group).getAllByText(copy("limits.explain.used", { label: copy("limits.label.grok_week"), used: "0" }))).toHaveLength(2);
+    expect(group.querySelector("[data-limit-share-note]")).toBeNull();
+    expect(within(group).getAllByText(copy("limits.explain.remaining", { label: copy("limits.label.grok_week"), used: "100" }))).toHaveLength(2);
   });
 
   it.each([98, 97])("budgets near-full Grok slices with %s percent in the first product", (first) => {
-    render(<UsageLimitsPanel order={["grok"]} displayMode="remaining" grok={{
+    render(<UsageLimitsPanel order={["grok"]} displayMode="used" grok={{
       configured: true, primary_window: { used_percent: first + 2 },
       products: [
         { product: "GrokBuild", window: { used_percent: first } },
@@ -771,7 +1018,7 @@ describe("UsageLimitsPanel", () => {
     expect(screen.getByRole("tooltip")).toHaveTextContent(/25.*100.*75/);
   });
 
-  it("renders Qoder Ultimate Free Calls separately from Plan Credits", () => {
+  it("drops an empty Plan Credits row and keeps Ultimate Free Calls", () => {
     render(
       <UsageLimitsPanel
         qoder={{
@@ -797,7 +1044,7 @@ describe("UsageLimitsPanel", () => {
       />,
     );
 
-    expect(screen.getByText("Credits")).toBeInTheDocument();
+    expect(screen.queryByText("Credits")).not.toBeInTheDocument();
     expect(screen.getByText("Ultimate Free Calls")).toBeInTheDocument();
     expect(screen.getByText("66%")).toBeInTheDocument();
     expect(screen.getAllByRole("tooltip").some((tip) => /789[\s\S]*1200[\s\S]*411/.test(tip.textContent))).toBe(true);
@@ -850,6 +1097,71 @@ describe("UsageLimitsPanel", () => {
     expect(details.some((text) => /80[\s\S]*200[\s\S]*120/.test(text))).toBe(true);
     rerender(<UsageLimitsPanel qoderCn={{ ...data, tertiary_window: undefined }} order={["qoderCn"]} />);
     expect(screen.queryByText(copy("limits.label.qoder_cn_addon_credits"))).not.toBeInTheDocument();
+  });
+
+  it("renders Qoder plan, add-on credits and Ultimate calls as separate buckets", () => {
+    const data = {
+      configured: true,
+      primary_window: { used_percent: 25, used_credits: 25, limit_credits: 100, remaining_credits: 75 },
+      secondary_window: { used_percent: 40, used_credits: 80, limit_credits: 200, remaining_credits: 120, unit: "calls" },
+      tertiary_window: { used_percent: 7, used_credits: 35, limit_credits: 500, remaining_credits: 465, unit: "credits" },
+    };
+    const { rerender } = render(<UsageLimitsPanel qoder={data} order={["qoder"]} />);
+    expect(screen.getByText(copy("limits.label.qoder_credits"))).toBeInTheDocument();
+    expect(screen.getByText(copy("limits.label.qoder_addon_credits"))).toBeInTheDocument();
+    expect(screen.getByText(copy("limits.label.qoder_ultimate"))).toBeInTheDocument();
+    const details = screen.getAllByRole("tooltip").map((tip) => tip.textContent);
+    expect(details.some((text) => /25[\s\S]*100[\s\S]*75/.test(text))).toBe(true);
+    expect(details.some((text) => /35[\s\S]*500[\s\S]*465/.test(text))).toBe(true);
+    expect(details.some((text) => /80[\s\S]*200[\s\S]*120/.test(text))).toBe(true);
+    rerender(<UsageLimitsPanel qoder={{ ...data, tertiary_window: undefined }} order={["qoder"]} />);
+    expect(screen.queryByText(copy("limits.label.qoder_addon_credits"))).not.toBeInTheDocument();
+  });
+
+  it("shows WorkBuddy-style inline credit detail on expanded Qoder and Qoder CN rows", async () => {
+    const data = {
+      configured: true,
+      primary_window: { used_percent: 25, used_credits: 25, limit_credits: 100, remaining_credits: 75 },
+      secondary_window: { used_percent: 40, used_credits: 80, limit_credits: 200, remaining_credits: 120, unit: "calls" },
+      tertiary_window: { used_percent: 36.55, used_credits: 2206.96999938, limit_credits: 6038, remaining_credits: 3831.03000062 },
+    };
+    // Expected strings go through the same copy keys and the same runtime
+    // locale formatting as the panel, so the assertions hold on any machine.
+    const fmt = (value, { useGrouping = true } = {}) => new Intl.NumberFormat(undefined, {
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 2,
+      useGrouping,
+    }).format(value);
+    const creditsDetail = copy("limits.codex_credits.detail", { used: fmt(25), limit: fmt(100), remaining: fmt(75) });
+    const addonDetail = copy("limits.codex_credits.detail", {
+      used: fmt(2206.96999938), limit: fmt(6038), remaining: fmt(3831.03000062),
+    });
+    const callsDetail = copy("limits.qoder_calls.detail", {
+      used: fmt(80, { useGrouping: false }), limit: fmt(200, { useGrouping: false }), remaining: fmt(120, { useGrouping: false }),
+    });
+    render(<UsageLimitsPanel qoder={data} qoderCn={data} order={["qoder", "qoderCn"]} />);
+    fireEvent.keyDown(screen.getByRole("button", { name: /^Qoder Credits/ }), { key: "Enter" });
+    // The spec pins creditPrecision: 2, so fractional add-on credits ≥ 100
+    // keep two decimals instead of the default integer rounding; calls skip
+    // digit grouping and switch to the calls wording.
+    await waitFor(() => expect(screen.getByText(creditsDetail)).toBeVisible());
+    expect(screen.getByText(addonDetail)).toBeInTheDocument();
+    expect(screen.getByText(callsDetail)).toBeInTheDocument();
+    // Only one card expands at a time: switching to Qoder CN collapses Qoder,
+    // and the CN card renders the same inline detail for its windows.
+    fireEvent.keyDown(screen.getByRole("button", { name: /^Qoder CN Credits/ }), { key: "Enter" });
+    await waitFor(() => expect(screen.getByText(creditsDetail)).toBeVisible());
+  });
+
+  it("drops Qoder windows with no quota instead of rendering empty bars", () => {
+    const data = {
+      configured: true,
+      primary_window: { used_percent: 0, used_credits: 0, limit_credits: 0, remaining_credits: 0 },
+      tertiary_window: { used_percent: 6.09, used_credits: 67, limit_credits: 1100, remaining_credits: 1033 },
+    };
+    render(<UsageLimitsPanel qoder={data} order={["qoder"]} />);
+    expect(screen.queryByText(copy("limits.label.qoder_credits"))).not.toBeInTheDocument();
+    expect(screen.getByText(copy("limits.label.qoder_addon_credits"))).toBeInTheDocument();
   });
 
   it("appends plan_label to the provider title when present", () => {
@@ -1194,6 +1506,14 @@ describe("UsageLimitsPanel", () => {
     // Collapsed: top-right auto-renew icon badge and the "Subscription" bar label.
     expect(screen.getByRole("img", { name: "Auto-renew" })).toBeInTheDocument();
     expect(screen.getByText("Subscription")).toBeInTheDocument();
+    // SubscriptionBar must opt into widest-label measurement like LimitBar,
+    // otherwise CJK "订阅" is clipped by --tt-limits-label-w from short 5h/7d labels (#1019).
+    const subscriptionLabel = screen.getByText("Subscription");
+    expect(subscriptionLabel.hasAttribute("data-limit-label")).toBe(true);
+    const labelGroup = subscriptionLabel.closest("[data-limit-label-group]");
+    expect(labelGroup).not.toBeNull();
+    const measured = [...labelGroup.querySelectorAll("[data-limit-label]")].map((el) => el.textContent);
+    expect(measured).toContain("Subscription");
 
     // Expanding reveals the subscription detail line.
     fireEvent.click(screen.getByText("Cursor").closest("[role='button']"));
@@ -1302,4 +1622,29 @@ describe("UsageLimitsPanel", () => {
     expect(screen.getByText("Connect Devin")).toBeInTheDocument();
     expect(screen.getByText("devin auth login")).toBeInTheDocument();
   });
+});
+
+it("shows the custom gateway's credit budgets, missing dates and billing sources", () => {
+  setCopyLocale(EN_LOCALE);
+  const service = {
+    configured: true, plan_label: "Example",
+    primary_window: { used_percent: 25, used_credits: 37.5, limit_credits: 150 },
+    secondary_window: { used_percent: 10, used_credits: 105, limit_credits: 1050, derived_limit: true },
+    tertiary_window: { used_percent: 50, used_credits: 1000, limit_credits: 2000 },
+    daily_history_end: "2026-06-05",
+    daily_history: [
+      { date: "2026-06-01", used_credits: 42, source: "estimated" },
+      { date: "2026-06-03", used_credits: 37.5, source: "reported" },
+    ],
+  };
+  render(<UsageLimitsPanel customCredits={service} order={["customCredits"]} />);
+  expect(screen.getByText("Daily")).toBeInTheDocument();
+  expect(screen.getByText("Weekly (budget)")).toBeInTheDocument();
+  expect(screen.getByText("Monthly")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /Example/ }));
+  expect(screen.getByRole("img", { name: /06-01 · 42 credits · estimated/ })).toBeInTheDocument();
+  expect(screen.getByRole("img", { name: /06-02/ })).toHaveAccessibleName(/no .*data/i);
+  expect(screen.getByRole("img", { name: /06-03 · 37.5 credits · billed by gateway/ })).toBeInTheDocument();
+  expect(screen.getByRole("img", { name: /06-05/ })).toHaveAccessibleName(/no .*data/i);
+  expect(screen.getAllByRole("img", { name: /^2026-/ })).toHaveLength(31);
 });

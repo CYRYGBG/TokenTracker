@@ -1,6 +1,7 @@
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import { ErrorBoundary } from "./components/ErrorBoundary.jsx";
+import { CliUpgradeNotice } from "./components/CliUpgradeNotice.jsx";
 import { useLocale } from "./hooks/useLocale.js";
 import { copy } from "./lib/copy";
 import { ThemeProvider } from "./ui/foundation/ThemeProvider.jsx";
@@ -12,7 +13,6 @@ import { isScreenshotModeEnabled } from "./lib/screenshot-mode";
 import { useCloudUsageSync } from "./hooks/use-cloud-usage-sync";
 import { CloudContextualPrompt } from "./components/cloud/CloudContextualPrompt.jsx";
 import { clearCloudPromptIntent } from "./lib/cloud-prompt-policy.js";
-import { setCloudSyncEnabled } from "./lib/cloud-sync-prefs";
 import { AppLayout } from "./ui/components/Sidebar.jsx";
 import { LegalLinks } from "./ui/components/LegalLinks.jsx";
 import { ToastProvider } from "./ui/components/Toast.jsx";
@@ -363,19 +363,17 @@ export default function App() {
     hasLandingFooter = true;
   } else {
     const pageNode = (<>
+      {isDashboardDefaultPath && cloudAuthSignedIn && !publicMode && !mockEnabled && !screenshotMode && (
+        <CliUpgradeNotice className="mx-auto w-full max-w-7xl px-4 pt-4 text-oai-gray-700 dark:text-oai-gray-300 sm:px-6" />
+      )}
       {insforge.configurationError ? (
         <p role="alert" className="mx-auto w-full max-w-7xl px-4 py-4 text-sm leading-6 text-oai-gray-700 dark:text-oai-gray-300 sm:px-6">
           {copy("instance.configuration.invalid")}
         </p>
       ) : null}
-      {isDashboardDefaultPath && !publicMode && cloudAuthSignedIn ? (
-          <CloudContextualPrompt userId={insforge.user?.id} localHost={isLocalMode} className="mx-auto w-full max-w-7xl px-4 pt-4 sm:px-6"
-            onContinueLocal={() => {
-              clearCloudPromptIntent(insforge.user?.id);
-              setCloudSyncEnabled(false);
-            }} />
-      ) : null}
       <PageComponent
+        cloudNotice={isDashboardDefaultPath && !publicMode && cloudAuthSignedIn
+          ? <CloudContextualPrompt userId={insforge.user?.id} panel="overview" /> : null}
         key={resolvedLocale}
         baseUrl={baseUrl}
         auth={authObject}

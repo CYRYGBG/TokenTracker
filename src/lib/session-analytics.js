@@ -1,4 +1,6 @@
 "use strict";
+const { mergeCostCoverage, normalizeCostCoverage } = require("./cost-provenance");
+const { createBackendResolver, mergeBackendUsage, claudeLines } = require("./claude-backend");
 
 // Metadata-only session analytics sidecar.
 //
@@ -28,14 +30,14 @@ const fsp = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
 const readline = require("node:readline");
-const { listClaudeProjectFiles, listRolloutFilesDeep, claudeMessageDedupKey, normalizeClaudeUsage, readZcodeDbMessages, coerceEpochMs, resolveZcodeInstallPaths, normalizeOpencodeModelFields, normalizeOpencodeTokens, deriveOpencodeMessageFingerprint, resolveDshHomes } = require("./rollout");
+const { listClaudeProjectFiles, listRolloutFilesDeep, claudeMessageDedupKey, claudeMessageDedupKeys, claudeMessageAlreadySeen, rememberClaudeMessage, normalizeClaudeUsage, readZcodeDbMessages, coerceEpochMs, resolveZcodeInstallPaths, normalizeOpencodeModelFields, normalizeOpencodeTokens, deriveOpencodeMessageFingerprint, resolveDshHomes, extractGrokTurnUsageEvents } = require("./rollout");
 const { parseCodexRolloutFile } = require("./codex-rollout-parser");
-const { computeRowCost, getModelPricingInfo } = require("./pricing");
+const { computeRowCost, getModelPricingInfo, getPricingRevision } = require("./pricing");
 const { normalizePerformance, mergePerformance, createClaudePerformanceCollector, createCodexPerformanceCollector, createZcodePerformanceCollector } = require("./session-performance");
 const { readSqliteJsonRows, readSqliteJsonRowsAsync } = require("./sqlite-reader");
 const { resolveZcodeNativeDbPath, resolveInstallPaths } = require("./install-resolver");
 const { readCursorStateSummary } = require("./cursor-store");
-const { USD_TICKS_PER_USD, normalizeGrokUsage } = require("./grok-usage");
+const { USD_TICKS_PER_USD } = require("./grok-usage");
 const wsl = require("./wsl-probe");
 const { discoverKimiWireFiles, kimiSessionDependencies, readKimiSessions } = require("./kimi-session");
 const { discoverOmpSessionFiles, ompSessionDependencies, readOmpSessions } = require("./omp-session");
@@ -93,19 +95,22 @@ const {
 // v26 retains Codex Ultrafast (service_tier ultrafast) subset columns so
 // date-filtered session views and cached sidecars keep the 6x premium.
 // v27 adds oh-my-pi (omp) sessions from ~/.omp/agent/sessions/**/*.jsonl.
-// v28 adds DSH request timing and first-response samples from step/stream
-// metadata. (Upstream's v28 — per-minute usage buckets — rides a sessions
-// payload refactor this fork has not picked; the next sync that brings it
-// must renumber to keep cache invalidation monotonic.)
-// v29 drops DSH v1 failed-finish chunks (error/aborted) from request samples.
-// v28 cached those retries as clean timings; unchanged logs must be rebuilt.
-// v30 adds pi (@mariozechner/pi-coding-agent) sessions from
-// ~/.pi/agent/sessions/**/*.jsonl, with pi-subagents fork transcripts folded
-// into their parent session. A new source always takes the next number:
-// bumping the version invalidates every cached row, so one is never reused.
-const SIDECAR_VERSION = 30;
+// v28 records per-minute usage buckets for Claude and Grok, so date ranges
+// recompute in-range tokens/cost instead of falling back to lifetime totals.
+// v29 adds DSH request timing and first-response samples from step/stream metadata.
+// v29 adds DSH request timing and first-response samples from step/stream metadata.
+// v30 drops DSH v1 failed-finish chunks (error/aborted) from request samples.
+// v29 cached those retries as clean timings; unchanged logs must be rebuilt.
+// v31 adds pi (@mariozechner/pi-coding-agent) sessions from
+// ~/.pi/agent/sessions/**/*.jsonl, with pi-subagents fork transcripts folded into
+// their parent session. A new source always takes the next number: bumping the
+// version invalidates every cached row, so one must never be reused.
+// v32 preserves cost coverage and scan evidence; existing derived rows rebuild.
+const SIDECAR_VERSION = 32;
 // Invalidate only Codex token summaries; other sources keep their cached rows.
 const CODEX_USAGE_VERSION = 1;
+// Invalidate Claude session rows after the usage-aware dedup rule change.
+const CLAUDE_DEDUP_VERSION = 1;
 const EDIT_TOOLS = new Set([
   "apply_patch",
   "edit",
@@ -155,6 +160,8 @@ function tokenTotals(usage) {
 }
 
 function addTotals(target, delta) {
+  mergeCostCoverage(target, delta);
+  mergeBackendUsage(target, delta);
   for (const key of ["input_tokens", "cached_input_tokens", "cache_creation_input_tokens", "output_tokens", "reasoning_output_tokens", "total_tokens"]) {
     target[key] = finite(target[key]) + finite(delta?.[key]);
   }
@@ -235,6 +242,7 @@ function normalizeModelUsageRows(rows) {
       };
       byModel.set(model, row);
     }
+    mergeBackendUsage(row, value);
     for (const field of MODEL_USAGE_SUM_FIELDS) row[field] += finite(value?.[field]);
     row.performance = mergePerformance(row.performance, value?.performance);
     if (Array.isArray(value?.selected_models)) {
@@ -275,7 +283,7 @@ function normalizeModelUsageRows(rows) {
 // most of it the long_context_* counters for sessions with no requests over
 // OPENAI_LONG_CONTEXT_INPUT_THRESHOLD in src/lib/pricing/index.js.
 function serializeModelUsageRow(row) {
-  const out = { model: row.model };
+  const out = { model: row.model, ...(row.backend_usage ? { backend_usage: row.backend_usage } : {}) };
   for (const field of MODEL_USAGE_SUM_FIELDS) {
     const value = finite(row[field]);
     if (value !== 0) out[field] = value;
@@ -300,6 +308,12 @@ function serializeSessionRecord(row) {
 // GPT-6.2's dated Ultrafast promotion must use usage time, never the date
 // a session is opened. Preserve all other models' existing pricing behavior.
 function sessionModelCost(record, row) {
+  if (record.source === "grok" && Array.isArray(record.usage_buckets)) {
+    const buckets = record.usage_buckets.filter((bucket) => bucket.model === row.model);
+    if (buckets.some((bucket) => normalizeCostCoverage(bucket.cost_coverage))) {
+      return buckets.reduce((sum, bucket) => sum + computeRowCost({ ...bucket, source: "grok" }), 0);
+    }
+  }
   if (!/gpt-6[.-]2-(?:astra|sol)/i.test(String(row.model))) {
     return computeRowCost({ source: record.source, ...row });
   }
@@ -324,8 +338,8 @@ function repriceSessionRecord(record) {
   if (modelUsage.length > 0) {
     let hasUnpricedUsage = false;
     for (const row of modelUsage) {
-      row.cost_usd = computeRowCost({ source: record.source, ...row });
-      row.pricing = getModelPricingInfo(row.model, { source: record.source });
+      row.cost_usd = sessionModelCost(record, row);
+      row.pricing = getModelPricingInfo(row.model, { ...row, source: record.source, at: record.started_at || record.ended_at });
       if (row.total_tokens > 0 && row.pricing.status === "unpriced") hasUnpricedUsage = true;
     }
     record.model_usage = modelUsage;
@@ -350,6 +364,18 @@ function repriceSessionRecord(record) {
       : sessionModelCost(record, { model: record.model, ...record.tokens });
     if (record.cost_source !== "provider_reported" && finite(record.total_tokens || record.tokens?.total_tokens) > 0
       && getModelPricingInfo(record.model, { source: record.source }).status === "unpriced") record.cost_is_partial = true;
+  }
+  if (record.source === "grok" && Array.isArray(record.usage_buckets) && record.usage_buckets.some((bucket) => normalizeCostCoverage(bucket.cost_coverage))) {
+    record.cost_usd = record.usage_buckets.reduce((sum, bucket) => sum + computeRowCost({ ...bucket, source: "grok" }), 0);
+    // Reconcile model rows after the legacy provider-total shortcut above;
+    // in particular free-model telemetry must never reintroduce a dollar cost.
+    for (const row of record.model_usage || []) row.cost_usd = sessionModelCost(record, row);
+    const coverages = record.usage_buckets.map((bucket) => normalizeCostCoverage(bucket.cost_coverage));
+    const hasReported = coverages.some((coverage) => coverage?.reported_events > 0);
+    const hasMissing = coverages.some((coverage) => !coverage || coverage.missing_events > 0);
+    record.cost_source = hasReported ? (hasMissing ? "mixed" : "provider_reported") : "model_pricing";
+    record.has_allocated_cost = coverages.some((coverage) => coverage?.allocated_events > 0);
+    record.cost_is_partial = record.usage_buckets.some((bucket) => bucket.cost_is_partial || bucket.usage_is_incomplete || (normalizeCostCoverage(bucket.cost_coverage)?.missing_events > 0 && getModelPricingInfo(bucket.model, { source: "grok" }).status === "unpriced"));
   }
   record.cost_per_edit = record.edit_turns > 0 ? record.cost_usd / record.edit_turns : null;
   return record;
@@ -392,7 +418,7 @@ function modelUsageForAggregation(record) {
   }
   const priced = rows.map((row) => denseModelUsageRow({
     ...row,
-    pricing: getModelPricingInfo(row.model, { source: record.source }),
+    pricing: getModelPricingInfo(row.model, { ...row, source: record.source, at: record.started_at || record.ended_at }),
     cost_usd: Number.isFinite(Number(row.cost_usd))
       ? Number(row.cost_usd)
       : sessionModelCost(record, row),
@@ -574,7 +600,7 @@ function isRecoverableSessionReadError(error) {
   return ["ENOENT", "EACCES", "EPERM", "EISDIR", "EIO", "ESTALE"].includes(error?.code);
 }
 
-async function scanClaudeSession(filePath) {
+async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = {}) {
   // Native and WSL mounts can disappear independently after discovery. Keep
   // the surviving mirror instead of dropping the whole logical session.
   const filePaths = readableSessionPaths(filePath);
@@ -586,6 +612,7 @@ async function scanClaudeSession(filePath) {
   const seenMessages = new Set();
   const performanceCollector = createClaudePerformanceCollector();
   const modelUsageByModel = new Map();
+  const usageBuckets = new Map();
   const editTurnsByModel = new Map();
   const bounds = emptyBounds();
   // The basename keeps grouping stable for files that never write a sessionId
@@ -625,9 +652,8 @@ async function scanClaudeSession(filePath) {
   for (const currentFilePath of filePaths) {
     const currentRecordHashes = new Set();
     try {
-      const input = fs.createReadStream(currentFilePath, { encoding: "utf8" });
-      const lines = readline.createInterface({ input, crlfDelay: Infinity });
-      for await (const line of lines) {
+      const backend = trackerDir ? createBackendResolver(currentFilePath, trackerDir, { legacyOffset: legacyOffsets[currentFilePath] || 0 }) : null;
+      for await (const { line, start, end } of claudeLines(currentFilePath)) {
         if (filePaths.length > 1) {
           const recordHash = crypto.createHash("sha256").update(line).digest("base64url");
           if (priorRecordHashes.has(recordHash)) continue;
@@ -635,9 +661,14 @@ async function scanClaudeSession(filePath) {
         }
         let obj;
         try { obj = JSON.parse(line); } catch { continue; }
+        const dedupKeys = claudeMessageDedupKeys(obj);
         const timingKey = claudeMessageDedupKey(obj);
-        const countedUsage = obj.type === "assistant" && obj.message && (!timingKey || !seenMessages.has(timingKey))
-          ? normalizeClaudeUsage(obj.message.usage) : null;
+        const usagePreview = obj.type === "assistant" && obj.message
+          ? normalizeClaudeUsage(obj.message.usage)
+          : null;
+        const countedUsage = usagePreview && usagePreview.total_tokens > 0 && !claudeMessageAlreadySeen(seenMessages, dedupKeys)
+          ? usagePreview
+          : null;
         performanceCollector.consume(obj, timingKey, countedUsage, normalizeSessionModel(obj.message?.model) || model);
         updateBounds(bounds, obj.timestamp || obj.message?.timestamp);
         if (typeof obj.sessionId === "string" && obj.sessionId) {
@@ -663,9 +694,11 @@ async function scanClaudeSession(filePath) {
           continue;
         }
         if (obj.type !== "assistant" || !obj.message) continue;
-        const dedupKey = claudeMessageDedupKey(obj);
-        if (dedupKey && seenMessages.has(dedupKey)) continue;
-        if (dedupKey) seenMessages.add(dedupKey);
+        if (claudeMessageAlreadySeen(seenMessages, dedupKeys)) continue;
+        const usage = usagePreview || normalizeClaudeUsage(obj.message.usage);
+        // Only claim the dedup key once a record carries usage. A zero-usage
+        // sdk-cli/cli copy of the same message.id must not hide the billable one.
+        if (usage.total_tokens > 0) rememberClaudeMessage(seenMessages, dedupKeys);
         // Claude writes internal summary/observer messages with model
         // "<synthetic>". They are not a billable model and can appear after the
         // real assistant messages in the same session. Keep the latest real
@@ -673,13 +706,24 @@ async function scanClaudeSession(filePath) {
         const candidateModel = normalizeSessionModel(obj.message.model);
         if (candidateModel) model = candidateModel;
         currentTurnModel = model;
-        const usage = normalizeClaudeUsage(obj.message.usage);
+        const identity = backend && usage.total_tokens > 0 ? backend(obj, start, end) : null;
+        if (identity) usage.backend_usage = [{ ...usage, ...identity }];
         addTotals(tokens, usage);
         if (usage.total_tokens > 0) {
           const modelUsage = modelUsageByModel.get(model) || { model, ...emptyTotals(), usage_events: 0 };
           addTotals(modelUsage, usage);
           modelUsage.usage_events += 1;
           modelUsageByModel.set(model, modelUsage);
+          const usageMs = Date.parse(obj.timestamp || obj.message.timestamp || "");
+          if (Number.isFinite(usageMs)) {
+            const timestamp = new Date(Math.floor(usageMs / 60_000) * 60_000).toISOString();
+            const bucketKey = `${timestamp}\u0000${model}`;
+            const bucket = usageBuckets.get(bucketKey) || { timestamp, model: model || "unknown", ...emptyTotals(), usage_events: 0 };
+            addTotals(bucket, usage);
+            mergeUsageMetadata(bucket, usage);
+            bucket.usage_events = finite(bucket.usage_events) + 1;
+            usageBuckets.set(bucketKey, bucket);
+          }
         }
         const content = Array.isArray(obj.message.content) ? obj.message.content : [];
         for (const block of content) {
@@ -724,6 +768,7 @@ async function scanClaudeSession(filePath) {
       edit_turns: finite(editTurnsByModel.get(row.model)),
       performance: performance.byModel.get(row.model) || normalizePerformance(),
     })),
+    usage_buckets: [...usageBuckets.values()],
     performance: performance.performance,
     ...bounds,
     turns,
@@ -1044,6 +1089,7 @@ async function scanGrokSession(filePath) {
   const summary = readJsonFileSync(grokSummaryPathFor(filePath)) || {};
   const signals = readJsonFileSync(grokSignalsPathFor(filePath)) || {};
   const tokens = emptyTotals();
+  const usageBuckets = new Map();
   const bounds = emptyBounds();
   const dirName = path.basename(path.dirname(filePath));
   let observedSessionId = typeof summary?.info?.id === "string" && summary.info.id
@@ -1139,19 +1185,35 @@ async function scanGrokSession(filePath) {
     if (sessionUpdate === "turn_completed") {
       closeTurn();
       const usage = update.usage;
-      const normalizedUsage = normalizeGrokUsage(usage);
-      if (normalizedUsage) {
+      const normalizedEvents = extractGrokTurnUsageEvents(obj, grokTimestampIso(obj), model, usageEvents);
+      for (const normalizedUsage of normalizedEvents) {
         usageEvents += 1;
         addTotals(tokens, normalizedUsage);
         modelCalls += finite(normalizedUsage.model_calls);
         apiDurationMs += finite(normalizedUsage.api_duration_ms);
         usageIsIncomplete ||= normalizedUsage.usage_is_incomplete;
         costIsPartial ||= normalizedUsage.cost_is_partial;
-        if (normalizedUsage.total_cost_usd != null) {
+        if (normalizedUsage.cost_coverage?.reported_events > 0) {
           providerCostEvents += 1;
           providerCostUsd = Math.round(
             (providerCostUsd + normalizedUsage.total_cost_usd) * USD_TICKS_PER_USD,
           ) / USD_TICKS_PER_USD;
+        }
+        const usageMs = Date.parse(grokTimestampIso(obj));
+        if (Number.isFinite(usageMs) && normalizedUsage.total_tokens > 0) {
+          const timestamp = new Date(Math.floor(usageMs / 60_000) * 60_000).toISOString();
+          const bucketModel = normalizedUsage.model || model || "unknown";
+          const bucketKey = `${timestamp}\u0000${bucketModel}`;
+          const bucket = usageBuckets.get(bucketKey) || { timestamp, model: bucketModel, ...emptyTotals(), usage_events: 0, provider_cost_usd: 0 };
+          addTotals(bucket, normalizedUsage);
+          mergeUsageMetadata(bucket, normalizedUsage);
+          if (normalizedUsage.cost_is_partial) bucket.cost_is_partial = true;
+          if (normalizedUsage.usage_is_incomplete) bucket.usage_is_incomplete = true;
+          bucket.usage_events = finite(bucket.usage_events) + 1;
+          if (normalizedUsage.cost_coverage?.reported_events > 0) {
+            bucket.provider_cost_usd = finite(bucket.provider_cost_usd) + Number(normalizedUsage.total_cost_usd);
+          }
+          usageBuckets.set(bucketKey, bucket);
         }
       }
       const candidate = pickGrokModel(usage, model);
@@ -1177,6 +1239,13 @@ async function scanGrokSession(filePath) {
     model = normalizeSessionModel(signals.primaryModelId) || model;
   }
 
+  const modelUsage = new Map();
+  for (const bucket of usageBuckets.values()) {
+    const row = modelUsage.get(bucket.model) || { model: bucket.model, ...emptyTotals() };
+    addTotals(row, bucket);
+    modelUsage.set(bucket.model, row);
+  }
+
   const hasCompleteProviderCost = usageEvents > 0
     && providerCostEvents === usageEvents
     && !usageIsIncomplete
@@ -1200,6 +1269,8 @@ async function scanGrokSession(filePath) {
     subagent_calls: subagentCalls,
     subagent_types: Object.fromEntries([...subagentTypes.entries()].sort()),
     tokens,
+    usage_buckets: [...usageBuckets.values()],
+    model_usage: [...modelUsage.values()],
     usage_events: usageEvents,
     usage_precision: usageIsIncomplete ? "reported_incomplete" : (usageEvents > 0 ? "reported" : "unavailable"),
     usage_is_incomplete: usageIsIncomplete,
@@ -2196,7 +2267,10 @@ function filesSignature(files) {
   for (const filePath of files) {
     try {
       const stat = fs.statSync(filePath);
-      hash.update(`${filePath}\0${stat.size}\0${stat.mtimeMs}\n`);
+      // Keep this in sync with sessionFileStatKey(): a size+mtime-only hash
+      // misses rewrites that preserve both (backup restore, mtime-preserving
+      // editors, atomic replace with identical size), while ctime changes.
+      hash.update(`${filePath}\0${stat.size}\0${stat.mtimeMs}\0${stat.ctimeMs}\n`);
     } catch { /* vanished during discovery */ }
   }
   return hash.digest("hex");
@@ -2310,13 +2384,50 @@ function analyticsEntryStatKey(source, filePath) {
   return sessionStat;
 }
 
+// The sidecar is a local, append-only JSONL snapshot that can be several MB.
+// Re-reading and reparsing it on every cache-hit request showed up as ~150ms on
+// a real 7.5MB sidecar. Cache the parsed+repriced rows by file identity and
+// pricing revision; writeAtomic() replaces the file (new mtime/ctime), so a
+// sync invalidates this naturally.
+const SIDECAR_READ_CACHE_MAX = 4;
+const sidecarReadCache = new Map();
+
 function readSidecar(sidecarPath) {
+  let fd;
   try {
-    return fs.readFileSync(sidecarPath, "utf8")
+    // Open once and use that descriptor for both stat and read, so a file
+    // replacement between the two operations cannot mix identities.
+    fd = fs.openSync(sidecarPath, "r");
+    const stat = fs.fstatSync(fd);
+    const cacheKey = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}:${getPricingRevision()}`;
+    const cached = sidecarReadCache.get(sidecarPath);
+    if (cached?.key === cacheKey) return cached.rows.map((row) => ({ ...row }));
+    const rows = fs.readFileSync(fd, "utf8")
       .split("\n")
       .filter(Boolean)
       .map((line) => repriceSessionRecord(JSON.parse(line)));
-  } catch { return []; }
+    sidecarReadCache.set(sidecarPath, { key: cacheKey, rows });
+    if (sidecarReadCache.size > SIDECAR_READ_CACHE_MAX) {
+      const oldest = sidecarReadCache.keys().next().value;
+      sidecarReadCache.delete(oldest);
+    }
+    return rows;
+  } catch {
+    const rows = [];
+    Object.defineProperty(rows, "sidecarReadFailed", { value: true, enumerable: false });
+    return rows;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+function readSidecarWithMeta(sidecarPath, meta) {
+  const rows = readSidecar(sidecarPath);
+  Object.defineProperty(rows, "scanHealth", { value: { checked_at: meta?.checked_at || null, sources: meta?.source_health || null }, enumerable: false });
+  if (Number.isFinite(meta?.skipped_files)) {
+    Object.defineProperty(rows, "skippedFiles", { value: meta.skipped_files, enumerable: false });
+  }
+  return rows;
 }
 
 async function writeAtomic(filePath, content) {
@@ -2326,7 +2437,11 @@ async function writeAtomic(filePath, content) {
   await fsp.rename(temp, filePath);
 }
 
-async function buildSessionAnalyticsInternal({ home = os.homedir(), force = false, cacheTtlMs = 5 * 60_000 } = {}) {
+// `force` rescans every session file. `recheck` (a user-triggered refresh)
+// only ignores the TTL: it still reuses every file whose stat key is unchanged
+// and rescans the rest, so Refresh costs one directory walk plus the delta
+// instead of a full re-parse of all transcripts.
+async function buildSessionAnalyticsInternal({ home = os.homedir(), force = false, recheck = false, cacheTtlMs = 5 * 60_000 } = {}) {
   const sidecarPath = resolveSessionSidecarPath(home);
   const metaPath = `${sidecarPath}.meta.json`;
   // A lock/permission failure need not alter the database's stat signature.
@@ -2344,17 +2459,22 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
   const retryDshScan = fs.existsSync(incompleteDshPath);
   const incompletePiPath = `${metaPath}.pi-incomplete`;
   const retryPiScan = fs.existsSync(incompletePiPath);
+  let provenanceMeta = null;
+  try { provenanceMeta = JSON.parse(fs.readFileSync(metaPath, "utf8")); } catch { /* first scan */ }
   let previousMeta = null;
   if (!force) {
     try {
       previousMeta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
       const checkedAt = Date.parse(previousMeta.checked_at || previousMeta.generated_at || "");
       if (
-        !retryZcodeScan && !retryOpencodeScan && !retryKimiScan && !retryOmpScan && !retryDshScan && !retryPiScan && previousMeta.version === SIDECAR_VERSION && previousMeta.codex_usage_version === CODEX_USAGE_VERSION &&
+        // `recheck` deliberately skips the TTL so Refresh always re-walks the
+        // directories; the per-file stat reuse below still avoids re-parsing.
+        !recheck &&
+        !retryZcodeScan && !retryOpencodeScan && !retryKimiScan && !retryOmpScan && !retryDshScan && !retryPiScan && previousMeta.version === SIDECAR_VERSION && previousMeta.codex_usage_version === CODEX_USAGE_VERSION && previousMeta.claude_dedup_version === CLAUDE_DEDUP_VERSION &&
         Number.isFinite(checkedAt) &&
         Date.now() - checkedAt < Math.max(0, Number(cacheTtlMs) || 0)
       ) {
-        return readSidecar(sidecarPath);
+        return readSidecarWithMeta(sidecarPath, previousMeta);
       }
     } catch { /* first run */ }
   }
@@ -2367,7 +2487,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
   if (incompleteDirs.length > 0) {
     warnIncompleteDiscovery(incompleteDirs);
     if (!force && previousMeta?.version === SIDECAR_VERSION) {
-      const cached = readSidecar(sidecarPath);
+      const cached = readSidecarWithMeta(sidecarPath, previousMeta);
       Object.defineProperty(cached, "incompleteDirs", { value: incompleteDirs, enumerable: false });
       return cached;
     }
@@ -2393,9 +2513,21 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
     // db + its WAL sidecars: the trio is one logical file for change detection.
     ...[...(discovered.zcode || []), ...(discovered.opencode || [])].flatMap((dbPath) => [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]),
   ]);
-  if (!force && !retryZcodeScan && !retryOpencodeScan && !retryKimiScan && !retryOmpScan && !retryDshScan && !retryPiScan && previousMeta?.version === SIDECAR_VERSION && previousMeta.codex_usage_version === CODEX_USAGE_VERSION && previousMeta.signature === signature) {
-    await writeAtomic(metaPath, `${JSON.stringify({ ...previousMeta, checked_at: new Date().toISOString() })}\n`);
-    return readSidecar(sidecarPath);
+  // The signature covers every discovered file's stat key, so an identical
+  // signature proves the cached rows are current — refresh included. The one
+  // exception: an explicit refresh re-parses after a previous run skipped a
+  // transcript, so a transient read/parse failure can recover without waiting
+  // for the file itself to change.
+  const retrySkippedOnRecheck = recheck && Number(previousMeta?.skipped_files) > 0;
+  if (!force && !retrySkippedOnRecheck && !retryZcodeScan && !retryOpencodeScan && !retryKimiScan && !retryOmpScan && !retryDshScan && !retryPiScan && previousMeta?.version === SIDECAR_VERSION && previousMeta.codex_usage_version === CODEX_USAGE_VERSION && previousMeta.claude_dedup_version === CLAUDE_DEDUP_VERSION && previousMeta.signature === signature) {
+    const cached = readSidecarWithMeta(sidecarPath, previousMeta);
+    // A missing/corrupt sidecar reads as an empty list. The source signature
+    // can still match, so only an explicit refresh used to notice the loss;
+    // rebuild instead of returning an empty cache.
+    if (!cached.sidecarReadFailed) {
+      await writeAtomic(metaPath, `${JSON.stringify({ ...previousMeta, checked_at: new Date().toISOString() })}\n`);
+      return cached;
+    }
   }
 
   const previousRows = !force && previousMeta?.version === SIDECAR_VERSION
@@ -2423,6 +2555,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
   // Files we could not turn into a row (permission denied, half-written line,
   // vanished mid-scan). Swallowing these silently made sessions disappear with
   // no signal at all; count them so the API can say so.
+  const sourceHealth = Object.fromEntries(Object.keys(discovered).map((source) => [source, { status: "not_observed", discovered_units: 0, failed_units: 0 }]));
   let skippedFiles = 0;
   let incompleteZcodeScan = false;
   let incompleteOpencodeScan = false;
@@ -2431,9 +2564,13 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
   let incompleteDshScan = false;
   let incompletePiScan = false;
   for (const entry of entries) {
+    const health = sourceHealth[entry.source] ||= { status: "unknown", discovered_units: 0, failed_units: 0 };
+    health.discovered_units += 1;
+    health.status = "observed";
     const cacheKey = sessionFileCacheKey(entry.source, entry.filePath);
     const statKey = analyticsEntryStatKey(entry.source, entry.filePath);
     if (!statKey) {
+      health.failed_units += 1;
       skippedFiles += 1;
       if (entry.source === "zcode") incompleteZcodeScan = true;
       if (entry.source === "opencode") incompleteOpencodeScan = true;
@@ -2444,7 +2581,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
       continue;
     }
     let rows = null;
-    if (!force && !(entry.source === "codex" && previousMeta?.codex_usage_version !== CODEX_USAGE_VERSION) && !(entry.source === "zcode" && retryZcodeScan) && !(entry.source === "opencode" && retryOpencodeScan) && !(entry.source === "kimi" && retryKimiScan) && !(entry.source === "omp" && retryOmpScan) && !(entry.source === "dsh" && retryDshScan) && !(entry.source === "pi" && retryPiScan) && previousFiles[cacheKey]?.stat_key === statKey) {
+    if (!force && !(entry.source === "codex" && previousMeta?.codex_usage_version !== CODEX_USAGE_VERSION) && !(entry.source === "claude" && previousMeta?.claude_dedup_version !== CLAUDE_DEDUP_VERSION) && !(entry.source === "zcode" && retryZcodeScan) && !(entry.source === "opencode" && retryOpencodeScan) && !(entry.source === "kimi" && retryKimiScan) && !(entry.source === "omp" && retryOmpScan) && !(entry.source === "dsh" && retryDshScan) && !(entry.source === "pi" && retryPiScan) && previousFiles[cacheKey]?.stat_key === statKey) {
       if (entry.source === "zcode" || entry.source === "opencode" || entry.source === "kimi" || entry.source === "omp" || entry.source === "dsh" || entry.source === "pi") {
         // One db scans to many cached rows; recover them all from the previous
         // pass. An empty recovery means the sidecar lost its rows — rescan.
@@ -2457,13 +2594,19 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
     }
     if (!rows) {
       try {
-        const scanned = await entry.scan(entry.filePath);
+        const legacyOffsets = {};
+        if (entry.source === "claude") {
+          const sizes = provenanceMeta?.files?.[cacheKey]?.stat_key?.split("|") || [];
+          entry.filePath.forEach((file, index) => { legacyOffsets[file] = Number(sizes[index]?.split(":")[0]) || 0; });
+        }
+        const scanned = await entry.scan(entry.filePath, { trackerDir: path.dirname(sidecarPath), legacyOffsets });
         rows = Array.isArray(scanned) ? scanned.filter(Boolean) : (scanned ? [scanned] : []);
         // Batch sources count the files they had to give up on themselves.
         // A dsh batch is one deduplicated inventory, so a single unreadable log
         // makes the whole batch partial: flag it incomplete and keep the last
         // complete rows instead of caching a silently smaller inventory.
         if (Array.isArray(scanned) && Number.isFinite(scanned.skippedFiles)) {
+          health.failed_units += scanned.skippedFiles;
           skippedFiles += scanned.skippedFiles;
           if (entry.source === "dsh" && scanned.skippedFiles > 0) {
             incompleteDshScan = true;
@@ -2471,6 +2614,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
           }
         }
       } catch (error) {
+        health.failed_units += 1;
         // One active/partial session must not poison the sidecar, but do not
         // pretend it never existed either.
         skippedFiles += 1;
@@ -2547,9 +2691,12 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
     await writeAtomic(metaPath, `${JSON.stringify({
       version: SIDECAR_VERSION,
       codex_usage_version: CODEX_USAGE_VERSION,
+      claude_dedup_version: CLAUDE_DEDUP_VERSION,
       signature,
       generated_at: generatedAt,
       checked_at: generatedAt,
+      skipped_files: skippedFiles,
+      source_health: sourceHealth,
       files: nextFiles,
     })}\n`);
     await fsp.rm(incompleteZcodePath, { force: true });
@@ -2561,6 +2708,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
   }
   // Non-enumerable so the array still behaves exactly like a plain row list
   // for every existing caller (map/filter/JSON of the rows is unaffected).
+  Object.defineProperty(sessions, "scanHealth", { value: { checked_at: new Date().toISOString(), sources: sourceHealth }, enumerable: false });
   Object.defineProperty(sessions, "skippedFiles", { value: skippedFiles, enumerable: false });
   Object.defineProperty(sessions, "incompleteDirs", { value: incompleteDirs, enumerable: false });
   return sessions;
@@ -2576,17 +2724,22 @@ function buildSessionAnalytics(options = {}) {
   const normalizedOptions = options && typeof options === "object" ? options : {};
   const home = path.resolve(String(normalizedOptions.home || os.homedir()));
   const force = Boolean(normalizedOptions.force);
+  const recheck = Boolean(normalizedOptions.recheck);
   const existing = sessionAnalyticsBuilds.get(home);
   // Joining an in-flight build is only correct when that build is at least as
   // thorough as what this caller asked for. A refresh that landed while a plain
   // build was running used to be handed the un-refreshed result: the spinner
   // stopped and nothing had actually been re-scanned. Chain instead of joining
   // — never run two scans at once, they race the atomic sidecar write.
-  if (existing && (!force || existing.force)) return existing.promise;
+  if (existing && (!force && !recheck || existing.force || (recheck && existing.recheck))) return existing.promise;
 
-  const run = () => buildSessionAnalyticsInternal({ ...normalizedOptions, home, force });
+  const run = () => buildSessionAnalyticsInternal({ ...normalizedOptions, home, force, recheck });
   const promise = existing ? existing.promise.then(run, run) : run();
-  const entry = { promise, force: force || Boolean(existing?.force) };
+  const entry = {
+    promise,
+    force: force || Boolean(existing?.force),
+    recheck: recheck || Boolean(existing?.recheck),
+  };
   sessionAnalyticsBuilds.set(home, entry);
   const clear = () => {
     if (sessionAnalyticsBuilds.get(home) === entry) sessionAnalyticsBuilds.delete(home);
@@ -2617,7 +2770,9 @@ function withinDayRange(row, from, to, context) {
   const startDay = sessionUsageDay(row?.started_at || row?.ended_at || "", context);
   const endDay = sessionUsageDay(row?.ended_at || row?.started_at || "", context);
   if (from && (!endDay || endDay < from)) return false;
-  if (to && (!startDay || startDay > to)) return false;
+  // A row whose only timestamp is unreadable keeps the old client's tolerant
+  // behavior: it is dropped only when its known end day precedes the window.
+  if (to && startDay && startDay > to) return false;
   return true;
 }
 
@@ -2629,16 +2784,40 @@ function scopeSessionUsage(row, from, to, context) {
   });
   const tokens = emptyTotals();
   const byModel = new Map();
+  // Grok reports its own cost per turn; keep the in-range subset so a single
+  // day of a multi-day session does not inherit the lifetime total.
+  let bucketProviderCost = 0;
+  let bucketProviderCostEvents = 0;
   for (const bucket of buckets) {
+    if (Number.isFinite(Number(bucket.provider_cost_usd))) {
+      bucketProviderCost += Number(bucket.provider_cost_usd);
+      bucketProviderCostEvents += 1;
+    }
     addTotals(tokens, bucket);
-    const model = byModel.get(bucket.model) || { model: bucket.model, ...emptyTotals(), usage_events: 0 };
+    const previousModelUsage = Array.isArray(row.model_usage)
+      ? row.model_usage.find((usage) => usage.model === bucket.model)
+      : null;
+    // A record with no per-model breakdown reports exactly one model: its own
+    // label (that is what toSessionBrowserRow emits unscoped). Attribute its
+    // buckets to that label so the range view and the lifetime facets agree on
+    // a model name the filter can actually match.
+    const modelName = previousModelUsage ? previousModelUsage.model : (row.model || bucket.model);
+    const model = byModel.get(modelName) || {
+      ...(previousModelUsage || {}),
+      backend_usage: undefined,
+      model: modelName,
+      ...Object.fromEntries(MODEL_USAGE_SUM_FIELDS.filter((field) => field !== "edit_turns").map((field) => [field, 0])),
+      usage_events: 0,
+    };
     addTotals(model, bucket);
     mergeUsageMetadata(model, bucket);
     if (!bucket.usage_events) model.usage_events += 1;
-    byModel.set(bucket.model, model);
+    byModel.set(modelName, model);
   }
+  const providerScoped = row.cost_source === "provider_reported" && bucketProviderCostEvents > 0;
   return repriceSessionRecord({ ...row, tokens, total_tokens: tokens.total_tokens,
     model_usage: [...byModel.values()], usage_buckets: buckets, cost_usd: 0,
+    ...(providerScoped ? { provider_cost_usd: bucketProviderCost } : {}),
     lifetime_total_tokens: row.total_tokens, lifetime_cost_usd: row.cost_usd });
 }
 
@@ -2850,7 +3029,21 @@ function resumeCommandFor(source, sessionId) {
   return null;
 }
 
-function toSessionBrowserRow(row) {
+// The list page reads a model name plus a token/cost/performance triple per
+// model row; the other counters in the dense 44-field model_usage row are not
+// read by the dashboard at all. Keeping this projection here (rather than
+// deleting fields at the HTTP layer) guarantees the shape stays declared by
+// dashboard/src/lib/sessions-api.ts.
+const BROWSER_MODEL_USAGE_FIELDS = ["model", "total_tokens", "cost_usd", "performance", "pricing"];
+
+function projectModelUsageForBrowser(rows, includeModelDetail) {
+  if (includeModelDetail) return rows;
+  return rows.map((row) => Object.fromEntries(
+    BROWSER_MODEL_USAGE_FIELDS.filter((field) => row[field] !== undefined).map((field) => [field, row[field]]),
+  ));
+}
+
+function toSessionBrowserRow(row, { includeBuckets = true, includeModelDetail = true } = {}) {
   const tokens = row.tokens && typeof row.tokens === "object" ? row.tokens : {};
   return {
     session_hash: row.session_hash,
@@ -2876,8 +3069,8 @@ function toSessionBrowserRow(row) {
     // browser can show where a session ran and compose a resume command.
     project_ref: row.project_ref || null,
     model: row.model,
-    model_usage: modelUsageForAggregation(row),
-    ...(Array.isArray(row.usage_buckets) ? { usage_buckets: row.usage_buckets } : {}),
+    model_usage: projectModelUsageForBrowser(modelUsageForAggregation(row), includeModelDetail),
+    ...(includeBuckets && Array.isArray(row.usage_buckets) ? { usage_buckets: row.usage_buckets } : {}),
     performance: normalizePerformance(row.performance),
     started_at: row.started_at || null,
     ended_at: row.ended_at || null,
@@ -2902,6 +3095,7 @@ function toSessionBrowserRow(row) {
     combined_cost_usd: finite(row.combined_cost_usd || row.cost_usd),
     cost_usd: finite(row.cost_usd),
     cost_source: row.cost_source || null,
+    ...(row.has_allocated_cost ? { has_allocated_cost: true } : {}),
     usage_precision: row.usage_precision || null,
     usage_is_incomplete: Boolean(row.usage_is_incomplete),
     cost_is_partial: Boolean(row.cost_is_partial),
@@ -3137,19 +3331,49 @@ function annotateThreadUsage(rows) {
   return rows;
 }
 
+// Distinct projects and models for the dashboard filter menus. Compute this
+// before applying the date window so a project/model with no rows in the
+// current range remains selectable (and can therefore be cleared again).
+function buildSessionBrowserFacets(rows) {
+  const projects = new Set();
+  const models = new Set();
+  for (const row of rows || []) {
+    if (row.project_key) projects.add(row.project_key);
+    // Mirror what toSessionBrowserRow() emits for an unscoped request:
+    // normalizeModelUsageRows() over the stored rows, else the row's own label.
+    // Bucket-only models are deliberately excluded — an unscoped row reports
+    // them as its label, so offering the bucket model would let the user filter
+    // out the very row that introduced the option.
+    const usageRows = normalizeModelUsageRows(row.model_usage);
+    if (usageRows.length === 0) {
+      if (typeof row.model === "string" && row.model) models.add(row.model);
+      continue;
+    }
+    for (const usage of usageRows) {
+      if (usage && typeof usage.model === "string" && usage.model) models.add(usage.model);
+    }
+  }
+  return {
+    projects: [...projects].sort((a, b) => String(a).localeCompare(String(b))),
+    models: [...models].sort((a, b) => String(a).localeCompare(String(b))),
+  };
+}
+
 // Local-only session list for the dashboard session browser. Unlike
 // summarizeSessions (cloud/CSV safe), this retains session_id + project_ref so
 // the UI can offer one-click resume. Callers must only expose it over the
 // local API.
-function listSessionsForBrowser(sessions, { from = "", to = "", limit = 0, timeZone, offsetMinutes } = {}) {
+function listSessionsForBrowser(sessions, { from = "", to = "", limit = 0, includeBuckets = true, includeModelDetail = true, timeZone, offsetMinutes } = {}) {
   const context = { timeZone, offsetMinutes };
-  const filtered = annotateThreadUsage(mergeSessionFragments(sessions)
-    // Only sessions that actually spent tokens are worth listing. This drops
-    // two kinds of noise: non-session logs under ~/.claude/projects
-    // (skill-injections.jsonl, journal.jsonl, …), and sessions abandoned before
-    // the model replied. Both render as "unknown · 0 tokens · $0.00" rows with
-    // no model, no cost and nothing to analyze.
-    .filter((row) => finite(row.total_tokens) > 0)
+  // Only sessions that actually spent tokens are worth listing. This drops
+  // two kinds of noise: non-session logs under ~/.claude/projects
+  // (skill-injections.jsonl, journal.jsonl, …), and sessions abandoned before
+  // the model replied. Both render as "unknown · 0 tokens · $0.00" rows with
+  // no model, no cost and nothing to analyze.
+  const merged = mergeSessionFragments(sessions)
+    .filter((row) => finite(row.total_tokens) > 0);
+  const facets = buildSessionBrowserFacets(merged);
+  const filtered = annotateThreadUsage(merged
     .filter((row) => withinDayRange(row, from, to, context))
     .map((row) => scopeSessionUsage(row, from, to, context))
     .filter((row) => !Array.isArray(row.usage_buckets) || finite(row.total_tokens) > 0));
@@ -3159,9 +3383,12 @@ function listSessionsForBrowser(sessions, { from = "", to = "", limit = 0, timeZ
   return {
     available: filtered.length > 0,
     session_count: filtered.length,
+    lifetime_session_count: merged.length,
     returned_count: limited.length,
     skipped_files: finite(sessions?.skippedFiles),
-    sessions: limited.map(toSessionBrowserRow),
+    data_health: require("./usage-health").sessionHealth(sessions, { from, to }),
+    facets,
+    sessions: limited.map((row) => toSessionBrowserRow(row, { includeBuckets, includeModelDetail })),
     provenance: {
       source: "local-session-log",
       confidence: "observed",

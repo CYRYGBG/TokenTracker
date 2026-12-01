@@ -1,3 +1,4 @@
+import { attachCloudCostProvenance, coveredRowCost, type CloudCostProvenance } from "./cloud/cost-provenance.ts";
 /**
  * Tokentracker leaderboard profile (DETAIL).
  *
@@ -488,6 +489,9 @@ function getModelPricing(model: string, source = "") {
   const exact = MODEL_PRICING[model];
   if (exact) return exact;
   const lower = model.toLowerCase();
+  // Unknown delivery SKUs must not inherit a standard synchronous rate.
+  // An explicitly curated exact Batch/Flex key above remains authoritative.
+  if (/(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/.test(lower)) return ZERO_PRICING;
   if (source === "cline" && lower.endsWith(":free")) return ZERO_PRICING;
   // Free gateway SKUs append `-free` to the paid id (deepseek-v4.1-flash-free,
   // minimax-m2.5-free, Muse *-contributor-free). Exact MODEL_PRICING hits above
@@ -724,6 +728,7 @@ interface UsageRow {
   cache_creation_input_tokens: number | null;
   reasoning_output_tokens: number | null;
   total_cost_usd?: number | null;
+  cost_provenance?: CloudCostProvenance;
   pricing_tier?: string;
 }
 
@@ -734,6 +739,16 @@ interface GroupedRow extends UsageRow {
 }
 
 function computeRowCost(row: UsageRow): number {
+  if (row.source === "grok") {
+    const free = String(row.model || "").toLowerCase();
+    if (free.includes("build-free") || free.includes("free-tier") || free.endsWith("-free")) return 0;
+  }
+  if (row.cost_provenance && (row.source === "grok" || row.source === "cursor")) {
+    const cost = coveredRowCost(row, computeRowCost);
+    if (cost !== undefined) return cost;
+  }
+  if (row.source === "cursor" && /^grok-bot-/i.test(String(row.model || ""))) return 0;
+
   // LM Studio developer-server and LM Link traffic is local inference. Its
   // logs do not represent Bionic Secure Cloud billing.
   if (row.source === "lmstudio") return 0;
@@ -942,7 +957,7 @@ async function fetchDailyGroupedRows(
     ? await client.database.rpc("account_usage_grouped_cached", { ...common, p_device_id: null })
     : await client.database.rpc("account_usage_grouped", { ...common, p_device_ids: [] });
   if (error) throw new Error(error.message);
-  return (Array.isArray(data) ? data : []) as GroupedRow[];
+  return await attachCloudCostProvenance(client, (Array.isArray(data) ? data : []) as GroupedRow[], { ...common, p_device_id: null });
 }
 
 export default async function (req: Request): Promise<Response> {
@@ -1047,20 +1062,21 @@ export default async function (req: Request): Promise<Response> {
   if (period === "total") {
     // total snapshots are keyed (1970-01-01, <refresh day>) — mirror the
     // reader (tokentracker-leaderboard.ts) and resolve the latest pair.
-    const { data: latestTotal } = await client.database
+    const { data: latestTotal, error: latestTotalError } = await client.database
       .from("tokentracker_leaderboard_snapshots")
       .select("from_day, to_day")
       .eq("period", "total")
       .order("to_day", { ascending: false })
       .limit(1)
       .maybeSingle();
+    if (latestTotalError) return json({ error: "Failed to fetch profile" }, 500);
     const lt = latestTotal as { from_day?: string; to_day?: string } | null;
     snapFromDay = (lt?.from_day ?? "1970-01-01").slice(0, 10);
     snapToDay = (lt?.to_day ?? new Date().toISOString()).slice(0, 10);
   }
-  const { data: snapRow } = await client.database
+  const { data: snapRow, error: snapshotError } = await client.database
     .from("tokentracker_leaderboard_snapshots")
-    .select("rank, display_name, avatar_url, generated_at")
+    .select("rank, display_name, avatar_url, generated_at, total_tokens, estimated_cost_usd")
     .eq("user_id", userId)
     .eq("period", period)
     .eq("from_day", snapFromDay)
@@ -1068,7 +1084,8 @@ export default async function (req: Request): Promise<Response> {
     .order("generated_at", { ascending: false })
     .limit(1)
     .maybeSingle();
-  const snap = (snapRow || null) as { rank?: number | null; display_name?: string | null; avatar_url?: string | null; generated_at?: string | null } | null;
+  if (snapshotError) return json({ error: "Failed to fetch profile" }, 500);
+  const snap = (snapRow || null) as { total_tokens?: number | string | null; estimated_cost_usd?: number | string | null; rank?: number | null; display_name?: string | null; avatar_url?: string | null; generated_at?: string | null } | null;
 
   // Heatmap window: trailing 365 days (always).
   const heatmapEndDay = addCalendarDays(todayDay, 1);
@@ -1242,8 +1259,11 @@ export default async function (req: Request): Promise<Response> {
       generated_at: snap?.generated_at || new Date().toISOString(),
     },
     totals: {
-      total_tokens: periodTotalTokens,
-      estimated_cost_usd: periodTotalCost,
+      // Only the two headline totals use the ranked lifetime snapshot. Activity,
+      // daily averages and breakdowns remain bounded by the returned period.
+      source: period === "total" ? "leaderboard_snapshot" : "activity_window",
+      total_tokens: period === "total" ? (snap?.total_tokens == null ? null : Number(snap.total_tokens)) : periodTotalTokens,
+      estimated_cost_usd: period === "total" ? (snap?.estimated_cost_usd == null ? null : Number(snap.estimated_cost_usd)) : periodTotalCost,
       active_days: activeDays,
       avg_per_day_usd: avgPerDayUsd,
     },

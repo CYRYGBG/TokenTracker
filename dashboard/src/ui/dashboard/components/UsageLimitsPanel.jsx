@@ -1,6 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ChevronDown, Gift, Clock as ClockIcon, Infinity as InfinityIcon } from "lucide-react";
-import { Card } from "../../components";
+import { AlertCircle, ChevronDown, Gift, Globe, Clock as ClockIcon, Infinity as InfinityIcon } from "lucide-react";
 import { FadeIn } from "../../foundation/FadeIn.jsx";
 import { copy, getCopyLocale } from "../../../lib/copy";
 import { LIMIT_DISPLAY_MODES } from "../../../hooks/use-limits-display-prefs.js";
@@ -15,6 +14,8 @@ import { buildResetBankRows } from "./usage-limits-reset-bank.js";
 import { PROVIDER_LIMIT_SPECS } from "./usage-limits-provider-specs.js";
 import { HoverTooltip } from "../../components/HoverTooltip.jsx";
 import { cycleView, countdownText, remainingLabel } from "../../../lib/subscription-display.js";
+import { CustomCreditHistory } from "./CustomCreditHistory.jsx";
+import { CursorConnectionControl } from "./CursorConnectionControl.jsx";
 import { saveProviderApiKey } from "../../../lib/api";
 
 const LIMITS_PROVIDER_ICON_CLASS = "shrink-0 text-oai-black dark:text-oai-white";
@@ -22,11 +23,13 @@ const LIMITS_PROVIDER_ICON_CLASS = "shrink-0 text-oai-black dark:text-oai-white"
 const PROVIDER_KEY_ENV = {
   opencodeGo: "OPENCODE_GO_API_KEY",
   commandCode: "COMMAND_CODE_API_KEY",
+  deepseek: "DEEPSEEK_API_KEY",
 };
 
 const PROVIDER_KEY_STORE_ID = {
   opencodeGo: "opencode-go",
   commandCode: "command-code",
+  deepseek: "deepseek",
 };
 
 function commandCodeSetupPlatform() {
@@ -206,13 +209,13 @@ function LimitBar({ label, pct, reset, mode = LIMIT_DISPLAY_MODES.USED, pacePerc
       <Tooltip text={title} />
       <span
         data-limit-label=""
-        className="text-[11px] text-oai-gray-500 dark:text-oai-gray-400 shrink-0 whitespace-nowrap"
+        className="text-xs sm:text-sm text-oai-gray-500 dark:text-oai-gray-400 shrink-0 whitespace-nowrap"
         style={{ width: "var(--tt-limits-label-w)" }}
       >
         {label}
       </span>
       {segments ? (
-        <div data-limit-segments="" className="relative flex flex-1 h-1.5 overflow-hidden" style={{ gap: "min(2px, 1%)" }}>
+        <div data-limit-segments="" className="relative flex min-w-0 flex-1 h-1.5 overflow-hidden" style={{ gap: "min(2px, 1%)" }}>
           {segments.map((segment, index) => (
             <div
               key={segment.key}
@@ -229,7 +232,7 @@ function LimitBar({ label, pct, reset, mode = LIMIT_DISPLAY_MODES.USED, pacePerc
           {paceX != null && <PaceMarker paceX={paceX} paceOver={paceOver} />}
         </div>
       ) : (
-        <div className="relative flex-1 bg-oai-gray-100 dark:bg-oai-gray-700/50 rounded-full h-1.5 overflow-hidden">
+        <div className="relative min-w-0 flex-1 bg-oai-gray-100 dark:bg-oai-gray-700/50 rounded-full h-1.5 overflow-hidden">
           <div
             className={`${fillColor} rounded-full h-full transition-[width] duration-500 ease-out`}
             style={{ width: `${widthPct}%`, minWidth: displayPct > 0 ? "3px" : 0 }}
@@ -237,11 +240,11 @@ function LimitBar({ label, pct, reset, mode = LIMIT_DISPLAY_MODES.USED, pacePerc
           {paceX != null && <PaceMarker paceX={paceX} paceOver={paceOver} />}
         </div>
       )}
-      <span className="text-[11px] tabular-nums text-oai-gray-500 dark:text-oai-gray-400 w-9 text-right shrink-0 whitespace-nowrap">
+      <span className="text-xs sm:text-sm tabular-nums text-oai-gray-600 dark:text-oai-gray-300 w-11 text-right shrink-0 whitespace-nowrap">
         {labelPct}%
       </span>
       {reset && (
-        <span className="text-[10px] text-oai-gray-400 dark:text-oai-gray-500 w-6 text-right shrink-0">{reset}</span>
+        <span className="text-xs tabular-nums text-oai-gray-400 dark:text-oai-gray-500 w-8 text-right shrink-0">{reset}</span>
       )}
     </div>
   );
@@ -408,63 +411,53 @@ function StatusBadge({ label, age = null, tone = "live", tooltip = null }) {
   );
 }
 
-function ToolGroup({ name, providerId, children, expandable = false, expanded = false, onToggle, badge = null, rightAdornment = null, toggleOnHeader = false }) {
+function ToolGroup({ name, providerId, children, expandable = false, expanded = false, onToggle, badge = null, rightAdornment = null, toggleOnHeader = false, actions = null }) {
   const providerKey = limitProviderIconKey(providerId);
   const header = (
-    <div className="flex items-center gap-1.5">
+    <div className="flex min-w-0 items-center gap-3">
       {providerKey ? (
-        <ProviderIcon provider={providerKey} size={14} className={LIMITS_PROVIDER_ICON_CLASS} />
+        <ProviderIcon provider={providerKey} size={22} className={LIMITS_PROVIDER_ICON_CLASS} />
       ) : null}
       <span className="text-sm font-medium text-oai-black dark:text-oai-white">{name}</span>
       {rightAdornment ? <span className="shrink-0">{rightAdornment}</span> : null}
       {badge}
     </div>
   );
+  const cardClass = "rounded-xl border border-oai-gray-200 bg-white dark:border-oai-gray-800 dark:bg-oai-gray-900";
+  const headerClass = "flex w-full items-center justify-between gap-3 border-b border-oai-gray-200 px-4 py-3 text-left dark:border-oai-gray-800 sm:px-5";
+  const body = <div className="flex flex-col gap-2 px-4 py-4 sm:px-5">{children}</div>;
 
   if (!expandable) {
-    return (
-      <div className="flex flex-col gap-1.5">
-        {header}
-        {children}
-      </div>
-    );
+    return <div className={cardClass}><div className={headerClass}>{header}{actions}</div>{body}</div>;
   }
 
   if (toggleOnHeader) {
     return (
-      <div className="flex flex-col gap-1.5">
-        <button
-          type="button"
-          aria-expanded={expanded}
-          onClick={onToggle}
-          className="flex w-full items-center justify-between rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500"
-        >
+      <div className={cardClass}>
+        <button type="button" aria-expanded={expanded} onClick={onToggle}
+          className={`${headerClass} rounded-t-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-oai-brand-500`}>
           {header}
-          <ChevronDown size={13} aria-hidden className={`text-oai-gray-400 transition-transform ${expanded ? "rotate-180" : ""}`} />
+          <ChevronDown size={16} aria-hidden className={`shrink-0 text-oai-gray-400 transition-transform ${expanded ? "rotate-180" : ""}`} />
         </button>
-        {children}
+        {body}
       </div>
     );
   }
 
   return (
-    <div
-      role="button"
-      tabIndex={0}
-      aria-expanded={expanded}
-      onClick={onToggle}
+    <div role="button" tabIndex={0} aria-expanded={expanded} onClick={onToggle}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
           onToggle?.();
         }
       }}
-      // Expanding reveals detail (e.g. Grok's per-product slices), so keyboard
-      // focus needs the same visible ring as the card's other toggles.
-      className="flex flex-col gap-1.5 -mx-1.5 px-1.5 py-1 rounded-lg cursor-pointer transition-colors hover:bg-oai-gray-50 dark:hover:bg-oai-gray-800/40 aria-expanded:bg-oai-gray-50 dark:aria-expanded:bg-oai-gray-800/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500"
-    >
-      {header}
-      {children}
+      className={`${cardClass} cursor-pointer transition-colors hover:border-oai-gray-300 dark:hover:border-oai-gray-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500`}>
+      <div className={headerClass}>
+        {header}
+        <span className="flex shrink-0 items-center gap-1">{actions}<ChevronDown size={16} aria-hidden className={`shrink-0 text-oai-gray-400 transition-transform ${expanded ? "rotate-180" : ""}`} /></span>
+      </div>
+      {body}
     </div>
   );
 }
@@ -517,12 +510,13 @@ function SubscriptionBar({ subscription, now, mode = LIMIT_DISPLAY_MODES.USED })
   return (
     <div className="flex items-center gap-2">
       <span
-        className="text-[11px] text-oai-gray-500 dark:text-oai-gray-400 shrink-0 whitespace-nowrap"
+        data-limit-label=""
+        className="text-xs sm:text-sm text-oai-gray-500 dark:text-oai-gray-400 shrink-0 whitespace-nowrap"
         style={{ width: "var(--tt-limits-label-w)" }}
       >
         {copy("subscriptions.inline.label")}
       </span>
-      <div className="relative flex-1 bg-oai-gray-100 dark:bg-oai-gray-700/50 rounded-full h-1.5 overflow-hidden">
+      <div className="relative min-w-0 flex-1 bg-oai-gray-100 dark:bg-oai-gray-700/50 rounded-full h-1.5 overflow-hidden">
         <div
           className={`${
             expired ? "bg-red-500" : nearExpiry ? "bg-amber-500" : "bg-blue-500"
@@ -530,11 +524,11 @@ function SubscriptionBar({ subscription, now, mode = LIMIT_DISPLAY_MODES.USED })
           style={{ width: `${renderWidth}%`, minWidth: renderWidth > 0 ? "3px" : 0 }}
         />
       </div>
-      <span className="text-[11px] tabular-nums text-oai-gray-500 dark:text-oai-gray-400 w-9 text-right shrink-0 whitespace-nowrap">
+      <span className="text-xs sm:text-sm tabular-nums text-oai-gray-600 dark:text-oai-gray-300 w-11 text-right shrink-0 whitespace-nowrap">
         {labelPct}
       </span>
       <span
-        className={`text-[10px] tabular-nums shrink-0 whitespace-nowrap w-6 text-right ${
+        className={`text-xs tabular-nums shrink-0 whitespace-nowrap w-8 text-right ${
           expired ? "text-oai-error" : "text-oai-gray-400 dark:text-oai-gray-500"
         }`}
       >
@@ -584,11 +578,15 @@ function SubscriptionDetail({ subscription, now }) {
 const DEFAULT_ORDER = LIMIT_PROVIDER_IDS;
 
 function StatusLine({ children, tone = "neutral" }) {
-  const color =
-    tone === "error"
-      ? "text-red-600 dark:text-red-400"
-      : "text-oai-gray-500 dark:text-oai-gray-400";
-  return <div className={`text-[11px] leading-snug ${color}`}>{children}</div>;
+  if (tone === "error") {
+    return (
+      <div className="flex items-start gap-2 text-xs leading-relaxed text-oai-gray-600 dark:text-oai-gray-300">
+        <AlertCircle size={15} aria-hidden className="mt-0.5 shrink-0 text-red-500 dark:text-red-400" />
+        <span className="min-w-0 break-words">{children}</span>
+      </div>
+    );
+  }
+  return <div className="text-[11px] leading-snug text-oai-gray-500 dark:text-oai-gray-400">{children}</div>;
 }
 
 function LimitWindowSection({ rows, mode, extra = null, expanded = false }) {
@@ -597,9 +595,13 @@ function LimitWindowSection({ rows, mode, extra = null, expanded = false }) {
     <>
       {rows.map(({ spec, pace, mode: rowMode = mode }) => {
         const pct = readWindowPct(spec.window, spec.pctField);
-        // The per-product split is detail: collapsed shows the whole pool,
-        // expanding the group splits the bar and adds the legend.
-        const segments = expanded ? spec.segments : null;
+        // Product shares are detail. Collapsed shows the whole pool. Expanding
+        // lists each share. The stacked bar is the used orientation only:
+        // in remaining mode the fill is what's left, and the shares stay in
+        // the legend because they are points of the amount used.
+        const hasShareSegments = expanded && spec.productPool && Array.isArray(spec.segments) && spec.segments.length !== 0;
+        const shareSegments = hasShareSegments ? spec.segments : null;
+        const barSegments = shareSegments && rowMode !== LIMIT_DISPLAY_MODES.REMAINING ? shareSegments : null;
         return (
           <React.Fragment key={spec.key}>
             <LimitBar
@@ -607,13 +609,24 @@ function LimitWindowSection({ rows, mode, extra = null, expanded = false }) {
               pct={pct}
               reset={formatReset(readWindowReset(spec.window, spec.resetField))}
               mode={rowMode}
-              segments={segments}
+              segments={barSegments}
               pacePercent={pace.pacePercent}
               paceOver={pace.paceOver}
               title={buildWindowHoverDetail(spec, pace, rowMode)}
             />
-            {segments ? (
-              <LimitSegmentLegend segments={segments} fillColor={barColor(pct, LIMIT_DISPLAY_MODES.USED)} />
+            {shareSegments ? (
+              <>
+                <LimitSegmentLegend segments={shareSegments} fillColor={barColor(pct, LIMIT_DISPLAY_MODES.USED)} />
+                {rowMode === LIMIT_DISPLAY_MODES.REMAINING ? (
+                  <div
+                    data-limit-share-note=""
+                    className="-mt-0.5 text-[11px] leading-snug text-oai-gray-400 dark:text-oai-gray-500"
+                    style={{ paddingLeft: "calc(var(--tt-limits-label-w, 0px) + 0.5rem)" }}
+                  >
+                    {copy("limits.grok.shares_are_used")}
+                  </div>
+                ) : null}
+              </>
             ) : null}
           </React.Fragment>
         );
@@ -644,7 +657,7 @@ function ResetBankRow({ row }) {
       >
         {row.label}
       </span>
-      <div className="relative flex-1 bg-oai-gray-100 dark:bg-oai-gray-700/50 rounded-full h-1.5 overflow-hidden">
+      <div className="relative min-w-0 flex-1 bg-oai-gray-100 dark:bg-oai-gray-700/50 rounded-full h-1.5 overflow-hidden">
         <div
           className="bg-oai-gray-400 dark:bg-oai-gray-500 rounded-full h-full transition-[width] duration-500 ease-out"
           style={{ width: `${widthPct}%`, minWidth: widthPct > 0 ? "3px" : 0 }}
@@ -676,52 +689,190 @@ function ResetBankSection({ model }) {
   );
 }
 
+// Countdown bar scale per group (issue 888 R2): ZCode reset cards carry only
+// expires_at (no grant time), so the bar shows "time until the earliest live
+// card expires" against a fixed scale of one window per group — cards align to
+// window boundaries, so the earliest card never exceeds it and anything beyond
+// clips at 100%. A larger scale would pin bars near empty and read as false
+// urgency. Keep in sync with the menu-bar popover (UsageLimitsView.swift
+// zcodeFiveHourResetCountdownScale / zcodeWeeklyResetCountdownScale).
+const ZCODE_RESET_COUNTDOWN_SCALES_MS = {
+  five_hour: 5 * 3600 * 1000,
+  weekly: 7 * 24 * 3600 * 1000,
+};
+
+// Clean-zero visibility gate shared by renderProviderExtra and
+// ZcodeResetBankSection: mirror the Codex reset bank (`buildResetBankRows`)
+// and hide on a clean zero, while a fetch failure always counts as content so
+// the error cannot hide behind the collapse toggle (issue 888).
+// A plain loop, not an arrow chain: the ui-hardcode scanner's `>...<` regex
+// would read an unbraced arrow body here as raw JSX text.
+function zcodeResetBankHasContent(data, now) {
+  if (!data || typeof data !== "object") return false;
+  if (data.error) return true;
+  for (const key of ["five_hour", "weekly"]) {
+    for (const card of data[key] || []) {
+      if (Date.parse(card?.expires_at) > now) return true;
+    }
+  }
+  return false;
+}
+
 function ZcodeResetBankSection({ data }) {
+  const [open, setOpen] = useState(false);
   const now = Date.now();
+  if (!zcodeResetBankHasContent(data, now)) return null;
   const groups = [
     { key: "five_hour", label: copy("limits.label.zcode_5h") },
     { key: "weekly", label: copy("limits.label.zcode_weekly") },
-  ].map((group) => ({
-    ...group,
-    cards: (data[group.key] || []).filter((card) => Date.parse(card.expires_at) > now)
-      .slice().sort((a, b) => Date.parse(a.expires_at) - Date.parse(b.expires_at)),
-  }));
+  ].map((group) => {
+    const cards = (data[group.key] || [])
+      .filter((card) => Date.parse(card.expires_at) > now)
+      .sort((a, b) => Date.parse(a.expires_at) - Date.parse(b.expires_at));
+    // The inventory is issued in batches that share one expiry instant, so the
+    // hover title collapses same-instant repeats into "time ×count" (issue 888).
+    const batchCounts = new Map();
+    for (const card of cards) {
+      const ms = Date.parse(card.expires_at);
+      batchCounts.set(ms, (batchCounts.get(ms) || 0) + 1);
+    }
+    const batches = [...batchCounts.entries()].sort((a, b) => a[0] - b[0]);
+    const batchTitle = batches
+      .map(([ms, n]) => (n > 1
+        ? copy("limits.zcode.reset_bank.batch", { time: formatExactReset(ms), count: n })
+        : formatExactReset(ms)))
+      .join("\n");
+    const scale = ZCODE_RESET_COUNTDOWN_SCALES_MS[group.key] || 0;
+    const countdownPercent =
+      cards.length && scale
+        ? Math.max(0, Math.min(100, ((Date.parse(cards[0].expires_at) - now) / scale) * 100))
+        : 0;
+    return { ...group, cards, batchTitle, countdownPercent };
+  });
+  // A plain loop, not `reduce`: an unbraced arrow body would let the
+  // ui-hardcode scanner's `>...<` regex read this line as raw JSX text.
+  let totalLive = 0;
+  const liveGroups = [];
+  for (const group of groups) {
+    totalLive += group.cards.length;
+    if (group.cards.length) liveGroups.push(group);
+  }
   return (
-    <div className="mt-1 flex flex-col gap-1.5">
-      <div className="text-[10.5px] font-medium uppercase tracking-wide text-oai-gray-400 dark:text-oai-gray-500">
-        {copy("limits.zcode.reset_bank.title")}
-      </div>
+    <div className="mt-2 border-t border-oai-gray-200/60 pt-2 dark:border-oai-gray-800">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={(event) => { event.stopPropagation(); setOpen((value) => !value); }}
+        onKeyDown={(event) => event.stopPropagation()}
+        className="flex w-full items-center gap-1.5 rounded text-xs text-oai-gray-500 transition-colors hover:text-oai-gray-800 dark:text-oai-gray-400 dark:hover:text-oai-gray-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500"
+      >
+        <ClockIcon size={13} aria-hidden />
+        <span className="min-w-0 truncate">{copy("limits.zcode.reset_bank.title")}</span>
+        {totalLive ? (
+          <span className="rounded-full bg-oai-gray-100 px-2 py-0.5 text-[10px] tabular-nums text-oai-gray-600 dark:bg-oai-gray-800 dark:text-oai-gray-300">
+            {copy("limits.zcode.reset_bank.count", { count: totalLive })}
+          </span>
+        ) : null}
+        <ChevronDown size={13} aria-hidden className={`ml-auto transition-transform ${open ? "rotate-180" : ""}`} />
+      </button>
+      {/* A failed inventory fetch stays visible above the collapsible body even
+          while the section is collapsed, so it cannot hide behind the toggle. */}
       {data.error ? (
-        <StatusLine tone="error">{copy("shared.error.prefix", { error: data.error })}</StatusLine>
-      ) : groups.map((group) => (
-        <div key={group.key} className="flex items-center gap-2 text-[11px]">
-          <span
-            data-limit-label=""
-            className="shrink-0 whitespace-nowrap text-oai-gray-500 dark:text-oai-gray-400"
-            style={{ width: "var(--tt-limits-label-w)" }}
-          >
-            {group.label}
-          </span>
-          <span className="rounded-full bg-oai-gray-100 px-2 py-0.5 tabular-nums text-oai-gray-600 dark:bg-oai-gray-800 dark:text-oai-gray-300">
-            {copy("limits.zcode.reset_bank.count", { count: group.cards.length })}
-          </span>
-          {group.cards.length ? (
-            <span
-              className="ml-auto text-right text-[10px] tabular-nums text-oai-gray-400 dark:text-oai-gray-500"
-              title={group.cards.map((card) => formatExactReset(Date.parse(card.expires_at))).join("\n")}
-            >
-              {copy("limits.zcode.reset_bank.earliest", { time: formatExactReset(Date.parse(group.cards[0].expires_at)) })}
-            </span>
-          ) : null}
+        <StatusLine tone="error">{data.error}</StatusLine>
+      ) : null}
+      {open && !data.error ? (
+        <div className="mt-2 flex flex-col gap-1.5">
+          {liveGroups.map((group) => (
+            <div key={group.key} className="flex items-center gap-2 text-[11px]">
+              <span
+                data-limit-label=""
+                className="shrink-0 whitespace-nowrap text-oai-gray-500 dark:text-oai-gray-400"
+                style={{ width: "var(--tt-limits-label-w)" }}
+              >
+                {group.label}
+              </span>
+              <span className="rounded-full bg-oai-gray-100 px-2 py-0.5 tabular-nums text-oai-gray-600 dark:bg-oai-gray-800 dark:text-oai-gray-300">
+                {copy("limits.zcode.reset_bank.count", { count: group.cards.length })}
+              </span>
+              <div
+                className="relative min-w-0 flex-1 bg-oai-gray-100 dark:bg-oai-gray-700/50 rounded-full h-1.5 overflow-hidden"
+                title={group.batchTitle}
+              >
+                <div
+                  className="bg-oai-gray-400 dark:bg-oai-gray-500 rounded-full h-full transition-[width] duration-500 ease-out"
+                  style={{ width: `${group.countdownPercent}%`, minWidth: group.countdownPercent > 0 ? "3px" : 0 }}
+                />
+              </div>
+              {group.cards.length ? (
+                <span
+                  className="ml-auto shrink-0 whitespace-nowrap text-right text-[10px] tabular-nums text-oai-gray-400 dark:text-oai-gray-500"
+                  title={group.batchTitle}
+                >
+                  {copy("limits.zcode.reset_bank.earliest", { time: formatExactReset(Date.parse(group.cards[0].expires_at)) })}
+                </span>
+              ) : null}
+            </div>
+          ))}
         </div>
-      ))}
+      ) : null}
+    </div>
+  );
+}
+
+// DeepSeek has no quota windows: the official source is the prepaid balance,
+// so the row is a balance card — one line per currency, no bar and no reset
+// countdown (issue 960). Mapping a balance onto the used-percent window shape would
+// render a fake "used 0" bar (owner call: no invented window bars).
+function DeepseekBalanceSection({ data }) {
+  const balances = Array.isArray(data?.balances) ? data.balances : [];
+  return (
+    <div className="mt-1 space-y-1" data-deepseek-balance="">
+      {balances.map((entry) => {
+        const currency = String(entry?.currency || "").toUpperCase();
+        const total = formatCreditAmount(entry?.total, { maximumFractionDigits: 2 });
+        const granted = Number(entry?.granted) > 0
+          ? formatCreditAmount(entry.granted, { maximumFractionDigits: 2 })
+          : null;
+        if (!currency || !total) return null;
+        return (
+          <div key={currency} className="flex items-center gap-2">
+            <span
+              data-limit-label=""
+              className="text-xs sm:text-sm text-oai-gray-500 dark:text-oai-gray-400 shrink-0 whitespace-nowrap"
+              style={{ width: "var(--tt-limits-label-w)" }}
+            >
+              {copy("limits.deepseek.balance_label", { currency })}
+            </span>
+            <span className="text-xs sm:text-sm tabular-nums text-oai-gray-600 dark:text-oai-gray-300">
+              {total}
+            </span>
+            {granted ? (
+              <span className="text-[10.5px] tabular-nums text-oai-gray-400 dark:text-oai-gray-500">
+                {copy("limits.deepseek.granted_detail", { amount: granted })}
+              </span>
+            ) : null}
+          </div>
+        );
+      })}
+      {data?.is_available === false ? (
+        <div className="mt-1">
+          <StatusLine tone="error">{copy("limits.deepseek.unavailable")}</StatusLine>
+        </div>
+      ) : null}
     </div>
   );
 }
 
 function renderProviderExtra(kind, data) {
+  if (kind === "deepseek_balance") {
+    return <DeepseekBalanceSection data={data} />;
+  }
   if (kind === "zcode_reset_bank") {
-    return data.reset_credits ? <ZcodeResetBankSection data={data.reset_credits} /> : null;
+    // Hand LimitWindowSection a real null when the bank is spent: a truthy
+    // element that renders nothing would still suppress the no-data line.
+    return zcodeResetBankHasContent(data.reset_credits, Date.now())
+      ? <ZcodeResetBankSection data={data.reset_credits} />
+      : null;
   }
   if (kind === "codex_meta") {
     // Credit amounts show on hover (LimitBar's title) instead of an
@@ -785,7 +936,7 @@ function ZcodeStartPlanSection({ data, mode, now }) {
           style={labelWidth > 0 ? { "--tt-limits-label-w": `${labelWidth}px` } : undefined}
         >
           {data.error ? (
-            <StatusLine tone="error">{copy("shared.error.prefix", { error: data.error })}</StatusLine>
+            <StatusLine tone="error">{data.error}</StatusLine>
           ) : (
             <>
               <LimitWindowSection rows={rows} mode={mode} />
@@ -806,20 +957,66 @@ function ZcodeStartPlanSection({ data, mode, now }) {
   );
 }
 
+// Snapshot of the user's other region (issue 938), read from ZCode's own
+// usage logs. ZCode only queries the balance of the region currently in use
+// (issue 959), so while the other region's log rows are inside the scan
+// window TokenTracker also persists them to the disk cache and serves that
+// snapshot here once they age out; the row below shows the data's age.
+function ZcodeOtherRegionSection({ data, mode, now }) {
+  const [open, setOpen] = useState(false);
+  const containerRef = useRef(null);
+  const labelWidth = useWidestLabelWidth(containerRef);
+  const regionName = copy(data.region === "zai" ? "limits.zcode.region.zai" : "limits.zcode.region.bigmodel");
+  const planLabel = data.plan_label || copy("limits.zcode.start_grants");
+  const title = copy("limits.zcode.other_region.title", { region: regionName, plan: planLabel });
+  const rows = PROVIDER_LIMIT_SPECS.zcode.windows(data)
+    .filter((s) => s.window)
+    .map((s) => ({ spec: s, mode, pace: paceForSpec(s, mode, now) }));
+  const snapshotMs = Date.parse(data.log_timestamp);
+  return (
+    <div className="mt-2 border-t border-oai-gray-200/60 pt-2 dark:border-oai-gray-800">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={(event) => { event.stopPropagation(); setOpen((value) => !value); }}
+        onKeyDown={(event) => event.stopPropagation()}
+        className="flex w-full items-center gap-1.5 rounded text-xs text-oai-gray-500 transition-colors hover:text-oai-gray-800 dark:text-oai-gray-400 dark:hover:text-oai-gray-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500"
+      >
+        <Globe size={13} aria-hidden />
+        <span className="min-w-0 truncate" title={title}>{title}</span>
+        <ChevronDown size={13} aria-hidden className={`ml-auto transition-transform ${open ? "rotate-180" : ""}`} />
+      </button>
+      {open ? (
+        <div
+          ref={containerRef}
+          data-limit-label-group=""
+          className="mt-2 flex flex-col gap-1.5"
+          style={labelWidth > 0 ? { "--tt-limits-label-w": `${labelWidth}px` } : undefined}
+        >
+          <LimitWindowSection rows={rows} mode={mode} />
+          <LimitDetail rows={rows} mode={mode} now={now} />
+          {Number.isFinite(snapshotMs) ? (
+            <StatusLine>
+              {copy("limits.zcode.other_region.snapshot", { time: formatExactReset(snapshotMs) })}
+            </StatusLine>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function renderConfiguredProvider(id, data, title, mode, expanded, onToggle, badge = null, subscription = null, now = Date.now(), onKeySaved = null) {
   const spec = PROVIDER_LIMIT_SPECS[id];
   if (!spec) return null;
   // Pace is computed once per window here and shared by the bar + the detail.
-  // A segmented pool always reads as used, like grok.com: its slices only add
-  // up to the headline in that orientation.
+  // Every window, including a segmented pool, follows the selected display mode.
   const rows = spec
     .windows(data)
     .filter((s) => s.window)
-    .map((s) => {
-      const rowMode = s.productPool ? LIMIT_DISPLAY_MODES.USED : mode;
-      return { spec: s, mode: rowMode, pace: paceForSpec(s, rowMode, now) };
-    });
+    .map((s) => ({ spec: s, mode, pace: paceForSpec(s, mode, now) }));
   const extra = renderProviderExtra(spec.extra, data);
+  const incompleteCreditWindows = id === "customCredits" && data.partial === true && rows.length !== 0;
   return (
     <ToolGroup
       key={id}
@@ -830,19 +1027,27 @@ function renderConfiguredProvider(id, data, title, mode, expanded, onToggle, bad
       onToggle={onToggle}
       badge={badge}
       rightAdornment={subscription ? <SubscriptionRightBadge subscription={subscription} /> : null}
+      actions={id === "cursor" && data.connection_source === "browser" ? <CursorConnectionControl connected onSaved={onKeySaved} /> : null}
       toggleOnHeader={id === "zcode"}
     >
       <LimitWindowSection mode={mode} rows={rows} extra={extra} expanded={expanded} />
-      {id === "opencodeGo" || id === "commandCode" ? (
+      {id === "opencodeGo" || id === "commandCode" || id === "deepseek" ? (
         <EnvCredentialNotice providerId={id} data={data} onSaved={onKeySaved} />
       ) : null}
       {subscription ? <SubscriptionBar subscription={subscription} now={now} mode={mode} /> : null}
+      {incompleteCreditWindows ? (
+        <StatusLine>{copy("limits.customCredits.partial")}</StatusLine>
+      ) : null}
       {expanded ? <LimitDetail rows={rows} mode={mode} now={now} /> : null}
+      {expanded && id === "customCredits" ? <CustomCreditHistory endDate={data.daily_history_end} entries={data.daily_history} limit={data.primary_window?.limit_credits} /> : null}
       {expanded && subscription ? (
         <SubscriptionDetail subscription={subscription} now={now} />
       ) : null}
       {id === "zcode" && data.start_plan?.configured ? (
         <ZcodeStartPlanSection data={data.start_plan} mode={mode} now={now} />
+      ) : null}
+      {id === "zcode" && data.other_region ? (
+        <ZcodeOtherRegionSection data={data.other_region} mode={mode} now={now} />
       ) : null}
     </ToolGroup>
   );
@@ -852,12 +1057,13 @@ function renderConfiguredProvider(id, data, title, mode, expanded, onToggle, bad
 // fetch error). A linked subscription still belongs to this row: it is
 // user-entered data, so its badge/progress stay visible regardless of the
 // tool's own configuration state.
-function renderUnlinkedProvider(id, statusNodes, expanded, onToggle, subscription = null, now = Date.now(), mode = LIMIT_DISPLAY_MODES.USED) {
+function renderUnlinkedProvider(id, statusNodes, expanded, onToggle, subscription = null, now = Date.now(), mode = LIMIT_DISPLAY_MODES.USED, actions = null) {
   const hasSubscription = Boolean(subscription);
   return (
     <ToolGroup
       key={id}
       name={limitProviderName(id)}
+      actions={actions}
       providerId={id}
       expandable={hasSubscription}
       expanded={expanded}
@@ -877,16 +1083,34 @@ function renderUnlinkedProvider(id, statusNodes, expanded, onToggle, subscriptio
 
 function renderProviderGroup(id, data, mode, expanded, onToggle, subscription = null, now = Date.now(), onKeySaved = null) {
   if (!PROVIDER_LIMIT_SPECS[id]) return null;
+  const connectionActions = id === "cursor"
+    ? <CursorConnectionControl connected={data?.connection_source === "browser"} onSaved={onKeySaved} />
+    : null;
+  if (id === "claude" && data?.limits_status === "not_applicable") {
+    return renderUnlinkedProvider(id,
+      <StatusLine>{copy("limits.claude.custom_backend")}</StatusLine>,
+      expanded, onToggle, subscription, now, mode);
+  }
+  if (id === "customCredits" && !data?.configured && !subscription) return null;
   if (!data?.configured) {
     return renderUnlinkedProvider(
       id,
       <>
-        <StatusLine>{copy("limits.status.not_connected")}</StatusLine>
-        {id === "opencodeGo" ? <OpenCodeGoSetupHint onSaved={onKeySaved} /> : null}
-        {id === "commandCode" ? <CommandCodeSetupHint onSaved={onKeySaved} /> : null}
-        {id === "codingPlan" ? <ArkCodingPlanSetupHint /> : null}
-        {id === "agentPlan" ? <ArkAgentPlanSetupHint /> : null}
-        {id === "devin" ? <DevinSetupHint /> : null}
+        {id === "cursor" ? (
+          <div className="space-y-2">
+            <div className="space-y-1 text-xs leading-relaxed text-oai-gray-600 dark:text-oai-gray-300">
+              <p>{copy("limits.cursor.connection.description")}</p>
+              <p className="text-oai-gray-500 dark:text-oai-gray-400">{copy("limits.cursor.connection.privacy")}</p>
+            </div>
+            {connectionActions}
+          </div>
+        ) : <StatusLine>{copy("limits.status.not_connected")}</StatusLine>}
+        {id === "opencodeGo" ? <SetupHint title={copy("limits.opencodeGo.setupHint.title")}><OpenCodeGoSetupHint onSaved={onKeySaved} /></SetupHint> : null}
+        {id === "commandCode" ? <SetupHint title={copy("limits.commandCode.setupHint.title")}><CommandCodeSetupHint onSaved={onKeySaved} /></SetupHint> : null}
+        {id === "codingPlan" ? <SetupHint title={copy("limits.codingPlan.setupHint.title")}><ArkCodingPlanSetupHint /></SetupHint> : null}
+        {id === "agentPlan" ? <SetupHint title={copy("limits.agentPlan.setupHint.title")}><ArkAgentPlanSetupHint /></SetupHint> : null}
+        {id === "devin" ? <SetupHint title={copy("limits.devin.setupHint.title")}><DevinSetupHint /></SetupHint> : null}
+        {id === "deepseek" ? <SetupHint title={copy("limits.deepseek.setupHint.title")}><DeepseekSetupHint onSaved={onKeySaved} /></SetupHint> : null}
       </>,
       expanded,
       onToggle,
@@ -910,21 +1134,25 @@ function renderProviderGroup(id, data, mode, expanded, onToggle, subscription = 
     return renderUnlinkedProvider(
       id,
       <>
-        <StatusLine tone="error">{copy("shared.error.prefix", { error: data.error })}</StatusLine>
+        <StatusLine tone="error">{id === "cursor" && data.auth_action_required === "reauth" ? copy("limits.cursor.connection.expired") : data.error}</StatusLine>
+        {id === "customCredits" ? <CustomCreditHistory endDate={data.daily_history_end} entries={data.daily_history} /> : null}
         {id === "kiro"
           ? renderProviderExtra(PROVIDER_LIMIT_SPECS.kiro.extra, data)
           : null}
-        {id === "opencodeGo" ? <OpenCodeGoSetupHint onSaved={onKeySaved} /> : null}
-        {id === "commandCode" ? <CommandCodeSetupHint onSaved={onKeySaved} /> : null}
-        {id === "codingPlan" ? <ArkCodingPlanSetupHint /> : null}
-        {id === "agentPlan" ? <ArkAgentPlanSetupHint /> : null}
-        {id === "devin" ? <DevinSetupHint /> : null}
+        {id === "deepseek" ? <SetupHint title={copy("limits.deepseek.setupHint.title")}><DeepseekSetupHint onSaved={onKeySaved} /></SetupHint> : null}
+        {id === "deepseek" ? <EnvCredentialNotice providerId={id} data={data} onSaved={onKeySaved} /> : null}
+        {id === "opencodeGo" ? <SetupHint title={copy("limits.opencodeGo.setupHint.title")}><OpenCodeGoSetupHint onSaved={onKeySaved} /></SetupHint> : null}
+        {id === "commandCode" ? <SetupHint title={copy("limits.commandCode.setupHint.title")}><CommandCodeSetupHint onSaved={onKeySaved} /></SetupHint> : null}
+        {id === "codingPlan" ? <SetupHint title={copy("limits.codingPlan.setupHint.title")}><ArkCodingPlanSetupHint /></SetupHint> : null}
+        {id === "agentPlan" ? <SetupHint title={copy("limits.agentPlan.setupHint.title")}><ArkAgentPlanSetupHint /></SetupHint> : null}
+        {id === "devin" ? <SetupHint title={copy("limits.devin.setupHint.title")}><DevinSetupHint /></SetupHint> : null}
       </>,
       expanded,
       onToggle,
       subscription,
       now,
       mode,
+      connectionActions,
     );
   }
 
@@ -1153,6 +1381,15 @@ function EnvCredentialNotice({ providerId, data, onSaved }) {
   );
 }
 
+function SetupHint({ title, children }) {
+  return (
+    <div className="text-xs text-oai-gray-600 dark:text-oai-gray-300" onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()}>
+      <div className="font-medium text-oai-gray-800 dark:text-oai-gray-100">{title}</div>
+      {children}
+    </div>
+  );
+}
+
 // OpenCode Go limits come from OpenCode's official authenticated usage API
 // (GET /zen/go/v1/usage, Bearer OPENCODE_GO_API_KEY) once the user subscribes.
 // The key is entered here and stored by the backend in a 0600 file — never in
@@ -1160,8 +1397,7 @@ function EnvCredentialNotice({ providerId, data, onSaved }) {
 // (issue 837). The panel only ever sends the key to the loopback backend.
 function OpenCodeGoSetupHint({ onSaved }) {
   return (
-    <div className="mt-1.5 rounded-lg border border-oai-gray-200 dark:border-oai-gray-700/60 bg-oai-gray-50/50 dark:bg-oai-gray-900/20 p-3 text-[11px] text-oai-gray-600 dark:text-oai-gray-300">
-      <div className="text-[12px] font-semibold text-oai-gray-800 dark:text-oai-gray-100">{copy("limits.opencodeGo.setupHint.title")}</div>
+    <div className="mt-3 text-[11px] text-oai-gray-600 dark:text-oai-gray-300">
       <div className="mt-0.5 leading-snug text-oai-gray-500 dark:text-oai-gray-400">{copy("limits.opencodeGo.setupHint.subtitle")}</div>
 
       <ol className="mt-2.5 space-y-2.5">
@@ -1202,10 +1438,7 @@ function CommandCodeSetupHint({ onSaved }) {
   const loginSnippet = commandCodeLoginSnippet();
 
   return (
-    <div className="mt-1.5 rounded-lg border border-oai-gray-200 dark:border-oai-gray-700/60 bg-oai-gray-50/50 dark:bg-oai-gray-900/20 p-3 text-[11px] text-oai-gray-600 dark:text-oai-gray-300">
-      <div className="text-[12px] font-semibold text-oai-gray-800 dark:text-oai-gray-100">
-        {copy("limits.commandCode.setupHint.title")}
-      </div>
+    <div className="mt-3 text-[11px] text-oai-gray-600 dark:text-oai-gray-300">
       <div className="mt-0.5 leading-snug text-oai-gray-500 dark:text-oai-gray-400">
         {copy("limits.commandCode.setupHint.subtitle")}
       </div>
@@ -1226,6 +1459,39 @@ function CommandCodeSetupHint({ onSaved }) {
   );
 }
 
+// DeepSeek (platform.deepseek.com) is pay-as-you-go with no desktop app and
+// no usage API: the official balance endpoint keyed by a plain API key is the
+// only documented programmatic source (issue 960). The key is entered here and
+// stored by the backend in a 0600 file, same flow as OpenCode Go/CommandCode.
+function DeepseekSetupHint({ onSaved }) {
+  return (
+    <div className="mt-3 text-[11px] text-oai-gray-600 dark:text-oai-gray-300">
+      <div className="mt-0.5 leading-snug text-oai-gray-500 dark:text-oai-gray-400">
+        {copy("limits.deepseek.setupHint.subtitle")}
+      </div>
+      <ol className="mt-2.5 space-y-2.5">
+        <HintStep n="1">
+          <div>{copy("limits.deepseek.setupHint.step1")}</div>
+          <a
+            href="https://platform.deepseek.com"
+            target="_blank"
+            rel="noreferrer"
+            onClick={(e) => e.stopPropagation()}
+            className="mt-1 inline-flex items-center gap-1 rounded-md bg-oai-brand/10 px-2 py-1 font-medium text-oai-brand hover:bg-oai-brand/15 transition-colors"
+          >
+            {copy("limits.deepseek.setupHint.cta")}
+            <ExternalArrow />
+          </a>
+        </HintStep>
+        <HintStep n="2">
+          <div>{copy("limits.deepseek.setupHint.step2")}</div>
+          <ProviderKeyInput provider="deepseek" onSaved={onSaved} />
+        </HintStep>
+      </ol>
+    </div>
+  );
+}
+
 // Devin quota is read through the Devin CLI's saved sign-in on this machine
 // — the backend reuses the session token the CLI wrote to its credentials
 // file, so all the row needs is the CLI installed and signed in once.
@@ -1234,10 +1500,7 @@ function DevinSetupHint() {
   const loginSnippet = devinLoginSnippet();
 
   return (
-    <div className="mt-1.5 rounded-lg border border-oai-gray-200 dark:border-oai-gray-700/60 bg-oai-gray-50/50 dark:bg-oai-gray-900/20 p-3 text-[11px] text-oai-gray-600 dark:text-oai-gray-300">
-      <div className="text-[12px] font-semibold text-oai-gray-800 dark:text-oai-gray-100">
-        {copy("limits.devin.setupHint.title")}
-      </div>
+    <div className="mt-3 text-[11px] text-oai-gray-600 dark:text-oai-gray-300">
       <div className="mt-0.5 leading-snug text-oai-gray-500 dark:text-oai-gray-400">
         {copy("limits.devin.setupHint.subtitle")}
       </div>
@@ -1282,8 +1545,7 @@ function ArkCodingPlanSetupHint() {
   };
 
   return (
-    <div className="mt-1.5 rounded-lg border border-oai-gray-200 dark:border-oai-gray-700/60 bg-oai-gray-50/50 dark:bg-oai-gray-900/20 p-3 text-[11px] text-oai-gray-600 dark:text-oai-gray-300">
-      <div className="text-[12px] font-semibold text-oai-gray-800 dark:text-oai-gray-100">{copy("limits.codingPlan.setupHint.title")}</div>
+    <div className="mt-3 text-[11px] text-oai-gray-600 dark:text-oai-gray-300">
       <div className="mt-0.5 leading-snug text-oai-gray-500 dark:text-oai-gray-400">{copy("limits.codingPlan.setupHint.subtitle")}</div>
 
       <ol className="mt-2.5 space-y-2.5">
@@ -1345,8 +1607,7 @@ function ArkAgentPlanSetupHint() {
   };
 
   return (
-    <div className="mt-1.5 rounded-lg border border-oai-gray-200 dark:border-oai-gray-700/60 bg-oai-gray-50/50 dark:bg-oai-gray-900/20 p-3 text-[11px] text-oai-gray-600 dark:text-oai-gray-300">
-      <div className="text-[12px] font-semibold text-oai-gray-800 dark:text-oai-gray-100">{copy("limits.agentPlan.setupHint.title")}</div>
+    <div className="mt-3 text-[11px] text-oai-gray-600 dark:text-oai-gray-300">
       <div className="mt-0.5 leading-snug text-oai-gray-500 dark:text-oai-gray-400">{copy("limits.agentPlan.setupHint.subtitle")}</div>
 
       <ol className="mt-2.5 space-y-2.5">
@@ -1421,8 +1682,8 @@ function useWidestLabelWidth(containerRef) {
   return labelWidth;
 }
 
-export function UsageLimitsPanel({ claude, codex, cursor, gemini, kimi, kiro, grok, antigravity, copilot, zcode, opencodeGo, commandCode, qoder, qoderCn, codingPlan, agentPlan, devin, workbuddy, workbuddyAi, order, visibility, displayMode, subscriptions = [], showSubscriptions = true, onProviderKeySaved = null }) {
-  const dataById = { claude, codex, cursor, gemini, kimi, kiro, grok, antigravity, copilot, zcode, opencodeGo, commandCode, qoder, qoderCn, codingPlan, agentPlan, devin, workbuddy, workbuddyAi };
+export function UsageLimitsPanel({ claude, codex, cursor, gemini, kimi, kiro, grok, antigravity, copilot, zcode, opencodeGo, commandCode, qoder, qoderCn, codingPlan, agentPlan, devin, workbuddy, workbuddyAi, deepseek, customCredits, order, visibility, displayMode, subscriptions = [], showSubscriptions = true, onProviderKeySaved = null }) {
+  const dataById = { claude, codex, cursor, gemini, kimi, kiro, grok, antigravity, copilot, zcode, opencodeGo, commandCode, qoder, qoderCn, codingPlan, agentPlan, devin, workbuddy, workbuddyAi, deepseek, customCredits };
   const containerRef = useRef(null);
   const labelWidth = useWidestLabelWidth(containerRef);
   const [expandedId, setExpandedId] = useState(null);
@@ -1431,9 +1692,6 @@ export function UsageLimitsPanel({ claude, codex, cursor, gemini, kimi, kiro, gr
   const effectiveMode = displayMode === LIMIT_DISPLAY_MODES.REMAINING
     ? LIMIT_DISPLAY_MODES.REMAINING
     : LIMIT_DISPLAY_MODES.USED;
-  const modeLabel = effectiveMode === LIMIT_DISPLAY_MODES.REMAINING
-    ? copy("limits.settings.display_mode_remaining")
-    : copy("limits.settings.display_mode_used");
 
   // Refresh countdowns/remaining labels once a minute without re-fetching.
   useEffect(() => {
@@ -1490,19 +1748,14 @@ export function UsageLimitsPanel({ claude, codex, cursor, gemini, kimi, kiro, gr
 
   return (
     <FadeIn delay={0.15}>
-      <Card>
-        <div
+      <div
           ref={containerRef}
           data-limit-label-group=""
           className="flex flex-col gap-3"
           style={labelWidth > 0 ? { "--tt-limits-label-w": `${labelWidth}px` } : undefined}
         >
-          <h3 className="text-sm font-medium text-oai-gray-500 dark:text-oai-gray-300 uppercase tracking-wide">
-            {copy("limits.panel.title")}{copy("limits.panel.mode_separator")}{modeLabel}
-          </h3>
           {groups.length > 0 ? groups : <StatusLine>{copy("limits.status.all_hidden")}</StatusLine>}
-        </div>
-      </Card>
+      </div>
     </FadeIn>
   );
 }

@@ -529,6 +529,9 @@ function getModelPricing(model: string, source = "") {
   const exact = MODEL_PRICING[model];
   if (exact) return exact;
   const lower = model.toLowerCase();
+  // Unknown delivery SKUs must not inherit a standard synchronous rate.
+  // An explicitly curated exact Batch/Flex key above remains authoritative.
+  if (/(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/.test(lower)) return ZERO_PRICING;
   if (source === "cline" && lower.endsWith(":free")) return ZERO_PRICING;
   // Free gateway SKUs append `-free` to the paid id (deepseek-v4.1-flash-free,
   // minimax-m2.5-free, Muse *-contributor-free). Exact MODEL_PRICING hits above
@@ -756,6 +759,12 @@ function getRowPricing(row: { model?: string; source?: string; hour_start?: stri
 }
 
 function computeRowCost(row: HourlyRow): number {
+  if (row.source === "grok") {
+    const free = String(row.model || "").toLowerCase();
+    if (free.includes("build-free") || free.includes("free-tier") || free.endsWith("-free")) return 0;
+  }
+  if (row.source === "cursor" && /^grok-bot-/i.test(String(row.model || ""))) return 0;
+
   // LM Studio developer-server and LM Link traffic is local inference. Its
   // logs do not represent Bionic Secure Cloud billing.
   if (row.source === "lmstudio") return 0;
@@ -1313,10 +1322,9 @@ export default async function (req: Request): Promise<Response> {
       for (let shardIndex = 0; shardIndex < TOTAL_USER_SHARDS.length; shardIndex += 2) {
         const shardBatch = await Promise.all(
           TOTAL_USER_SHARDS.slice(shardIndex, shardIndex + 2).map(({ from, to }) =>
-            client.database.rpc(
-              "leaderboard_usage_compact_total_shard",
-              { p_to: rangeEnd, p_user_from: from, p_user_to: to },
-            )
+            client.database.rpc("leaderboard_usage_compact_total_shard", {
+              p_to: rangeEnd, p_user_from: from, p_user_to: to,
+            }),
           ),
         );
         const failedShard = shardBatch.find((result) => result.error);

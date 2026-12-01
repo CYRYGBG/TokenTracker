@@ -193,6 +193,46 @@ const makeThreadSession = (overrides) => ({
 });
 
 describe("SessionsPage", () => {
+  it("does not render the coverage and calculation disclosure", async () => {
+    getSessions.mockResolvedValue({
+      ...response,
+      data_health: { skipped_units: 2, complete_through: null, sources: [{ source: "grok", status: "partial" }] },
+    });
+    render(<SessionsPage />);
+    expect(await screen.findByText("Fix authentication flow")).toBeInTheDocument();
+    expect(screen.queryByText(copy("usage.evidence.title"))).not.toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("{time}");
+  });
+
+  it("shows confirmed scan gaps without implying that model prices are unavailable", async () => {
+    getSessions.mockResolvedValue({
+      ...response,
+      data_health: { status: "partial", skipped_units: 2, sources: [{ source: "grok", status: "partial", failed_units: 2 }] },
+    });
+    render(<SessionsPage />);
+    fireEvent.click(await screen.findByText(copy("sessions.coverage.partial")));
+    expect(screen.getByText(copy("usage.evidence.coverage", { skipped: 2 }))).toBeVisible();
+    expect(screen.getByText(/2 scan units could not be read/)).toBeVisible();
+  });
+
+  it("shows unknown-only Claude session cost as Unpriced instead of free", async () => {
+    getSessions.mockResolvedValue({ ...response, session_count: 1, returned_count: 1,
+      sessions: [{ ...response.sessions[0], cost_usd: 0, cost_is_partial: true }] });
+    render(<SessionsPage />);
+    expect((await screen.findAllByText("Unpriced")).length).toBeGreaterThan(0);
+    expect(screen.queryByText("≥$0.00")).not.toBeInTheDocument();
+  });
+
+  it("shows a structural skeleton while the initial sessions request is pending", () => {
+    getSessions.mockReturnValue(new Promise(() => {}));
+    render(<SessionsPage />);
+
+    expect(screen.getByTestId("sessions-skeleton")).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByRole("status")).toHaveTextContent("Loading sessions…");
+    expect(screen.queryByText("0 of 0")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Processed locally/)).not.toBeInTheDocument();
+  });
+
   it("shows a reported zero first-response wait as a measured sample", async () => {
     const row = makeThreadSession({ title: "Instant response", performance: {
       estimated_request_count: 0, estimated_tokens_per_second: null,
@@ -235,8 +275,8 @@ describe("SessionsPage", () => {
     expect(within(grokDetails).getByText("Model calls 7 · API 55.9s · Tools 5 · Errors 1")).toBeInTheDocument();
     expect(within(grokDetails).getByText("Context 31.4K / 500K (6%)")).toBeInTheDocument();
     await userEvent.click(within(grokDetails).getByRole("button", { name: "Close session statistics" }));
-    // The whole list is fetched once; no row cap and no server-side window.
-    expect(getSessions).toHaveBeenCalledWith({ refresh: false });
+    // The list is metadata-only and scoped to the selected range; no row cap.
+    expect(getSessions).toHaveBeenCalledWith({ refresh: false, includeBuckets: false, includeModelDetail: false });
 
     await chooseSelect("Filter by session source", "Codex");
     expect(screen.queryByText("Fix authentication flow")).not.toBeInTheDocument();
@@ -567,31 +607,36 @@ describe("SessionsPage", () => {
     expect(screen.queryByRole("button", { name: /Expand .* subagents/ })).not.toBeInTheDocument();
   });
 
-  it("filters the date range client-side without re-querying", async () => {
-    getSessions.mockResolvedValue({
+  it("queries the date range server-side and keeps spanning sessions", async () => {
+    const recentSessions = [
+      { ...response.sessions[0], started_at: daysAgo(1), ended_at: daysAgo(1) },
+      // Started well before a 7d window but ran into it: must stay visible.
+      {
+        ...response.sessions[1],
+        session_hash: "spanning-row",
+        title: "Long running migration",
+        started_at: daysAgo(40),
+        ended_at: daysAgo(2),
+      },
+    ];
+    const allSessions = [
+      ...recentSessions,
+      {
+        ...response.sessions[1],
+        session_hash: "old-row",
+        title: "Ancient session",
+        started_at: daysAgo(60),
+        ended_at: daysAgo(59),
+      },
+    ];
+    getSessions.mockImplementation((options = {}) => Promise.resolve({
       ...response,
-      session_count: 3,
-      returned_count: 3,
-      sessions: [
-        { ...response.sessions[0], started_at: daysAgo(1), ended_at: daysAgo(1) },
-        // Started well before a 7d window but ran into it: must stay visible.
-        // Filtering on started_at alone used to drop exactly these.
-        {
-          ...response.sessions[1],
-          session_hash: "spanning-row",
-          title: "Long running migration",
-          started_at: daysAgo(40),
-          ended_at: daysAgo(2),
-        },
-        {
-          ...response.sessions[1],
-          session_hash: "old-row",
-          title: "Ancient session",
-          started_at: daysAgo(60),
-          ended_at: daysAgo(59),
-        },
-      ],
-    });
+      from: options.from || "",
+      to: options.to || "",
+      session_count: options.from ? recentSessions.length : allSessions.length,
+      returned_count: options.from ? recentSessions.length : allSessions.length,
+      sessions: options.from ? recentSessions : allSessions,
+    }));
 
     render(<SessionsPage />);
     await screen.findByText("Ancient session");
@@ -599,11 +644,16 @@ describe("SessionsPage", () => {
 
     await chooseSelect("Filter by date range", "7d");
 
-    expect(screen.getByText("Fix authentication flow")).toBeInTheDocument();
+    await waitFor(() => expect(getSessions).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText("Fix authentication flow")).toBeInTheDocument();
     expect(screen.getByText("Long running migration")).toBeInTheDocument();
     expect(screen.queryByText("Ancient session")).not.toBeInTheDocument();
-    // Range chips filter what is already loaded — no extra round trip.
-    expect(getSessions).toHaveBeenCalledTimes(1);
+    expect(getSessions.mock.calls.at(-1)[0]).toEqual(expect.objectContaining({
+      refresh: false,
+      includeBuckets: false,
+      from: expect.any(String),
+      to: expect.any(String),
+    }));
   });
 
   it("copies the project path from the project label", async () => {
@@ -717,9 +767,25 @@ describe("SessionsPage", () => {
     expect(screen.getByLabelText("Sessions from")).toHaveValue("2026-07-23");
 
     fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
-    expect(screen.getByText("Fix authentication flow")).toBeInTheDocument();
+    expect(await screen.findByText("Fix authentication flow")).toBeInTheDocument();
     expect(screen.getByText("Debug local proxy")).toBeInTheDocument();
-    expect(getSessions).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(getSessions).toHaveBeenCalledTimes(2));
+  });
+
+  it("includes all casing variants in a model drilldown", async () => {
+    window.history.replaceState(null, "", "/sessions?model=GPT-5.6-SOL&sort=tokens");
+    const sessions = [
+      makeThreadSession({ title: "First model spelling", model: "gpt-5.6-sol", own_total_tokens: 100 }),
+      makeThreadSession({ title: "Second model spelling", model: " GPT-5.6-SOL ", own_total_tokens: 200, session_hash: "second-spelling" }),
+      response.sessions[0],
+    ];
+    getSessions.mockResolvedValue({ ...response, sessions });
+    render(<SessionsPage />);
+    await screen.findByText("First model spelling");
+    const rows = screen.getAllByRole("button", { name: /View statistics for/ });
+    expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual([
+      "View statistics for Second model spelling", "View statistics for First model spelling",
+    ]);
   });
 
   it("filters whole mixed model sessions and recomputes their full own consumption", async () => {

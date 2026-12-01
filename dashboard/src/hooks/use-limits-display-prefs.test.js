@@ -151,6 +151,8 @@ describe("useLimitsDisplayPrefs", () => {
         "commandCode",
         "copilot",
         "cursor",
+        "deepseek",
+        "customCredits",
         "devin",
         "gemini",
         "workbuddy",

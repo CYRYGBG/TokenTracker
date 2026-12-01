@@ -2,6 +2,15 @@ import { copy } from "../../../lib/copy";
 
 /** Window + optional extra metadata for UsageLimitsPanel (no JSX — keeps hardcode scan clean). */
 
+// Qoder reports an empty 0/0 bucket for a plan-less account or a missing
+// add-on pack. The row carries no quota to read and would render as a full
+// bar in remaining mode, so it is dropped like a missing window (the panel
+// already shows its no-data state when every row drops out).
+function dropEmptyQoderWindow(window) {
+  if (!window) return null;
+  return Number(window.limit_credits) === 0 ? null : window;
+}
+
 export const PROVIDER_LIMIT_SPECS = {
   claude: {
     windows(data) {
@@ -100,8 +109,9 @@ export const PROVIDER_LIMIT_SPECS = {
     // monthly for legacy credit counters. period_type comes from the billing
     // API (USAGE_PERIOD_TYPE_WEEKLY / MONTHLY) via grok-limits.js.
     // Products are shares of that same pool, not separate quotas, so they ride
-    // on the pool row as `segments` (one stacked bar, like grok.com) instead
-    // of rows of their own that read as independent 100% quotas.
+    // on the pool row as `segments` instead of rows that read as independent
+    // 100% quotas. The headline follows used/remaining. The stack itself is
+    // drawn only in used mode, where the slices add up to that headline.
     windows(data) {
       const period = typeof data.period_type === "string" ? data.period_type : null;
       const primaryLabelKey =
@@ -126,12 +136,17 @@ export const PROVIDER_LIMIT_SPECS = {
     },
   },
   antigravity: {
+    // Unpinned desktop quota shows this window, not the first listed one, so
+    // listing 5h first does not swap the default away from the weekly cap.
+    defaultQuotaKey: "claude-weekly",
     windows(data) {
       return [
-        { key: "claude-weekly", labelKey: "limits.label.antigravity_claude_weekly", window: data.primary_window },
+        // 5h above 7d within each model group, matching Claude/Codex. The
+        // slot mapping (3p-weekly → primary, …) is unchanged; only display order.
         { key: "claude-5h", labelKey: "limits.label.antigravity_claude_5h", window: data.secondary_window },
-        { key: "gemini-weekly", labelKey: "limits.label.antigravity_gemini_weekly", window: data.tertiary_window },
+        { key: "claude-weekly", labelKey: "limits.label.antigravity_claude_weekly", window: data.primary_window },
         { key: "gemini-5h", labelKey: "limits.label.antigravity_gemini_5h", window: data.quaternary_window },
+        { key: "gemini-weekly", labelKey: "limits.label.antigravity_gemini_weekly", window: data.tertiary_window },
       ];
     },
   },
@@ -187,29 +202,39 @@ export const PROVIDER_LIMIT_SPECS = {
       ];
     },
   },
+  // Every Qoder fetch path (desktop RPC, CN CLI OpenAPI, cookie API, log
+  // summary) already carries used/limit/remaining per window, so the inline
+  // detail mirrors WorkBuddy's card. creditPrecision must be explicit: the
+  // default rounds amounts ≥100 to integers, which would hide fractional
+  // add-on credits. The three buckets mirror Qoder's own Credits page.
   qoder: {
     windows(data) {
       return [
-        { key: "credits", labelKey: "limits.label.qoder_credits", window: data.primary_window },
+        { key: "credits", labelKey: "limits.label.qoder_credits", window: dropEmptyQoderWindow(data.primary_window), creditPrecision: 2, showCreditDetail: true },
+        { key: "addon", labelKey: "limits.label.qoder_addon_credits", window: dropEmptyQoderWindow(data.tertiary_window), creditPrecision: 2, showCreditDetail: true },
         {
           key: "ultimate",
           labelKey: "limits.label.qoder_ultimate",
           window: data.secondary_window,
           timeKind: "expiry",
+          showCreditDetail: true,
         },
       ];
     },
   },
+  // Same windows and detail as the international edition; only the labels
+  // differ between the two installs.
   qoderCn: {
     windows(data) {
       return [
-        { key: "credits", labelKey: "limits.label.qoder_cn_credits", window: data.primary_window },
-        { key: "addon", labelKey: "limits.label.qoder_cn_addon_credits", window: data.tertiary_window },
+        { key: "credits", labelKey: "limits.label.qoder_cn_credits", window: dropEmptyQoderWindow(data.primary_window), creditPrecision: 2, showCreditDetail: true },
+        { key: "addon", labelKey: "limits.label.qoder_cn_addon_credits", window: dropEmptyQoderWindow(data.tertiary_window), creditPrecision: 2, showCreditDetail: true },
         {
           key: "ultimate",
           labelKey: "limits.label.qoder_cn_ultimate",
           window: data.secondary_window,
           timeKind: "expiry",
+          showCreditDetail: true,
         },
       ];
     },
@@ -276,6 +301,29 @@ export const PROVIDER_LIMIT_SPECS = {
   workbuddyAi: {
     windows(data) {
       return PROVIDER_LIMIT_SPECS.workbuddy.windows(data);
+    },
+  },
+  customCredits: {
+    windows(data) {
+      const windows = [
+        ["daily", data.primary_window, "limits.label.devin_daily"],
+        ["weekly", data.secondary_window, "limits.label.devin_weekly"],
+        ["monthly", data.tertiary_window, "limits.label.opencode_go_monthly"],
+      ];
+      return windows.map(([key, window, labelKey]) => ({
+        key, window, labelKey,
+        ...(window?.derived_limit ? { label: copy("limits.customCredits.budget", { period: copy(labelKey) }) } : {}),
+        windowSecondsField: "limit_window_seconds", showCreditDetail: true, creditPrecision: 2,
+      }));
+    },
+  },
+  // DeepSeek (platform.deepseek.com) is pay-as-you-go and publishes no quota
+  // windows: the balance card renders through the deepseek_balance extra, so
+  // the window list stays empty and no fake "used 0" bar can appear (issue 960).
+  deepseek: {
+    extra: "deepseek_balance",
+    windows() {
+      return [];
     },
   },
 };
