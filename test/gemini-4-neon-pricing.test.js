@@ -3,7 +3,9 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const vm = require("node:vm");
 const { test } = require("node:test");
+const { transformSync } = require("esbuild");
 const pricing = require("../src/lib/pricing");
 const { lookupPricing, normalizeCursorModel } = require("../src/lib/pricing/matcher");
 const curated = require("../src/lib/pricing/curated-overrides.json");
@@ -22,6 +24,13 @@ const rates = (model) => {
   return { input, output, cache_read, cache_write };
 };
 
+const EDGE_SLUGS = [
+  "tokentracker-leaderboard-refresh",
+  "tokentracker-account-daily",
+  "tokentracker-account-summary",
+  "tokentracker-account-model-breakdown",
+  "tokentracker-leaderboard-profile",
+];
 
 test("gemini-4-neon official Standard rates resolve offline for published thinking levels", () => {
   for (const name of [
@@ -159,3 +168,50 @@ test("1MTok Neon row cost matches official Standard rates at 1e-9 precision", ()
   assert.ok(Math.abs(noCache - 18) < 1e-9, noCache);
 });
 
+for (const slug of EDGE_SLUGS) {
+  test(`${slug}: official gemini-4-neon Standard rates are priced in the cloud`, () => {
+    const source = fs.readFileSync(
+      path.join(__dirname, "../dashboard/edge-patches", `${slug}.ts`),
+      "utf8",
+    );
+    const block = source.match(
+      /const MODEL_PRICING[\s\S]*?\nfunction getModelPricing\(model: string(?:, source = "")?\) \{[\s\S]*?\n\}/,
+    );
+    assert.ok(block, `${slug}: pricing block is present`);
+    const context = vm.createContext({});
+    vm.runInContext(transformSync(block[0], { loader: "ts", format: "cjs" }).code, context);
+
+    for (const model of [
+      "gemini-4-neon",
+      "gemini-4-neon-low",
+      "gemini-4-neon-medium",
+      "gemini-4-neon-high",
+      "gemini-4-neon-xhigh",
+      "gemini-4-neon-minimal",
+      "gemini-4.neon",
+      "gemini-4.neon-high",
+      "google/gemini-4-neon",
+      "google/gemini-4-neon-xhigh",
+    ]) {
+      const actual = context.getModelPricing(model);
+      assert.deepEqual(rates(actual), neon, `${slug} ${model}`);
+    }
+
+    for (const [model, expected] of [
+      ["gemini-4-hydrogen", hydrogen],
+      ["gemini-4-carbon-high", carbon],
+      ["gemini-4-argon", argon],
+    ]) {
+      assert.deepEqual(rates(context.getModelPricing(model)), expected, `${slug} ${model} unchanged`);
+    }
+
+    for (const name of [
+      "gemini-4-neon-lite",
+      "gemini-4-neon-cyber",
+      "gemini-4-neon-for-cyber",
+      "gemini-4-neon-batch",
+    ]) {
+      assert.equal(context.getModelPricing(name).input, 0, `${slug} ${name}`);
+    }
+  });
+}

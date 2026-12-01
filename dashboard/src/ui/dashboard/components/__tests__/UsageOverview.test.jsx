@@ -18,6 +18,94 @@ vi.mock("../../../../hooks/useTheme.js", () => ({
 }));
 
 describe("UsageOverview", () => {
+  it("places the Cloud notice inside the usage card above the main number", () => {
+    render(<UsageOverview periods={[]} summaryLabel="Total tokens" summaryValue="42"
+      cloudNotice={<div role="status">{copy("cloud.notice.expired.title")}</div>} />);
+    const notice = screen.getByRole("status");
+    const label = screen.getByText("Total tokens");
+    expect(notice.compareDocumentPosition(label) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(notice.parentElement).toBe(label.parentElement.parentElement);
+  });
+  it("labels account-scope data on the usage card", () => {
+    render(
+      <UsageOverview
+        period="day"
+        periods={[]}
+        summaryLabel="Total"
+        summaryValue="0"
+        fleetData={[]}
+        from="2026-07-16"
+        to="2026-07-16"
+        accountView
+      />,
+    );
+
+    expect(screen.getByText(copy("usage.overview.scope_account"))).toBeVisible();
+    expect(screen.getByTitle(copy("usage.overview.scope_account_tip"))).toBeVisible();
+  });
+
+  it("keeps local-scope data unlabeled", () => {
+    render(
+      <UsageOverview
+        period="day"
+        periods={[]}
+        summaryLabel="Total"
+        summaryValue="0"
+        fleetData={[]}
+        from="2026-07-16"
+        to="2026-07-16"
+      />,
+    );
+
+    expect(screen.queryByText(copy("usage.overview.scope_account"))).toBeNull();
+  });
+
+  it("keeps the static badge when the scope switcher is unavailable", () => {
+    render(
+      <UsageOverview
+        period="day"
+        periods={[]}
+        summaryLabel="Total"
+        summaryValue="0"
+        fleetData={[]}
+        from="2026-07-16"
+        to="2026-07-16"
+        accountView
+      />,
+    );
+
+    expect(screen.queryByRole("group", { name: copy("usage.overview.scope_switch_aria") })).toBeNull();
+    expect(screen.getByTitle(copy("usage.overview.scope_account_tip"))).toBeVisible();
+  });
+
+  it("hides the segmented scope switcher when scopes fold into the device select", () => {
+    render(
+      <UsageOverview
+        period="day"
+        periods={[]}
+        summaryLabel="Total"
+        summaryValue="0"
+        fleetData={[]}
+        from="2026-07-16"
+        to="2026-07-16"
+        accountView
+        accountScopeSwitchable
+        deviceOptions={[
+          { value: "__scope:local__", label: copy("usage.overview.scope_local") },
+          { value: "d1", label: "MacBook" },
+          { value: "", label: copy("usage.overview.scope_account") },
+        ]}
+        selectedDevice=""
+        onDeviceChange={() => {}}
+      />,
+    );
+
+    expect(screen.queryByRole("group", { name: copy("usage.overview.scope_switch_aria") })).toBeNull();
+    // Badge is redundant when the select already lists Account-wide.
+    expect(screen.queryByTitle(copy("usage.overview.scope_account_tip"))).toBeNull();
+    expect(screen.getByLabelText(copy("usage.overview.scope_switch_aria"))).toBeVisible();
+  });
+
   it("closes stale session details when the local import ledger changes", async () => {
     const props = { period: "month", periods: [], summaryValue: "100", from: "2026-10-01", to: "2026-10-31",
       fleetData: [{ source: "codex", label: "CODEX", usage: 100, totalPercent: "100", usd: 0,
@@ -281,6 +369,21 @@ describe("UsageOverview", () => {
     expect(rowButton.querySelector("svg.lucide-chevron-down")).not.toHaveClass("rotate-180");
     expect(container.querySelectorAll("[data-model-rank-row]")).toHaveLength(2);
     expect(screen.queryByText("Cached input")).toBeNull();
+  });
+
+  it("explains Grok Bot subscription usage in both provider and combined model rows", async () => {
+    const user = userEvent.setup();
+    render(<UsageOverview periods={[]} summaryLabel="Total" summaryValue="100" fleetData={[{
+      source: "cursor", label: "CURSOR", totalPercent: "100.00", usage: 100, usd: 0,
+      models: [{ id: "grok-bot-default", name: "grok-bot-default", share: 100, usage: 100, cost: 0,
+        pricing: { status: "unpriced", source: "cursor_subscription" }, costSource: "model_pricing" }],
+    }]} />);
+    await act(async () => { await user.click(screen.getByRole("button", { name: /All tools:/i })); });
+    expect(screen.getByText(copy("dashboard.cost_breakdown.subscription_usage")))
+      .toHaveAttribute("title", copy("dashboard.cost_breakdown.subscription_usage_hint"));
+    expect(screen.queryByText(copy("dashboard.cost_breakdown.unpriced_label"))).not.toBeInTheDocument();
+    await act(async () => { await user.click(screen.getByRole("button", { name: /CURSOR:/i })); });
+    expect(screen.getByText(copy("dashboard.cost_breakdown.subscription_usage"))).toBeInTheDocument();
   });
 
   it("labels token-backed unpriced rows in the cost column instead of a blank cell", async () => {
@@ -895,8 +998,7 @@ describe("UsageOverview", () => {
   });
 
 
-  it("keeps the TRAE partial-cost notice visible beside combined totals in collapsed and expanded views", async () => {
-    const user = userEvent.setup();
+  it("does not show a TRAE partial-cost notice on the usage overview", () => {
     render(
       <UsageOverview
         period="month"
@@ -924,39 +1026,9 @@ describe("UsageOverview", () => {
         ]}
       />,
     );
-    const notice = copy("usage.overview.trae_notice_body");
-    expect(screen.getByText(notice)).toBeVisible();
-    for (const provider of [/TRAE:/i, /CODEX:/i, /All tools:/i]) {
-      await act(async () => {
-        await user.click(screen.getByRole("button", { name: provider }));
-      });
-      expect(screen.getByText(notice)).toBeVisible();
-    }
-  });
-
-  it("does not apply the international TRAE partial-cost notice to TRAE-CN or unrelated sources", () => {
-    const props = {
-      period: "month",
-      periods: [],
-      summaryLabel: "Total",
-      summaryValue: "100",
-    };
-    const fleet = (source) => [{
-      source,
-      label: source.toUpperCase(),
-      totalPercent: "100.00",
-      usage: 100,
-      models: [{ id: "gpt-5", name: "gpt-5", share: 100, usage: 100, cost: 0.01 }],
-    }];
-    const { rerender } = render(<UsageOverview {...props} fleetData={fleet("trae-cn")} />);
-    const showSource = (source) => {
-      rerender(<UsageOverview {...props} fleetData={fleet(source)} />);
-    };
-    expect(screen.queryByText(copy("usage.overview.trae_notice_body"))).toBeNull();
-    showSource("trae");
-    expect(screen.getByText(copy("usage.overview.trae_notice_body"))).toBeVisible();
-    showSource("codex");
-    expect(screen.queryByText(copy("usage.overview.trae_notice_body"))).toBeNull();
+    expect(screen.queryByText(/TRAE cost is partial/i)).toBeNull();
+    expect(screen.queryByText(/费用不完整/)).toBeNull();
+    expect(screen.queryByText(/費用不完整/)).toBeNull();
   });
 
   it("keeps request-only providers out of the card grid and shows one notice row", () => {

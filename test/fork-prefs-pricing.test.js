@@ -9,7 +9,21 @@ const durable = require("../src/lib/fork-store"),
   pricing = require("../src/lib/pricing");
 async function temporary(t) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "tt-fork-meta-"));
-  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  // The merged pricing layer schedules a background refresh after an unpriced
+  // lookup; that async write can land inside this directory while the delete
+  // is already in progress. Retry briefly instead of failing the test on the
+  // cleanup race.
+  t.after(async () => {
+    for (let attempt = 0; attempt < 6; attempt++) {
+      try {
+        await fs.rm(dir, { recursive: true, force: true });
+        return;
+      } catch (error) {
+        if (error.code !== "ENOTEMPTY" && error.code !== "ENOENT") throw error;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    }
+  });
   return dir;
 }
 test("live price refresh clears negative matches, keeps source rules scoped and preserves frozen estimates", async (t) => {

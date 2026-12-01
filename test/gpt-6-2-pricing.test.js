@@ -4,10 +4,12 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { test } = require("node:test");
+const { transformSync } = require("esbuild");
 const pricing = require("../src/lib/pricing");
 const { lookupPricing } = require("../src/lib/pricing/matcher");
 const curated = require("../src/lib/pricing/curated-overrides.json");
 const close = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`);
+const slugs = ["tokentracker-leaderboard-refresh", "tokentracker-account-daily", "tokentracker-account-summary", "tokentracker-account-model-breakdown", "tokentracker-leaderboard-profile"];
 const variants = model => [model, model.replace("6.2", "6-2"), model.toUpperCase(), `openai/${model}`, `openrouter/openai/${model}-high`, `${model}high`, `${model}-max`, `${model}-xhigh-fast`];
 const unknown = ["gpt-6.2", "gpt-6.2-terra", "gpt-6.2-luna", "gpt-6.2-codex", "gpt-6.2-astra-pro", "openai/gpt-6.2-sol-preview", "gpt-6.2-astra-2026-11-17", "gpt-6.2-astral", "gpt-6-2-astra-pro", "openai/gpt-6-2-astra-latest", "gpt-6-2-sol-2026-11-17"];
 for (const [family, rates] of Object.entries({ astra: { input: 8, output: 40, cache_read: 0.4, cache_write: 10 }, sol: { input: 2, output: 10, cache_read: 0.1, cache_write: 2.5 } })) {
@@ -42,6 +44,17 @@ for (const [family, rates] of Object.entries({ astra: { input: 8, output: 40, ca
     close(pricing.computeRowCost(long),(.2*rates.input+.1*rates.cache_read+.015*rates.output)*3);
     close(pricing.computeRowCost({...long, model: model.replace("6.2", "6-2")}),pricing.computeRowCost(long));
     close(pricing.computeRowCost(row),total,"large aggregate alone is not proof of long requests");
+  });
+  for (const slug of slugs) test(`${slug}: ${model} standard estimate matches offline including caches/reasoning`,()=>{
+    const source=fs.readFileSync(path.join(__dirname,"../dashboard/edge-patches",`${slug}.ts`),"utf8");
+    const block=source.match(/const MODEL_PRICING[\s\S]*?\nfunction getModelPricing\(model: string(?:, source = "")?\) \{[\s\S]*?\n\}/)[0];
+    const rowPricing=source.match(/\nfunction getRowPricing\([\s\S]*?\n\}/)[0];
+    const compute=source.match(/\nfunction computeRowCost\([\s\S]*?\n\}/)?.[0]||"";
+    const context=vm.createContext({SOURCES_WITH_AUTHORITATIVE_COST:new Set(["grok"])});
+    vm.runInContext(transformSync(`${block}\n${rowPricing}\n${compute}`,{loader:"ts",format:"cjs"}).code,context);
+    for(const name of variants(model)) for(const[k,v]of Object.entries(rates))assert.equal(context.getModelPricing(name)[k],v,`${name}/${k}`);
+    for(const name of unknown)assert.equal(context.getModelPricing(name).input,0,name);
+    if(compute)close(context.computeRowCost(row),total);
   });
 }
 test("Unpublished GPT6.2 SKUs/snapshots stay unpriced instead of inheriting a family",()=>{
@@ -95,4 +108,64 @@ test("Specialist GPT6.2 Astra Law uses confirmed Standard/context rates, never g
     assert.equal(actual.priority_multiplier,undefined);assert.equal(actual.ultrafast_multiplier,undefined);
     close(pricing.computeRowCost({source:"codex",model,input_tokens:300000,long_context_input_tokens:300000}),4.8);
   }
+  for(const slug of slugs){const source=fs.readFileSync(path.join(__dirname,"../dashboard/edge-patches",`${slug}.ts`),"utf8");const block=source.match(/const MODEL_PRICING[\s\S]*?\nfunction getModelPricing\(model: string(?:, source = "")?\) \{[\s\S]*?\n\}/)[0];const c=vm.createContext({});vm.runInContext(transformSync(block,{loader:"ts",format:"cjs"}).code,c);for(const model of ["gpt-6.2-astra-law","openai/gpt-6.2-astra-law","gpt-6-2-astra-law"])assert.equal(c.getModelPricing(model).input,8);}
+});
+
+test("Specialist GPT6.2 Healthcare uses official Standard/context rates and published Fast 2x, never Ultrafast promotions", () => {
+  const cases = {
+    "gpt-6.2-astra-healthcare": { input: 8, output: 40, cache_read: 0.4, cache_write: 10, longInputCost: 4.8 },
+    "gpt-6.2-sol-healthcare": { input: 2, output: 10, cache_read: 0.1, cache_write: 2.5, longInputCost: 1.2 },
+  };
+  for (const [model, rates] of Object.entries(cases)) {
+    for (const name of [model, `openai/${model}`, model.replace("6.2", "6-2"), `${model}-high`]) {
+      const actual = pricing.getModelPricing(name);
+      assert.equal(actual.input, rates.input, name);
+      assert.equal(actual.output, rates.output, name);
+      assert.equal(actual.cache_read, rates.cache_read, name);
+      assert.equal(actual.cache_write, rates.cache_write, name);
+      assert.equal(actual.priority_multiplier, 2, name);
+      assert.equal(actual.ultrafast_multiplier, undefined, name);
+      assert.equal(pricing.getModelPricingInfo(name).status, "priced", name);
+    }
+    close(pricing.computeRowCost({ source: "codex", model, input_tokens: 300000, long_context_input_tokens: 300000 }), rates.longInputCost);
+    const short = { source: "codex", model, input_tokens: 100000, cached_input_tokens: 50000, output_tokens: 10000 };
+    const base = 0.1 * rates.input + 0.05 * rates.cache_read + 0.01 * rates.output;
+    close(pricing.computeRowCost(short), base);
+    close(pricing.computeRowCost({ ...short, priority_input_tokens: 100000, priority_cached_input_tokens: 50000, priority_output_tokens: 10000 }), base * 2);
+    close(pricing.computeRowCost({ ...short, ultrafast_input_tokens: 100000, ultrafast_cached_input_tokens: 50000, ultrafast_output_tokens: 10000 }), base, "no inherited ultrafast");
+  }
+  for (const model of ["gpt-6-astra-healthcare", "gpt-6.1-sol-healthcare", "gpt-6-astra-healthcare-high"]) {
+    assert.equal(pricing.getModelPricingInfo(model).status, "unpriced", model);
+    assert.equal(pricing.getModelPricing(model).input, 0, model);
+  }
+  for (const slug of slugs) {
+    const source = fs.readFileSync(path.join(__dirname, "../dashboard/edge-patches", `${slug}.ts`), "utf8");
+    const block = source.match(/const MODEL_PRICING[\s\S]*?\nfunction getModelPricing\(model: string(?:, source = "")?\) \{[\s\S]*?\n\}/)[0];
+    const c = vm.createContext({});
+    vm.runInContext(transformSync(block, { loader: "ts", format: "cjs" }).code, c);
+    assert.equal(c.getModelPricing("gpt-6.2-astra-healthcare").input, 8, slug);
+    assert.equal(c.getModelPricing("gpt-6.2-sol-healthcare").input, 2, slug);
+    assert.equal(c.getModelPricing("openai/gpt-6-2-astra-healthcare").cache_write, 10, slug);
+    assert.equal(c.getModelPricing("gpt-6-astra-healthcare").input, 0, slug);
+    assert.equal(c.getModelPricing("gpt-6.1-sol-healthcare").input, 0, slug);
+  }
+});
+
+test("LiteLLM fuzzy general models do not price unpublished Healthcare IDs", () => {
+  const litellm = {
+    "gpt-6-astra": { input: 8, output: 40, cache_read: 0.4, cache_write: 12.5 },
+    "gpt-6.1-sol": { input: 2, output: 10, cache_read: 0.1, cache_write: 2.5 },
+  };
+  for (const model of ["gpt-6-astra-healthcare", "gpt-6.1-sol-healthcare", "gpt-6-astra-healthcare-high"]) {
+    const got = lookupPricing(model, { curated, litellm });
+    assert.equal(got.hit, false, model);
+    assert.notEqual(got.source, "litellm:fuzzy", model);
+    assert.equal(pricing.getModelPricingInfo(model).status, "unpriced", model);
+    assert.equal(pricing.getModelPricing(model).input, 0, model);
+    assert.equal(pricing.getModelPricing(model).cache_write || 0, 0, model);
+  }
+  const priced = lookupPricing("gpt-6.2-astra-healthcare", { curated, litellm });
+  assert.equal(priced.hit, true);
+  assert.equal(priced.source, "curated:exact");
+  assert.equal(priced.value.cache_write, 10);
 });

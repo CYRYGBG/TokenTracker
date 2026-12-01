@@ -1,3 +1,5 @@
+const { normalizeCostCoverage } = require("../cost-provenance");
+const { hasUnknownBackendCost, TOKEN_FIELDS } = require("../claude-backend");
 // Public pricing API. Replaces the hard-coded MODEL_PRICING table that used
 // to live in src/lib/local-api.js. Keeps the same synchronous shape so all
 // existing callers (computeRowCost, /functions/* handlers, tests) work
@@ -58,6 +60,7 @@ let customPricesKey = "[]";
 
 const state = {
   loaded: false,
+  generation: 0,
   loadingPromise: null,
   revision: 0,
   litellmRawMap: seedRaw, // raw per-token; field shape from LiteLLM JSON
@@ -66,6 +69,11 @@ const state = {
   // negativeCache prevents re-walking the LiteLLM map for models we've already
   // determined are unknown. Cleared on every reload.
   negativeCache: new Set(),
+  refreshPromise: null,
+  refreshOptions: null,
+  lastRefreshAttempt: 0,
+  fetchedAt: null,
+  refreshFailed: false,
 };
 
 function defaultCachePath() {
@@ -83,6 +91,8 @@ async function ensurePricingLoaded(opts = {}) {
       state.litellmRawMap = data || {};
       state.litellmPerMillionMap = buildLitellmPerMillionMap(state.litellmRawMap);
       state.source = source;
+      state.refreshOptions = { ...opts, cachePath };
+      state.fetchedAt = source === "upstream" ? new Date().toISOString() : null;
       state.updatedAt = fetchedAt || null;
       state.loadedAt = new Date().toISOString();
       state.version = require('node:crypto').createHash('sha256').update(JSON.stringify(state.litellmRawMap)).digest('hex').slice(0,16);
@@ -111,10 +121,52 @@ function setCustomPrices(prices) {
 function customPrice(model, source) { return customPrices.find(r=>r.model===model && r.source===source); }
 function getPricingStatus() { return {source:state.source,version:state.version||'bundled-seed',updated_at:state.updatedAt||null,revision:state.revision,history_policy:'Saved ledger estimates retain their first observed price basis. Explicit re-estimation is available. Session analysis uses current rates. Provider-reported amounts and expenses are preserved.',custom_prices:customPrices}; }
 
+// Misses never block a synchronous calculation. Only initialized server processes
+// refresh automatically; a module import (tests, offline tools) does not fetch.
+function refreshPricing(opts = {}) {
+  if (state.refreshPromise) return state.refreshPromise;
+  const now = opts.now ?? Date.now();
+  if (state.lastRefreshAttempt && now - state.lastRefreshAttempt < 60_000) return Promise.resolve(false);
+  state.lastRefreshAttempt = now;
+  const generation = state.generation;
+  const options = { ...(state.refreshOptions || {}), ...opts };
+  state.refreshPromise = (async () => {
+    try {
+      const result = await loadLitellmData({ ...options, cachePath: options.cachePath || defaultCachePath(), ttlMs: 0 });
+      if (generation !== state.generation) return false;
+      if (result.source !== "upstream") { state.refreshFailed = true; return false; }
+      const map = buildLitellmPerMillionMap(result.data);
+      if (!Object.keys(map).length) { state.refreshFailed = true; return false; }
+      state.litellmRawMap = result.data;
+      state.litellmPerMillionMap = map;
+      state.source = result.source;
+      state.fetchedAt = new Date().toISOString();
+      state.refreshFailed = false;
+      state.revision += 1;
+      state.negativeCache.clear();
+      return true;
+    } catch (_) { if (generation === state.generation) state.refreshFailed = true; return false; }
+    finally { if (generation === state.generation) state.refreshPromise = null; }
+  })();
+  return state.refreshPromise;
+}
+
+function getPricingHealth() {
+  return { source: state.source, revision: state.revision, fetched_at: state.fetchedAt,
+    refreshing: !!state.refreshPromise, status: state.refreshFailed || (state.fetchedAt && Date.now() - Date.parse(state.fetchedAt) > 24 * 60 * 60_000) ? "stale" : state.fetchedAt ? "fresh" : "cached",
+    known_models: Object.keys(state.litellmPerMillionMap).length };
+}
+
 // For tests: drop loaded state so a fresh call can re-load. Seeds with the
 // bundled snapshot so getModelPricing() still works without ensurePricingLoaded.
 function resetPricingForTests() {
+  state.generation += 1;
   state.loaded = false;
+  state.refreshOptions = null;
+  state.lastRefreshAttempt = 0;
+  state.refreshFailed = false;
+  state.fetchedAt = null;
+  state.refreshPromise = null;
   state.loadingPromise = null;
   state.litellmRawMap = seedRaw;
   state.litellmPerMillionMap = buildLitellmPerMillionMap(seedRaw);
@@ -138,7 +190,10 @@ function getModelPricing(model, opts = {}) {
   const custom = customPrice(model, lookupSource);
   if (custom) return {input:custom.input,output:custom.output,cache_read:custom.cache_read,cache_write:custom.cache_write};
   const cacheKey = lookupSource ? `${lookupSource}\0${model}` : model;
-  if (state.negativeCache.has(cacheKey)) return ZERO_PRICING;
+  if (state.negativeCache.has(cacheKey)) {
+    if (state.refreshOptions) void refreshPricing();
+    return ZERO_PRICING;
+  }
 
   const result = lookupPricing(model, {
     curated: curatedOverrides,
@@ -160,6 +215,7 @@ function getModelPricing(model, opts = {}) {
   }
 
   state.negativeCache.add(cacheKey);
+  if (state.refreshOptions) void refreshPricing();
   return ZERO_PRICING;
 }
 
@@ -171,6 +227,7 @@ const pricingInfoCache = { revision: -1, entries: new Map() };
 // Preserve matcher provenance: a known zero rate is free, a missing model is
 // unpriced. Both return zero dollars, but they mean different things in the UI.
 function getModelPricingInfo(model, opts = {}) {
+  if (hasUnknownBackendCost(opts)) return { status: "unpriced", source: null, ...ZERO_PRICING };
   const source = typeof opts === "string" ? opts : opts.source;
   const sourceKey = typeof source === "string" ? source.toLowerCase() : null;
   if (pricingInfoCache.revision !== state.revision) {
@@ -183,6 +240,7 @@ function getModelPricingInfo(model, opts = {}) {
     info = computeModelPricingInfo(model, opts, sourceKey);
     pricingInfoCache.entries.set(cacheKey, info);
   }
+  if (info.status === "unpriced" && state.refreshOptions) void refreshPricing();
   // The info cache must not freeze a time-limited speed promotion.
   const rates = info.ultrafast_multiplier == null ? null : getModelPricing(model, opts);
   return { ...info, ...(rates ? { ultrafast_multiplier: rates.ultrafast_multiplier } : null) };
@@ -206,7 +264,7 @@ function computeModelPricingInfo(model, opts, sourceKey) {
   return {
     status: !result.hit ? "unpriced" : [rates.input, rates.output, rates.cache_read, rates.cache_write]
       .some((value) => Number(value) > 0) ? "priced" : "free",
-    source: result.hit ? result.source : null,
+    source: result.hit || result.source === "ambiguous" ? result.source : null,
     input: Number(rates.input) || 0,
     output: Number(rates.output) || 0,
     cache_read: Number(rates.cache_read) || 0,
@@ -379,7 +437,31 @@ function speedTierSubsetCost(row, prefix, pricing, ctx) {
 // computeRowCost in src/lib/local-api.js. Moved here so vite mock + local
 // server share one source of truth.
 function computeRowCost(row) {
+  // Fork: a saved ledger estimate is the authoritative cost for that row —
+  // current rate-table changes must not rewrite history.
   if (Number.isFinite(row?.fork_estimated_cost_usd) && row.fork_estimated_cost_usd >= 0) return row.fork_estimated_cost_usd;
+  if (row?.source === "grok") {
+    const grokModel = String(row?.model || "").toLowerCase();
+    if (grokModel.includes("build-free") || grokModel.includes("free-tier") || grokModel.endsWith("-free")) return 0;
+  }
+  const coverage = normalizeCostCoverage(row?.cost_coverage);
+  if (coverage && ["cursor", "grok"].includes(row?.source)) {
+    // Only uncovered tokens are estimated. Never apply a complete bucket's
+    // premiums to a partial subset, or replace an explicit reported zero.
+    const unreported = { source: row.source, model: row.model, hour_start: row.hour_start,
+      ...Object.fromEntries(Object.entries(coverage.unreported_tokens).map(([key, value]) => [key, Math.min(value, Math.max(0, Number(row[key]) || 0))])) };
+    return coverage.reported_usd + (coverage.missing_events > 0 ? computeRowCost(unreported) : 0);
+  }
+  if (hasUnknownBackendCost(row)) {
+    // Existing totals without provenance retain their historical estimate. Only
+    // the custom-gateway subset is excluded from model pricing.
+    const priced = { ...row, backend_usage: undefined };
+    for (const part of row.backend_usage) {
+      if (part.backend !== "custom") continue;
+      for (const field of TOKEN_FIELDS) priced[field] = Math.max(0, (priced[field] || 0) - (part[field] || 0));
+    }
+    return computeRowCost(priced);
+  }
   if (LOCAL_INFERENCE_SOURCES.has(String(row?.source || "").toLowerCase())) return 0;
   // Pi can route a turn through a subscription-backed Copilot provider. Pi's
   // usage record reports a zero marginal cost for those turns; do not
@@ -502,17 +584,24 @@ function speedTierCost(row, prefix, multiplierKey) {
 // computeRowCost(row) by construction (issue #886: surface the Fast/Ultrafast
 // split that the parser already records).
 function computeRowTierCosts(row) {
+  if (normalizeCostCoverage(row?.cost_coverage)) return { priority: 0, ultrafast: 0 };
   if (!row || typeof row !== "object") return { standard: 0, priority: 0, ultrafast: 0 };
-  // Historical fork estimates must stay fixed when the current price table
-  // changes. Allocate their total proportionally; never subtract today's tier
-  // prices from a saved total (which could make Standard negative).
-  const raw = { ...row };
-  delete raw.fork_estimated_cost_usd;
-  const total = computeRowCost(row), current = computeRowCost(raw);
-  const factor = current > 0 ? total / current : 0;
-  const priority = Math.min(total, Math.max(0, speedTierCost(raw, SPEED_TIERS[0].prefix, SPEED_TIERS[0].multiplierKey) * factor));
-  const ultrafast = Math.min(Math.max(0, total - priority), Math.max(0, speedTierCost(raw, SPEED_TIERS[1].prefix, SPEED_TIERS[1].multiplierKey) * factor));
-  return { standard: Math.max(0, total - priority - ultrafast), priority, ultrafast };
+  if (Number.isFinite(row.fork_estimated_cost_usd) && row.fork_estimated_cost_usd >= 0) {
+    // Historical fork estimates must stay fixed when the current price table
+    // changes. Allocate their total proportionally; never subtract today's tier
+    // prices from a saved total (which could make Standard negative).
+    const raw = { ...row };
+    delete raw.fork_estimated_cost_usd;
+    const total = computeRowCost(row), current = computeRowCost(raw);
+    const factor = current > 0 ? total / current : 0;
+    const priority = Math.min(total, Math.max(0, speedTierCost(raw, SPEED_TIERS[0].prefix, SPEED_TIERS[0].multiplierKey) * factor));
+    const ultrafast = Math.min(Math.max(0, total - priority), Math.max(0, speedTierCost(raw, SPEED_TIERS[1].prefix, SPEED_TIERS[1].multiplierKey) * factor));
+    return { standard: Math.max(0, total - priority - ultrafast), priority, ultrafast };
+  }
+  const priority = speedTierCost(row, SPEED_TIERS[0].prefix, SPEED_TIERS[0].multiplierKey);
+  const ultrafast = speedTierCost(row, SPEED_TIERS[1].prefix, SPEED_TIERS[1].multiplierKey);
+  const standard = computeRowCost(row) - priority - ultrafast;
+  return { standard, priority, ultrafast };
 }
 
 // Backwards-compatible MODEL_PRICING export. Test at
@@ -526,6 +615,8 @@ const MODEL_PRICING = curatedOverrides.exact;
 module.exports = {
   reloadPricing, setCustomPrices, getPricingStatus,
   ensurePricingLoaded,
+  refreshPricing,
+  getPricingHealth,
   getPricingRevision,
   getModelPricing,
   getModelPricingInfo,

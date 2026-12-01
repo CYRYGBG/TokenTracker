@@ -43,6 +43,7 @@ describe("session statistics", () => {
     expect(parseSessionFilters("?source=opencode")).toEqual({ source: "opencode", model: "all", from: "", to: "" });
     expect(parseSessionFilters("?source=kimi")).toEqual({ source: "kimi", model: "all", from: "", to: "" });
     expect(parseSessionFilters("?source=omp")).toEqual({ source: "omp", model: "all", from: "", to: "" });
+    expect(parseSessionFilters("?source=pi")).toEqual({ source: "pi", model: "all", from: "", to: "" });
     expect(parseSessionFilters("?source=zcode")).toEqual({ source: "zcode", model: "all", from: "", to: "" });
     expect(parseSessionFilters("?source=other&from=2026-02-30&to=wrong")).toEqual({ source: "all", model: "all", from: "", to: "" });
   });
@@ -65,6 +66,16 @@ describe("session statistics", () => {
     expect(sortSessions(rows, "cost").map((row) => row.session_hash)).toEqual(["expensive", "large", "recent"]);
     expect(sortSessions(rows, "tokens").map((row) => row.session_hash)).toEqual(["large", "recent", "expensive"]);
     expect(rows[0].session_hash).toBe("recent");
+  });
+
+  it("ranks a model drilldown by that model's usage within mixed sessions", () => {
+    const mixed = {
+      session_hash: "mixed", total_tokens: 900,
+      model_usage: [{ model: "target", total_tokens: 120 }, { model: "TARGET ", total_tokens: 100 }],
+    };
+    const focused = { session_hash: "focused", model: " TARGET", total_tokens: 200 };
+    expect(sortSessions([focused, mixed], "tokens", "Target")).toEqual([mixed, focused]);
+    expect(parseSessionFilters("?sort=tokens").sort).toBe("tokens");
   });
 });
 
@@ -107,3 +118,4 @@ describe("ultrafast pricing field allowlist", () => {
   });
 
 });
+

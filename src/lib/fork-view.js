@@ -215,7 +215,10 @@ async function collectSessions(
   } = require("./session-analytics");
   const observed = await buildSessionAnalytics({ home, force, recheck });
   const sessions = mergeSessionFragments([
-    ...observed,
+    // Upstream's session analytics now scans .dsh too (DSH session browser).
+    // This fork's DSH history stays owned by fork-dsh-sessions, so drop the
+    // analytics-side dsh rows here or every DSH session would double-count.
+    ...observed.filter((row) => row?.source !== "dsh"),
     ...(await require("./fork-dsh-sessions").scanDshSessions(home, {
       cacheFile: path.join(trackerDir, "fork-history", "dsh-cache.json"), force,
     })),

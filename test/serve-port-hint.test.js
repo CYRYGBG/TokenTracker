@@ -112,6 +112,7 @@ test("serve respects explicit port from --port and PORT env", (t) => {
     wslDefaultPort: false,
     open: true,
     sync: true,
+    replace: true, // d3212357: healthy same-install listeners may be replaced in place
   });
   assert.deepEqual(parseArgs(["--port", "7701", "--no-open", "--no-sync"], { PORT: "7700" }), {
     port: 7701,
@@ -119,6 +120,7 @@ test("serve respects explicit port from --port and PORT env", (t) => {
     wslDefaultPort: false,
     open: false,
     sync: false,
+    replace: true,
   });
   assert.deepEqual(parseArgs([], {}), {
     port: 7680,
@@ -126,7 +128,17 @@ test("serve respects explicit port from --port and PORT env", (t) => {
     wslDefaultPort: false,
     open: true,
     sync: true,
+    replace: true,
   });
+});
+
+test("serve does not open a browser when started by a native app", () => {
+  for (const shell of ["macos", "windows", "linux"]) {
+    assert.equal(parseArgs([], { TOKENTRACKER_APP_SHELL: shell }).open, false, shell);
+  }
+  assert.equal(parseArgs([], {}).open, true);
+  assert.equal(parseArgs([], { TOKENTRACKER_APP_SHELL: "cli" }).open, true);
+  assert.equal(parseArgs(["--no-open"], {}).open, false);
 });
 
 // #267: Windows Delivery Optimization (DoSvc) holds 0.0.0.0:7680 on the host,
@@ -272,6 +284,35 @@ test("port cleanup only targets a real TokenTracker package", (t) => {
   assert.equal(isTokenTrackerServeCommand("node /srv/other/bin/tracker.js serve"), false);
   // tracker.js outside a bin/ directory is rejected before any filesystem work.
   assert.equal(isTokenTrackerServeCommand("node /srv/other/tracker.js serve"), false);
+});
+
+test("serve-command parsing recognizes spaced Node executable paths without accepting non-Node commands", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tt-spaced-node-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const executable = path.join(root, "TokenTracker Dev.app", "Contents", "Resources", "EmbeddedServer", process.platform === "win32" ? "node.exe" : "node");
+  const entry = path.join(path.dirname(executable), "tokentracker", "bin", "tracker.js");
+  fs.mkdirSync(path.dirname(entry), { recursive: true });
+  fs.writeFileSync(executable, "fixture");
+  fs.writeFileSync(entry, "");
+  fs.writeFileSync(path.join(path.dirname(path.dirname(entry)), "package.json"), JSON.stringify({ name: NPM_PACKAGE_NAME }));
+
+  const shadowNode = path.join(root, process.platform === "win32" ? "node.exe" : "node");
+  const nestedExecutable = path.join(shadowNode + " tools", path.basename(executable));
+  fs.writeFileSync(shadowNode, "fixture");
+  fs.mkdirSync(path.dirname(nestedExecutable));
+  fs.writeFileSync(nestedExecutable, "fixture");
+
+  for (const quoted of [executable, `"${executable}"`, nestedExecutable]) {
+    const command = `${quoted} ${entry} serve --port 7681`;
+    assert.equal(parseServeScriptPath(command), entry);
+    assert.equal(isTokenTrackerServeCommand(command), true);
+  }
+  assert.equal(parseServeScriptPath(`/usr/bin/python ${executable} ${entry} serve`), null);
+  assert.equal(isTokenTrackerServeCommand(`${executable} ${entry} sync`), false);
+  assert.equal(isTokenTrackerServeCommand(`${executable} /unrelated/bin/tracker.js serve`), false);
+  fs.unlinkSync(executable);
+  assert.equal(isTokenTrackerServeCommand(`${executable} ${entry} serve`), false,
+    "a missing spaced executable cannot establish process identity");
 });
 
 test("port scan is limited to listeners, not everything touching the port", () => {

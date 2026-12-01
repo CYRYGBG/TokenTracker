@@ -1,4 +1,6 @@
 "use strict";
+const { mergeCostCoverage, normalizeCostCoverage } = require("./cost-provenance");
+const { createBackendResolver, mergeBackendUsage, claudeLines } = require("./claude-backend");
 
 // Metadata-only session analytics sidecar.
 //
@@ -28,17 +30,19 @@ const fsp = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
 const readline = require("node:readline");
-const { listClaudeProjectFiles, listRolloutFilesDeep, claudeMessageDedupKey, normalizeClaudeUsage, readZcodeDbMessages, coerceEpochMs, resolveZcodeInstallPaths, normalizeOpencodeModelFields, normalizeOpencodeTokens, deriveOpencodeMessageFingerprint } = require("./rollout");
+const { listClaudeProjectFiles, listRolloutFilesDeep, claudeMessageDedupKey, claudeMessageDedupKeys, claudeMessageAlreadySeen, rememberClaudeMessage, normalizeClaudeUsage, readZcodeDbMessages, coerceEpochMs, resolveZcodeInstallPaths, normalizeOpencodeModelFields, normalizeOpencodeTokens, deriveOpencodeMessageFingerprint, resolveDshHomes, extractGrokTurnUsageEvents } = require("./rollout");
 const { parseCodexRolloutFile } = require("./codex-rollout-parser");
 const { computeRowCost, getModelPricingInfo, getPricingRevision } = require("./pricing");
 const { normalizePerformance, mergePerformance, createClaudePerformanceCollector, createCodexPerformanceCollector, createZcodePerformanceCollector } = require("./session-performance");
 const { readSqliteJsonRows, readSqliteJsonRowsAsync } = require("./sqlite-reader");
 const { resolveZcodeNativeDbPath, resolveInstallPaths } = require("./install-resolver");
 const { readCursorStateSummary } = require("./cursor-store");
-const { USD_TICKS_PER_USD, normalizeGrokUsage } = require("./grok-usage");
+const { USD_TICKS_PER_USD } = require("./grok-usage");
 const wsl = require("./wsl-probe");
 const { discoverKimiWireFiles, kimiSessionDependencies, readKimiSessions } = require("./kimi-session");
 const { discoverOmpSessionFiles, ompSessionDependencies, readOmpSessions } = require("./omp-session");
+const { discoverPiSessionFiles, piSessionDependencies, piSessionProbe, digestIssues, readPiSessions } = require("./pi-session");
+const { discoverDshSessionFiles, readDshSessions } = require("./dsh-session");
 const {
   appendUniqueDirs,
   dedupeDirsByRealpath,
@@ -93,9 +97,20 @@ const {
 // v27 adds oh-my-pi (omp) sessions from ~/.omp/agent/sessions/**/*.jsonl.
 // v28 records per-minute usage buckets for Claude and Grok, so date ranges
 // recompute in-range tokens/cost instead of falling back to lifetime totals.
-const SIDECAR_VERSION = 28;
+// v29 adds DSH request timing and first-response samples from step/stream metadata.
+// v29 adds DSH request timing and first-response samples from step/stream metadata.
+// v30 drops DSH v1 failed-finish chunks (error/aborted) from request samples.
+// v29 cached those retries as clean timings; unchanged logs must be rebuilt.
+// v31 adds pi (@mariozechner/pi-coding-agent) sessions from
+// ~/.pi/agent/sessions/**/*.jsonl, with pi-subagents fork transcripts folded into
+// their parent session. A new source always takes the next number: bumping the
+// version invalidates every cached row, so one must never be reused.
+// v32 preserves cost coverage and scan evidence; existing derived rows rebuild.
+const SIDECAR_VERSION = 32;
 // Invalidate only Codex token summaries; other sources keep their cached rows.
 const CODEX_USAGE_VERSION = 1;
+// Invalidate Claude session rows after the usage-aware dedup rule change.
+const CLAUDE_DEDUP_VERSION = 1;
 // #1014: unchanged ZCode databases need one rescan for providerId legacy rows.
 const ZCODE_USAGE_VERSION = 1;
 const EDIT_TOOLS = new Set([
@@ -147,6 +162,8 @@ function tokenTotals(usage) {
 }
 
 function addTotals(target, delta) {
+  mergeCostCoverage(target, delta);
+  mergeBackendUsage(target, delta);
   for (const key of ["input_tokens", "cached_input_tokens", "cache_creation_input_tokens", "output_tokens", "reasoning_output_tokens", "total_tokens"]) {
     target[key] = finite(target[key]) + finite(delta?.[key]);
   }
@@ -227,6 +244,7 @@ function normalizeModelUsageRows(rows) {
       };
       byModel.set(model, row);
     }
+    mergeBackendUsage(row, value);
     for (const field of MODEL_USAGE_SUM_FIELDS) row[field] += finite(value?.[field]);
     row.performance = mergePerformance(row.performance, value?.performance);
     if (Array.isArray(value?.selected_models)) {
@@ -267,7 +285,7 @@ function normalizeModelUsageRows(rows) {
 // most of it the long_context_* counters for sessions with no requests over
 // OPENAI_LONG_CONTEXT_INPUT_THRESHOLD in src/lib/pricing/index.js.
 function serializeModelUsageRow(row) {
-  const out = { model: row.model };
+  const out = { model: row.model, ...(row.backend_usage ? { backend_usage: row.backend_usage } : {}) };
   for (const field of MODEL_USAGE_SUM_FIELDS) {
     const value = finite(row[field]);
     if (value !== 0) out[field] = value;
@@ -292,6 +310,12 @@ function serializeSessionRecord(row) {
 // GPT-6.2's dated Ultrafast promotion must use usage time, never the date
 // a session is opened. Preserve all other models' existing pricing behavior.
 function sessionModelCost(record, row) {
+  if (record.source === "grok" && Array.isArray(record.usage_buckets)) {
+    const buckets = record.usage_buckets.filter((bucket) => bucket.model === row.model);
+    if (buckets.some((bucket) => normalizeCostCoverage(bucket.cost_coverage))) {
+      return buckets.reduce((sum, bucket) => sum + computeRowCost({ ...bucket, source: "grok" }), 0);
+    }
+  }
   if (!/gpt-6[.-]2-(?:astra|sol)/i.test(String(row.model))) {
     return computeRowCost({ source: record.source, ...row });
   }
@@ -318,7 +342,7 @@ function repriceSessionRecord(record) {
     let hasUnpricedUsage = false;
     for (const row of modelUsage) {
       row.cost_usd = sessionModelCost(record, row);
-      row.pricing = getModelPricingInfo(row.model, { source: record.source, at: record.started_at || record.ended_at });
+      row.pricing = getModelPricingInfo(row.model, { ...row, source: record.source, at: record.started_at || record.ended_at });
       if (row.total_tokens > 0 && row.pricing.status === "unpriced") hasUnpricedUsage = true;
     }
     record.model_usage = modelUsage;
@@ -343,6 +367,18 @@ function repriceSessionRecord(record) {
       : sessionModelCost(record, { model: record.model, ...record.tokens });
     if (record.cost_source !== "provider_reported" && finite(record.total_tokens || record.tokens?.total_tokens) > 0
       && getModelPricingInfo(record.model, { source: record.source }).status === "unpriced") record.cost_is_partial = true;
+  }
+  if (record.source === "grok" && Array.isArray(record.usage_buckets) && record.usage_buckets.some((bucket) => normalizeCostCoverage(bucket.cost_coverage))) {
+    record.cost_usd = record.usage_buckets.reduce((sum, bucket) => sum + computeRowCost({ ...bucket, source: "grok" }), 0);
+    // Reconcile model rows after the legacy provider-total shortcut above;
+    // in particular free-model telemetry must never reintroduce a dollar cost.
+    for (const row of record.model_usage || []) row.cost_usd = sessionModelCost(record, row);
+    const coverages = record.usage_buckets.map((bucket) => normalizeCostCoverage(bucket.cost_coverage));
+    const hasReported = coverages.some((coverage) => coverage?.reported_events > 0);
+    const hasMissing = coverages.some((coverage) => !coverage || coverage.missing_events > 0);
+    record.cost_source = hasReported ? (hasMissing ? "mixed" : "provider_reported") : "model_pricing";
+    record.has_allocated_cost = coverages.some((coverage) => coverage?.allocated_events > 0);
+    record.cost_is_partial = record.usage_buckets.some((bucket) => bucket.cost_is_partial || bucket.usage_is_incomplete || (normalizeCostCoverage(bucket.cost_coverage)?.missing_events > 0 && getModelPricingInfo(bucket.model, { source: "grok" }).status === "unpriced"));
   }
   record.cost_per_edit = record.edit_turns > 0 ? record.cost_usd / record.edit_turns : null;
   return record;
@@ -385,7 +421,7 @@ function modelUsageForAggregation(record) {
   }
   const priced = rows.map((row) => denseModelUsageRow({
     ...row,
-    pricing: getModelPricingInfo(row.model, { source: record.source, at: record.started_at || record.ended_at }),
+    pricing: getModelPricingInfo(row.model, { ...row, source: record.source, at: record.started_at || record.ended_at }),
     cost_usd: Number.isFinite(Number(row.cost_usd))
       ? Number(row.cost_usd)
       : sessionModelCost(record, row),
@@ -567,7 +603,7 @@ function isRecoverableSessionReadError(error) {
   return ["ENOENT", "EACCES", "EPERM", "EISDIR", "EIO", "ESTALE"].includes(error?.code);
 }
 
-async function scanClaudeSession(filePath) {
+async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = {}) {
   // Native and WSL mounts can disappear independently after discovery. Keep
   // the surviving mirror instead of dropping the whole logical session.
   const filePaths = readableSessionPaths(filePath);
@@ -619,9 +655,8 @@ async function scanClaudeSession(filePath) {
   for (const currentFilePath of filePaths) {
     const currentRecordHashes = new Set();
     try {
-      const input = fs.createReadStream(currentFilePath, { encoding: "utf8" });
-      const lines = readline.createInterface({ input, crlfDelay: Infinity });
-      for await (const line of lines) {
+      const backend = trackerDir ? createBackendResolver(currentFilePath, trackerDir, { legacyOffset: legacyOffsets[currentFilePath] || 0 }) : null;
+      for await (const { line, start, end } of claudeLines(currentFilePath)) {
         if (filePaths.length > 1) {
           const recordHash = crypto.createHash("sha256").update(line).digest("base64url");
           if (priorRecordHashes.has(recordHash)) continue;
@@ -629,9 +664,14 @@ async function scanClaudeSession(filePath) {
         }
         let obj;
         try { obj = JSON.parse(line); } catch { continue; }
+        const dedupKeys = claudeMessageDedupKeys(obj);
         const timingKey = claudeMessageDedupKey(obj);
-        const countedUsage = obj.type === "assistant" && obj.message && (!timingKey || !seenMessages.has(timingKey))
-          ? normalizeClaudeUsage(obj.message.usage) : null;
+        const usagePreview = obj.type === "assistant" && obj.message
+          ? normalizeClaudeUsage(obj.message.usage)
+          : null;
+        const countedUsage = usagePreview && usagePreview.total_tokens > 0 && !claudeMessageAlreadySeen(seenMessages, dedupKeys)
+          ? usagePreview
+          : null;
         performanceCollector.consume(obj, timingKey, countedUsage, normalizeSessionModel(obj.message?.model) || model);
         updateBounds(bounds, obj.timestamp || obj.message?.timestamp);
         if (typeof obj.sessionId === "string" && obj.sessionId) {
@@ -657,9 +697,11 @@ async function scanClaudeSession(filePath) {
           continue;
         }
         if (obj.type !== "assistant" || !obj.message) continue;
-        const dedupKey = claudeMessageDedupKey(obj);
-        if (dedupKey && seenMessages.has(dedupKey)) continue;
-        if (dedupKey) seenMessages.add(dedupKey);
+        if (claudeMessageAlreadySeen(seenMessages, dedupKeys)) continue;
+        const usage = usagePreview || normalizeClaudeUsage(obj.message.usage);
+        // Only claim the dedup key once a record carries usage. A zero-usage
+        // sdk-cli/cli copy of the same message.id must not hide the billable one.
+        if (usage.total_tokens > 0) rememberClaudeMessage(seenMessages, dedupKeys);
         // Claude writes internal summary/observer messages with model
         // "<synthetic>". They are not a billable model and can appear after the
         // real assistant messages in the same session. Keep the latest real
@@ -667,7 +709,8 @@ async function scanClaudeSession(filePath) {
         const candidateModel = normalizeSessionModel(obj.message.model);
         if (candidateModel) model = candidateModel;
         currentTurnModel = model;
-        const usage = normalizeClaudeUsage(obj.message.usage);
+        const identity = backend && usage.total_tokens > 0 ? backend(obj, start, end) : null;
+        if (identity) usage.backend_usage = [{ ...usage, ...identity }];
         addTotals(tokens, usage);
         if (usage.total_tokens > 0) {
           const modelUsage = modelUsageByModel.get(model) || { model, ...emptyTotals(), usage_events: 0 };
@@ -1145,15 +1188,15 @@ async function scanGrokSession(filePath) {
     if (sessionUpdate === "turn_completed") {
       closeTurn();
       const usage = update.usage;
-      const normalizedUsage = normalizeGrokUsage(usage);
-      if (normalizedUsage) {
+      const normalizedEvents = extractGrokTurnUsageEvents(obj, grokTimestampIso(obj), model, usageEvents);
+      for (const normalizedUsage of normalizedEvents) {
         usageEvents += 1;
         addTotals(tokens, normalizedUsage);
         modelCalls += finite(normalizedUsage.model_calls);
         apiDurationMs += finite(normalizedUsage.api_duration_ms);
         usageIsIncomplete ||= normalizedUsage.usage_is_incomplete;
         costIsPartial ||= normalizedUsage.cost_is_partial;
-        if (normalizedUsage.total_cost_usd != null) {
+        if (normalizedUsage.cost_coverage?.reported_events > 0) {
           providerCostEvents += 1;
           providerCostUsd = Math.round(
             (providerCostUsd + normalizedUsage.total_cost_usd) * USD_TICKS_PER_USD,
@@ -1162,13 +1205,15 @@ async function scanGrokSession(filePath) {
         const usageMs = Date.parse(grokTimestampIso(obj));
         if (Number.isFinite(usageMs) && normalizedUsage.total_tokens > 0) {
           const timestamp = new Date(Math.floor(usageMs / 60_000) * 60_000).toISOString();
-          const bucketModel = pickGrokModel(usage, model) || model || "unknown";
+          const bucketModel = normalizedUsage.model || model || "unknown";
           const bucketKey = `${timestamp}\u0000${bucketModel}`;
           const bucket = usageBuckets.get(bucketKey) || { timestamp, model: bucketModel, ...emptyTotals(), usage_events: 0, provider_cost_usd: 0 };
           addTotals(bucket, normalizedUsage);
           mergeUsageMetadata(bucket, normalizedUsage);
+          if (normalizedUsage.cost_is_partial) bucket.cost_is_partial = true;
+          if (normalizedUsage.usage_is_incomplete) bucket.usage_is_incomplete = true;
           bucket.usage_events = finite(bucket.usage_events) + 1;
-          if (normalizedUsage.total_cost_usd != null) {
+          if (normalizedUsage.cost_coverage?.reported_events > 0) {
             bucket.provider_cost_usd = finite(bucket.provider_cost_usd) + Number(normalizedUsage.total_cost_usd);
           }
           usageBuckets.set(bucketKey, bucket);
@@ -1197,6 +1242,13 @@ async function scanGrokSession(filePath) {
     model = normalizeSessionModel(signals.primaryModelId) || model;
   }
 
+  const modelUsage = new Map();
+  for (const bucket of usageBuckets.values()) {
+    const row = modelUsage.get(bucket.model) || { model: bucket.model, ...emptyTotals() };
+    addTotals(row, bucket);
+    modelUsage.set(bucket.model, row);
+  }
+
   const hasCompleteProviderCost = usageEvents > 0
     && providerCostEvents === usageEvents
     && !usageIsIncomplete
@@ -1221,6 +1273,7 @@ async function scanGrokSession(filePath) {
     subagent_types: Object.fromEntries([...subagentTypes.entries()].sort()),
     tokens,
     usage_buckets: [...usageBuckets.values()],
+    model_usage: [...modelUsage.values()],
     usage_events: usageEvents,
     usage_precision: usageIsIncomplete ? "reported_incomplete" : (usageEvents > 0 ? "reported" : "unavailable"),
     usage_is_incomplete: usageIsIncomplete,
@@ -2023,6 +2076,59 @@ async function scanOmpSession(filePath) {
   return rows[0] || null;
 }
 
+async function scanPiSessions(filePaths) {
+  // Batch the whole pi inventory so `pi --fork` copies, which replay their
+  // parent's entry ids, are counted once across sessions (same contract as the
+  // hourly pi reader's seenIds set).
+  const rows = await readPiSessions(Array.isArray(filePaths) ? filePaths : [filePaths]);
+  return rows.map(({ identity, files, title, ...row }) => finalizeRecord({
+    ...row,
+    title: cleanSessionTitle(title),
+    version: SIDECAR_VERSION,
+    source: "pi",
+    session_hash: sessionHash("pi", identity),
+    project_key: projectKey(row.project_ref, files[0]),
+    ...sessionStorageUsage(files),
+  }));
+}
+
+async function scanPiSession(filePath) {
+  const rows = await scanPiSessions([filePath]);
+  return rows[0] || null;
+}
+
+async function scanDshSessions(filePaths) {
+  // Batch the whole inventory: a seeded Harness session replays its parent's
+  // message ids, so cross-file identity is resolved before any row is emitted
+  // (same contract as the hourly dsh reader's per-message identity).
+  const rows = await readDshSessions(Array.isArray(filePaths) ? filePaths : [filePaths]);
+  const scanned = rows.map(({ identity, files, title, ...row }) => finalizeRecord({
+    ...row,
+    title: cleanSessionTitle(title),
+    version: SIDECAR_VERSION,
+    source: "dsh",
+    session_hash: sessionHash("dsh", identity),
+    project_key: projectKey(row.project_ref, files[0]),
+    ...sessionStorageUsage(files),
+  }));
+  // readDshSessions reports unreadable transcripts on a non-enumerable
+  // property; map() built a fresh array, so carry the count (and the matching
+  // accessor) over or the caller would cache a partial inventory as complete.
+  return defineSkippedFileCount(scanned, rows.skippedFiles);
+}
+
+function defineSkippedFileCount(rows, skippedFiles) {
+  if (Number.isFinite(skippedFiles) && skippedFiles > 0) {
+    Object.defineProperty(rows, "skippedFiles", { value: skippedFiles, enumerable: false });
+  }
+  return rows;
+}
+
+async function scanDshSession(filePath) {
+  const rows = await scanDshSessions([filePath]);
+  return rows[0] || null;
+}
+
 async function discoverSessionFiles(home, env = process.env, deps = {}) {
   const grokHome = resolveGrokHome(home);
   // config.scanRoots (#657): read from the tracker config unless the caller
@@ -2105,6 +2211,22 @@ async function discoverSessionFiles(home, env = process.env, deps = {}) {
   const opencodePaths = resolveInstallPaths({ nativeValue: opencodeNativeDir, wslValue: opencodeWslDir }, env, { platform: zcodePlatform });
   const opencode = [...new Set(Object.values(opencodePaths).filter(Boolean)
     .map((dir) => path.join(dir, "opencode.db")).filter((dbPath) => fs.existsSync(dbPath)))];
+  // DeepSeek Harness keeps one directory per session under ~/.dsh/sessions.
+  // Reuse the hourly reader's resolver so the Usage and Sessions views always
+  // agree: an explicit TOKENTRACKER_DSH_HOME/$DSH_HOME replaces the home
+  // outright (a user who pointed the harness elsewhere is not also running the
+  // default, so an override never gets a WSL sibling spliced in), and only the
+  // machine home probes WSL. A private harness home therefore needs no
+  // config.scanRoots entry: the variable itself is the override.
+  // An override describes where the *machine* keeps its harness home, so it only
+  // applies when the caller asked about that same home: a test or a fixture
+  // home must never pick up the logged-in user's transcripts. Same gate as the
+  // kimi roots below.
+  const usingMachineHome = path.resolve(home) === path.resolve((deps.homedir || os.homedir)());
+  const dshRoots = usingMachineHome
+    ? resolveDshHomes(env, { nativeHome: path.join(home, ".dsh") })
+    : [path.join(home, ".dsh")];
+  const dsh = discoverDshSessionFiles(dedupeDirsByRealpath(dshRoots), incomplete);
   const kimiRoots = [".kimi", ".kimi-code"].flatMap((directory) => {
     const roots = providerRoots(home, directory, env, deps);
     const override = env[directory === ".kimi" ? "KIMI_HOME" : "KIMI_CODE_HOME"];
@@ -2115,12 +2237,19 @@ async function discoverSessionFiles(home, env = process.env, deps = {}) {
     return roots;
   });
   const kimi = discoverKimiWireFiles(dedupeDirsByRealpath(kimiRoots), incomplete);
-  const usingMachineHome = path.resolve(home) === path.resolve((deps.homedir || os.homedir)());
   const ompEnv = usingMachineHome
     ? { ...env, HOME: home }
     : { HOME: home, OMP_HOME: path.join(home, ".omp") };
   const omp = discoverOmpSessionFiles(ompEnv, incomplete);
-  return { claude, codex: groupCodexFiles([...codex, ...archived]), grok, zcode, opencode, kimi, omp, incomplete };
+  // pi keeps the same gate as omp: a caller-supplied fixture home must never
+  // pick up the logged-in user's transcripts through PI_CODING_AGENT_DIR, which
+  // pi itself also honors. Pointing the resolver at the asked-for home keeps
+  // Usage and Sessions agreeing on one inventory.
+  const piEnv = usingMachineHome
+    ? { ...env, HOME: home }
+    : { HOME: home, TOKENTRACKER_PI_AGENT_DIR: path.join(home, ".pi", "agent") };
+  const pi = discoverPiSessionFiles(piEnv, incomplete);
+  return { claude, codex: groupCodexFiles([...codex, ...archived]), grok, zcode, opencode, kimi, omp, dsh, pi, incomplete };
 }
 
 // Warn once per unreadable directory per process: the dashboard polls this
@@ -2230,6 +2359,21 @@ function analyticsEntryStatKey(source, filePath) {
   if (source === "omp") {
     return `${sessionStat}|metadata:${filesSignature(ompSessionDependencies([filePaths].flat()))}`;
   }
+  if (source === "pi") {
+    // The overall sidecar signature already covers piSessionDependencies, but
+    // the per-entry reuse below compares this key alone. Without the nested
+    // transcripts, a pi-subagents child that gained usage would leave the entry
+    // stat key unchanged and the previous pi rows would be reused.
+    //
+    // Traversal problems are part of the key for the same reason: a transcript
+    // that cannot be listed is invisible to the dependency list, so an unreadable
+    // child appearing would otherwise leave the key untouched and reuse stale
+    // totals. With the note in the key the batch is rescanned, where the strict
+    // read surfaces it as an incomplete scan and keeps the last complete rows.
+    const probe = piSessionProbe([filePaths].flat());
+    const issues = probe.issues.length > 0 ? `|issues:${digestIssues(probe.issues)}` : "";
+    return `${sessionStat}|metadata:${filesSignature(probe.deps)}${issues}`;
+  }
   if (source === "grok") {
     const primary = filePaths[0];
     return `${sessionStat}|summary:${sessionFileStatKey(grokSummaryPathFor(primary)) || "missing"}|signals:${sessionFileStatKey(grokSignalsPathFor(primary)) || "missing"}`;
@@ -2282,6 +2426,7 @@ function readSidecar(sidecarPath) {
 
 function readSidecarWithMeta(sidecarPath, meta) {
   const rows = readSidecar(sidecarPath);
+  Object.defineProperty(rows, "scanHealth", { value: { checked_at: meta?.checked_at || null, sources: meta?.source_health || null }, enumerable: false });
   if (Number.isFinite(meta?.skipped_files)) {
     Object.defineProperty(rows, "skippedFiles", { value: meta.skipped_files, enumerable: false });
   }
@@ -2313,6 +2458,12 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
   const retryKimiScan = fs.existsSync(incompleteKimiPath);
   const incompleteOmpPath = `${metaPath}.omp-incomplete`;
   const retryOmpScan = fs.existsSync(incompleteOmpPath);
+  const incompleteDshPath = `${metaPath}.dsh-incomplete`;
+  const retryDshScan = fs.existsSync(incompleteDshPath);
+  const incompletePiPath = `${metaPath}.pi-incomplete`;
+  const retryPiScan = fs.existsSync(incompletePiPath);
+  let provenanceMeta = null;
+  try { provenanceMeta = JSON.parse(fs.readFileSync(metaPath, "utf8")); } catch { /* first scan */ }
   let previousMeta = null;
   if (!force) {
     try {
@@ -2322,7 +2473,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
         // `recheck` deliberately skips the TTL so Refresh always re-walks the
         // directories; the per-file stat reuse below still avoids re-parsing.
         !recheck &&
-        !retryZcodeScan && !retryOpencodeScan && !retryKimiScan && !retryOmpScan && previousMeta.version === SIDECAR_VERSION && previousMeta.codex_usage_version === CODEX_USAGE_VERSION && previousMeta.zcode_usage_version === ZCODE_USAGE_VERSION &&
+        !retryZcodeScan && !retryOpencodeScan && !retryKimiScan && !retryOmpScan && !retryDshScan && !retryPiScan && previousMeta.version === SIDECAR_VERSION && previousMeta.codex_usage_version === CODEX_USAGE_VERSION && previousMeta.zcode_usage_version === ZCODE_USAGE_VERSION && previousMeta.claude_dedup_version === CLAUDE_DEDUP_VERSION &&
         Number.isFinite(checkedAt) &&
         Date.now() - checkedAt < Math.max(0, Number(cacheTtlMs) || 0)
       ) {
@@ -2356,6 +2507,9 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
     ...kimiSessionDependencies(discovered.kimi),
     ...discovered.omp,
     ...ompSessionDependencies(discovered.omp),
+    ...discovered.pi,
+    ...piSessionDependencies(discovered.pi),
+    ...discovered.dsh,
     ...discovered.grok,
     ...discovered.grok.map(grokSummaryPathFor),
     ...discovered.grok.map(grokSignalsPathFor),
@@ -2368,7 +2522,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
   // transcript, so a transient read/parse failure can recover without waiting
   // for the file itself to change.
   const retrySkippedOnRecheck = recheck && Number(previousMeta?.skipped_files) > 0;
-  if (!force && !retrySkippedOnRecheck && !retryZcodeScan && !retryOpencodeScan && !retryKimiScan && !retryOmpScan && previousMeta?.version === SIDECAR_VERSION && previousMeta.codex_usage_version === CODEX_USAGE_VERSION && previousMeta.zcode_usage_version === ZCODE_USAGE_VERSION && previousMeta.signature === signature) {
+  if (!force && !retrySkippedOnRecheck && !retryZcodeScan && !retryOpencodeScan && !retryKimiScan && !retryOmpScan && !retryDshScan && !retryPiScan && previousMeta?.version === SIDECAR_VERSION && previousMeta.codex_usage_version === CODEX_USAGE_VERSION && previousMeta.zcode_usage_version === ZCODE_USAGE_VERSION && previousMeta.claude_dedup_version === CLAUDE_DEDUP_VERSION && previousMeta.signature === signature) {
     const cached = readSidecarWithMeta(sidecarPath, previousMeta);
     // A missing/corrupt sidecar reads as an empty list. The source signature
     // can still match, so only an explicit refresh used to notice the loss;
@@ -2398,31 +2552,42 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
     ...(discovered.opencode.length ? [{ source: "opencode", filePath: discovered.opencode, scan: scanOpencodeSessions }] : []),
     ...(discovered.kimi.length ? [{ source: "kimi", filePath: discovered.kimi, scan: scanKimiSessions }] : []),
     ...(discovered.omp.length ? [{ source: "omp", filePath: discovered.omp, scan: scanOmpSessions }] : []),
+    ...(discovered.dsh.length ? [{ source: "dsh", filePath: discovered.dsh, scan: scanDshSessions }] : []),
+    ...(discovered.pi.length ? [{ source: "pi", filePath: discovered.pi, scan: scanPiSessions }] : []),
   ];
   // Files we could not turn into a row (permission denied, half-written line,
   // vanished mid-scan). Swallowing these silently made sessions disappear with
   // no signal at all; count them so the API can say so.
+  const sourceHealth = Object.fromEntries(Object.keys(discovered).map((source) => [source, { status: "not_observed", discovered_units: 0, failed_units: 0 }]));
   let skippedFiles = 0;
   let incompleteCodexUsage = false;
   let incompleteZcodeScan = false;
   let incompleteOpencodeScan = false;
   let incompleteKimiScan = false;
   let incompleteOmpScan = false;
+  let incompleteDshScan = false;
+  let incompletePiScan = false;
   for (const entry of entries) {
+    const health = sourceHealth[entry.source] ||= { status: "unknown", discovered_units: 0, failed_units: 0 };
+    health.discovered_units += 1;
+    health.status = "observed";
     const cacheKey = sessionFileCacheKey(entry.source, entry.filePath);
     const statKey = analyticsEntryStatKey(entry.source, entry.filePath);
     if (!statKey) {
+      health.failed_units += 1;
       skippedFiles += 1;
       if (entry.source === "codex") incompleteCodexUsage = true;
       if (entry.source === "zcode") incompleteZcodeScan = true;
       if (entry.source === "opencode") incompleteOpencodeScan = true;
       if (entry.source === "kimi") incompleteKimiScan = true;
       if (entry.source === "omp") incompleteOmpScan = true;
+      if (entry.source === "dsh") incompleteDshScan = true;
+      if (entry.source === "pi") incompletePiScan = true;
       continue;
     }
     let rows = null;
-    if (!force && !(entry.source === "codex" && previousMeta?.codex_usage_version !== CODEX_USAGE_VERSION) && !(entry.source === "zcode" && retryZcodeScan) && !(entry.source === "opencode" && retryOpencodeScan) && !(entry.source === "kimi" && retryKimiScan) && !(entry.source === "omp" && retryOmpScan) && previousFiles[cacheKey]?.stat_key === statKey) {
-      if (entry.source === "zcode" || entry.source === "opencode" || entry.source === "kimi" || entry.source === "omp") {
+    if (!force && !(entry.source === "codex" && previousMeta?.codex_usage_version !== CODEX_USAGE_VERSION) && !(entry.source === "claude" && previousMeta?.claude_dedup_version !== CLAUDE_DEDUP_VERSION) && !(entry.source === "zcode" && retryZcodeScan) && !(entry.source === "opencode" && retryOpencodeScan) && !(entry.source === "kimi" && retryKimiScan) && !(entry.source === "omp" && retryOmpScan) && !(entry.source === "dsh" && retryDshScan) && !(entry.source === "pi" && retryPiScan) && previousFiles[cacheKey]?.stat_key === statKey) {
+      if (entry.source === "zcode" || entry.source === "opencode" || entry.source === "kimi" || entry.source === "omp" || entry.source === "dsh" || entry.source === "pi") {
         // One db scans to many cached rows; recover them all from the previous
         // pass. An empty recovery means the sidecar lost its rows — rescan.
         const cached = previousRows.filter((row) => row?.source === entry.source);
@@ -2434,9 +2599,27 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
     }
     if (!rows) {
       try {
-        const scanned = await entry.scan(entry.filePath);
+        const legacyOffsets = {};
+        if (entry.source === "claude") {
+          const sizes = provenanceMeta?.files?.[cacheKey]?.stat_key?.split("|") || [];
+          entry.filePath.forEach((file, index) => { legacyOffsets[file] = Number(sizes[index]?.split(":")[0]) || 0; });
+        }
+        const scanned = await entry.scan(entry.filePath, { trackerDir: path.dirname(sidecarPath), legacyOffsets });
         rows = Array.isArray(scanned) ? scanned.filter(Boolean) : (scanned ? [scanned] : []);
+        // Batch sources count the files they had to give up on themselves.
+        // A dsh batch is one deduplicated inventory, so a single unreadable log
+        // makes the whole batch partial: flag it incomplete and keep the last
+        // complete rows instead of caching a silently smaller inventory.
+        if (Array.isArray(scanned) && Number.isFinite(scanned.skippedFiles)) {
+          health.failed_units += scanned.skippedFiles;
+          skippedFiles += scanned.skippedFiles;
+          if (entry.source === "dsh" && scanned.skippedFiles > 0) {
+            incompleteDshScan = true;
+            rows = [];
+          }
+        }
       } catch (error) {
+        health.failed_units += 1;
         // One active/partial session must not poison the sidecar, but do not
         // pretend it never existed either.
         skippedFiles += 1;
@@ -2445,6 +2628,8 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
         if (entry.source === "opencode") incompleteOpencodeScan = true;
         if (entry.source === "kimi") incompleteKimiScan = true;
         if (entry.source === "omp") incompleteOmpScan = true;
+        if (entry.source === "dsh") incompleteDshScan = true;
+        if (entry.source === "pi") incompletePiScan = true;
         if (!process.env.NODE_TEST_CONTEXT) {
           console.warn(`[session-analytics] skipped ${entry.source} session file: ${error?.message || error}`);
         }
@@ -2458,7 +2643,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
       // so key each by the db path plus its session id; a bare session id as a
       // separate path element would be path.resolve()d against the process cwd
       // and never match across runs.
-      row._cache_key = (entry.source === "zcode" || entry.source === "opencode" || entry.source === "kimi" || entry.source === "omp") && (row.session_id || row.session_hash)
+      row._cache_key = (entry.source === "zcode" || entry.source === "opencode" || entry.source === "kimi" || entry.source === "omp" || entry.source === "dsh" || entry.source === "pi") && (row.session_id || row.session_hash)
         ? `${cacheKey}#${sessionHash(entry.source, row.session_id || row.session_hash)}`
         : cacheKey;
       sessions.push(row);
@@ -2486,30 +2671,51 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
     await writeAtomic(incompleteOmpPath, "1\n");
     sessions.push(...readSidecar(sidecarPath).filter((row) => row.source === "omp" && row.version === SIDECAR_VERSION));
   }
+  if (incompletePiScan) {
+    await writeAtomic(incompletePiPath, "1\n");
+    // pi forks replay their parent's entry ids, so ownership depends on the
+    // whole inventory: keep the last complete batch rather than mixing partial
+    // re-attribution with cached rows.
+    sessions.push(...readSidecar(sidecarPath).filter((row) =>
+      row.source === "pi" && row.version === SIDECAR_VERSION));
+  }
+  if (incompleteDshScan) {
+    await writeAtomic(incompleteDshPath, "1\n");
+    // Replay ownership depends on the entire inventory. A readable fork may
+    // claim an unreadable parent's events, so retain the complete batch rather
+    // than combining newly attributed rows with the parent's cached usage.
+    sessions.push(...readSidecar(sidecarPath).filter((row) =>
+      row.source === "dsh" && row.version === SIDECAR_VERSION));
+  }
   sessions.sort((a, b) => String(b.ended_at || "").localeCompare(String(a.ended_at || "")));
   // A failed database scan is an incomplete inventory. Keep the last complete
   // snapshot and signature so an unchanged database is retried next build.
-  if (incompleteDirs.length === 0 && !incompleteZcodeScan && !incompleteOpencodeScan && !incompleteKimiScan && !incompleteOmpScan) {
+  if (incompleteDirs.length === 0 && !incompleteZcodeScan && !incompleteOpencodeScan && !incompleteKimiScan && !incompleteOmpScan && !incompleteDshScan && !incompletePiScan) {
     const content = sessions.map(serializeSessionRecord).join("\n") + (sessions.length ? "\n" : "");
     await writeAtomic(sidecarPath, content);
     const generatedAt = new Date().toISOString();
     await writeAtomic(metaPath, `${JSON.stringify({
       version: SIDECAR_VERSION,
-      codex_usage_version: incompleteCodexUsage ? 0 : CODEX_USAGE_VERSION,
+      codex_usage_version: CODEX_USAGE_VERSION,
       zcode_usage_version: ZCODE_USAGE_VERSION,
+      claude_dedup_version: CLAUDE_DEDUP_VERSION,
       signature,
       generated_at: generatedAt,
       checked_at: generatedAt,
       skipped_files: skippedFiles,
+      source_health: sourceHealth,
       files: nextFiles,
     })}\n`);
     await fsp.rm(incompleteZcodePath, { force: true });
     await fsp.rm(incompleteOpencodePath, { force: true });
     await fsp.rm(incompleteKimiPath, { force: true });
     await fsp.rm(incompleteOmpPath, { force: true });
+    await fsp.rm(incompleteDshPath, { force: true });
+    await fsp.rm(incompletePiPath, { force: true });
   }
   // Non-enumerable so the array still behaves exactly like a plain row list
   // for every existing caller (map/filter/JSON of the rows is unaffected).
+  Object.defineProperty(sessions, "scanHealth", { value: { checked_at: new Date().toISOString(), sources: sourceHealth }, enumerable: false });
   Object.defineProperty(sessions, "skippedFiles", { value: skippedFiles, enumerable: false });
   Object.defineProperty(sessions, "incompleteDirs", { value: incompleteDirs, enumerable: false });
   return sessions;
@@ -2605,6 +2811,7 @@ function scopeSessionUsage(row, from, to, context) {
     const modelName = previousModelUsage ? previousModelUsage.model : (row.model || bucket.model);
     const model = byModel.get(modelName) || {
       ...(previousModelUsage || {}),
+      backend_usage: undefined,
       model: modelName,
       ...Object.fromEntries(MODEL_USAGE_SUM_FIELDS.filter((field) => field !== "edit_turns").map((field) => [field, 0])),
       usage_events: 0,
@@ -2823,6 +3030,9 @@ function resumeCommandFor(source, sessionId) {
   // command must still be run from the session's project_ref cwd.
   if (source === "grok") return `grok --resume ${id}`;
   if (source === "omp") return `omp --resume ${id}`;
+  // pi: `--session` accepts a full or partial session id, unlike `--resume`,
+  // which opens an interactive picker and so is not copy-paste resumable.
+  if (source === "pi") return `pi --session ${id}`;
   return null;
 }
 
@@ -2892,6 +3102,7 @@ function toSessionBrowserRow(row, { includeBuckets = true, includeModelDetail = 
     combined_cost_usd: finite(row.combined_cost_usd || row.cost_usd),
     cost_usd: finite(row.cost_usd),
     cost_source: row.cost_source || null,
+    ...(row.has_allocated_cost ? { has_allocated_cost: true } : {}),
     usage_precision: row.usage_precision || null,
     usage_is_incomplete: Boolean(row.usage_is_incomplete),
     cost_is_partial: Boolean(row.cost_is_partial),
@@ -3024,7 +3235,7 @@ function annotateThreadUsage(rows) {
   const identity = (row, id = row.session_id) => `${row.source}\u0000${id}`;
 
   for (const row of rows || []) {
-    if ((row?.source !== "codex" && row?.source !== "zcode" && row?.source !== "opencode") || typeof row.session_id !== "string" || !row.session_id) continue;
+    if ((row?.source !== "codex" && row?.source !== "zcode" && row?.source !== "opencode" && row?.source !== "dsh") || typeof row.session_id !== "string" || !row.session_id) continue;
     const existing = byId.get(identity(row));
     if (existing && existing !== row) {
       existing.parent_link_conflict = true;
@@ -3102,7 +3313,8 @@ function annotateThreadUsage(rows) {
   }
 
   for (const row of rows || []) {
-    const threadAware = (row.source === "codex" || row.source === "zcode" || row.source === "opencode")
+    const threadAware = (row.source === "codex" || row.source === "zcode"
+      || row.source === "opencode" || row.source === "dsh")
       && typeof row.session_id === "string" && row.session_id;
     row.own_total_tokens = finite(row.total_tokens);
     row.own_cost_usd = finite(row.cost_usd);
@@ -3181,6 +3393,7 @@ function listSessionsForBrowser(sessions, { from = "", to = "", limit = 0, inclu
     lifetime_session_count: merged.length,
     returned_count: limited.length,
     skipped_files: finite(sessions?.skippedFiles),
+    data_health: require("./usage-health").sessionHealth(sessions, { from, to }),
     facets,
     sessions: limited.map((row) => toSessionBrowserRow(row, { includeBuckets, includeModelDetail })),
     provenance: {
@@ -3213,6 +3426,10 @@ module.exports = {
   scanKimiSessions,
   scanOmpSessions,
   scanOmpSession,
+  scanDshSessions,
+  scanDshSession,
+  scanPiSessions,
+  scanPiSession,
   buildSessionAnalytics,
   summarizeSessions,
   listSessionsForBrowser,

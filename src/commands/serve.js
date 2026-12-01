@@ -53,8 +53,12 @@ const STATIC_ASSET_EXTENSIONS = new Set([
   ".xml",
 ]);
 
-function buildPortInUseHint(port) {
-  return `Port ${port} is still in use after cleanup. Try: npx ${NPM_PACKAGE_NAME} serve --port ${port + 1}\n`;
+function buildPortInUseHint(port, { replace = true } = {}) {
+  const retryFlags = replace
+    ? `--port ${port + 1}`
+    : `--port ${port + 1} --no-replace`;
+  const suffix = replace ? "after cleanup" : "and --no-replace does not evict the listener";
+  return `Port ${port} is still in use ${suffix}. Try: npx ${NPM_PACKAGE_NAME} serve ${retryFlags}\n`;
 }
 
 function isPortUnavailableError(error) {
@@ -71,12 +75,14 @@ async function cmdServe(argv) {
   // An explicit port may already belong to this exact installation (for
   // example a duplicate CLI launch or a native wake/retry). Detect that before
   // init/sync/runtime repair so the duplicate is a true no-op.
-  if (opts.portExplicit && await isHealthySameInstallation(opts.port)) {
+  if (opts.portExplicit && opts.replace !== false && await isHealthySameInstallation(opts.port)) {
     writeHealthyDuplicateNotice(opts.port);
     return;
   }
 
-  // 0. First-time setup: if tracker dir doesn't exist, run init first
+  // 0. Resolve paths early so the HTTP listener can bind before first-run
+  //    init, runtime refresh and the first sync (a704de6b): health probes and
+  //    the dashboard must already work while that maintenance is in progress.
   const { trackerDir, binDir } = await resolveTrackerPaths();
   if (process.env.TOKENTRACKER_PERSONAL === "1") fssync.mkdirSync(trackerDir,{recursive:true,mode:0o700});
   if (process.env.TOKENTRACKER_PERSONAL !== "1" && !fssync.existsSync(path.join(trackerDir, "cursors.json"))) {
@@ -188,14 +194,14 @@ async function cmdServe(argv) {
   try {
     port = await listenOnAvailablePort(server, opts.port, {
       allowFallback: !opts.portExplicit,
-      ensurePortFreeFn: opts.portExplicit ? ensurePortFree : null,
+      ensurePortFreeFn: opts.portExplicit && opts.replace !== false ? ensurePortFree : null,
       onRetry: (failedPort) => {
         process.stdout.write(`Port ${failedPort} unavailable, trying ${failedPort + 1}...\n`);
       },
     });
   } catch (e) {
     if (isPortUnavailableError(e)) {
-      process.stderr.write(buildPortInUseHint(opts.port));
+      process.stderr.write(buildPortInUseHint(opts.port, opts));
     } else {
       process.stderr.write(`Server error: ${e.message}\n`);
     }
@@ -449,13 +455,28 @@ function parseServeScriptPath(command) {
   const value = String(command || "").replaceAll("\0", " ").trim();
   if (!value) return null;
 
-  // The bundled Node executable can itself live under "Token Tracker".
-  // ps drops its quoting too. Require a real path before accepting a prefix
-  // with spaces, so e.g. a python command containing /tmp/node is not ours.
-  const executable = /^(?:(?:[A-Za-z]:[\\/]|\/).*?[\\/]node(?:\.exe)?|\S+)(?=\s)/i.exec(value);
-  if (!executable || !NODE_EXECUTABLE_RE.test(executable[0])) return null;
-  if (/\s/.test(executable[0]) && !fssync.existsSync(executable[0])) return null;
-  const rest = value.slice(executable[0].length);
+  const firstToken = /^\S+(?=\s)/.exec(value)?.[0];
+  let executable = null;
+  // ps also removes quoting from the executable itself (TokenTracker Dev.app).
+  // Prefer the longest existing Node-file prefix: splitting at the first space
+  // loses the real executable, while blindly consuming through a later "node"
+  // argument could misidentify a non-Node process. Directories do not qualify.
+  const boundaries = [...value.matchAll(/\s+/g)];
+  for (let i = boundaries.length - 1; i >= 0; i--) {
+    const prefix = value.slice(0, boundaries[i].index);
+    const candidate = prefix.replace(/^(["'])(.*)\1$/, "$2");
+    if (!NODE_EXECUTABLE_RE.test(candidate)) continue;
+    try {
+      if (!fssync.statSync(candidate).isFile()) continue;
+      executable = prefix;
+      break;
+    } catch (_e) { /* Unreadable/missing prefixes are not an identity proof. */ }
+  }
+  // Retain bare `node` and the existing no-space command forms. Spaced paths
+  // have no such fallback: without a real file they remain unverified.
+  if (!executable && firstToken && NODE_EXECUTABLE_RE.test(firstToken)) executable = firstToken;
+  if (!executable) return null;
+  const rest = value.slice(executable.length);
 
   SERVE_BOUNDARY_RE.lastIndex = 0;
   for (let match = SERVE_BOUNDARY_RE.exec(rest); match; match = SERVE_BOUNDARY_RE.exec(rest)) {
@@ -468,6 +489,7 @@ function parseServeScriptPath(command) {
   }
   return null;
 }
+
 
 // How far above the entry script a package.json may sit. `bin/tracker.js` puts
 // it one level up; the npm bin shims resolve into
@@ -787,6 +809,7 @@ function parseArgs(argv, env = process.env) {
     // Desktop shells open their own dashboard window; never spawn a browser.
     open: !["macos", "windows", "linux"].includes(env.TOKENTRACKER_APP_SHELL),
     sync: true,
+    replace: true,
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -801,6 +824,8 @@ function parseArgs(argv, env = process.env) {
       opts.open = false;
     } else if (arg === "--no-sync") {
       opts.sync = false;
+    } else if (arg === "--no-replace") {
+      opts.replace = false;
     }
   }
   return opts;

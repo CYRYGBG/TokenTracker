@@ -1,7 +1,11 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
 const { test } = require("node:test");
+const { transformSync } = require("esbuild");
 const pricing = require("../src/lib/pricing");
 const { lookupPricing } = require("../src/lib/pricing/matcher");
 const curated = require("../src/lib/pricing/curated-overrides.json");
@@ -98,3 +102,27 @@ test("6.1 Terra Fast stacks with long-context; Ultrafast annotations are ignored
     ultrafast_cache_creation_input_tokens: 20_000, ultrafast_output_tokens: 40_000,
   }), 0.595, "ultrafast ignored");
 });
+
+for (const slug of [
+  "tokentracker-leaderboard-refresh", "tokentracker-account-daily",
+  "tokentracker-account-summary", "tokentracker-account-model-breakdown",
+  "tokentracker-leaderboard-profile",
+]) {
+  test(`${slug}: 6.1 Terra prices match local standard estimates`, () => {
+    const source = fs.readFileSync(path.join(__dirname, "../dashboard/edge-patches", `${slug}.ts`), "utf8");
+    const blockMatch = source.match(/const MODEL_PRICING[\s\S]*?\nfunction getModelPricing\(model: string(?:, source = "")?\) \{[\s\S]*?\n\}/);
+    assert.ok(blockMatch, `${slug}: pricing block is present`);
+    const rowPricing = source.match(/\nfunction getRowPricing\([\s\S]*?\n\}/)[0];
+    const compute = source.match(/\nfunction computeRowCost\([\s\S]*?\n\}/)?.[0] || "";
+    const script = transformSync(`${blockMatch[0]}\n${rowPricing}\n${compute}`, { loader: "ts", format: "cjs" }).code;
+    const context = vm.createContext({ SOURCES_WITH_AUTHORITATIVE_COST: new Set(["grok"]) });
+    vm.runInContext(script, context);
+    for (const model of models) {
+      const actual = context.getModelPricing(model);
+      for (const [key, value] of Object.entries(rates)) {
+        assert.equal(actual[key], value, `${model}: ${key}`);
+      }
+      if (compute) close(context.computeRowCost({ ...row, model }), 7.3, `${slug} ${model}`);
+    }
+  });
+}

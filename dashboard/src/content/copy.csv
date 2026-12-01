@@ -286,6 +286,10 @@ limits.zcode.reset_bank.title,dashboard,LimitsPage,UsageLimitsPanel,label,"Quota
 limits.zcode.reset_bank.count,dashboard,LimitsPage,UsageLimitsPanel,detail,"{{count}} available",,active
 limits.zcode.reset_bank.earliest,dashboard,LimitsPage,UsageLimitsPanel,detail,"Earliest expiry: {{time}}",,active
 limits.zcode.reset_bank.batch,dashboard,LimitsPage,UsageLimitsPanel,detail,"{{time}} ×{{count}}",,active
+limits.zcode.region.zai,dashboard,LimitsPage,UsageLimitsPanel,label,"Z.ai",,active
+limits.zcode.region.bigmodel,dashboard,LimitsPage,UsageLimitsPanel,label,"BigModel",,active
+limits.zcode.other_region.title,dashboard,LimitsPage,UsageLimitsPanel,label,"{{region}} · {{plan}}",,active
+limits.zcode.other_region.snapshot,dashboard,LimitsPage,UsageLimitsPanel,detail,"Snapshot from the ZCode log, {{time}}",,active
 leaderboard.range,dashboard,LeaderboardPage,LeaderboardPage,range,"UTC {{period}} · {{from}} – {{to}}",,active
 leaderboard.range_loading,dashboard,LeaderboardPage,LeaderboardPage,range_loading,"UTC {{period}} · …",,active
 leaderboard.range.total,dashboard,LeaderboardPage,LeaderboardPage,range_total,"All time",,active
@@ -430,7 +434,7 @@ nav.group.account,shared,*,Sidebar,group_account,"Account",,active
 nav.settings,shared,*,Sidebar,nav_settings,"Settings",,active
 header.auth.open_settings,shared,*,InsforgeUserHeaderControls,open_settings,"Open settings",,active
 settings.page.title,ui,SettingsPage,SettingsPage,title,"Settings",,active
-settings.page.subtitle,ui,SettingsPage,SettingsPage,subtitle,"Manage appearance, local data, and display preferences.",,active
+settings.page.subtitle,ui,SettingsPage,SettingsPage,subtitle,"Manage your account, appearance, and display preferences.",,active
 settings.nav.group.personal,ui,SettingsPage,SettingsPage,nav_group_personal,"Personal",,active
 settings.nav.group.app,ui,SettingsPage,SettingsPage,nav_group_app,"App",,active
 settings.nav.group.developer,ui,SettingsPage,SettingsPage,nav_group_developer,"Developer",,active
@@ -597,8 +601,8 @@ leaderboard.summary.view_profile,ui,LeaderboardPage,LeaderboardMeChip,summary_vi
 settings.account.signOut,ui,SettingsPage,SettingsPage,sign_out,"Sign out",,active
 settings.account.signIn,ui,SettingsPage,SettingsPage,sign_in,"Sign in",,active
 settings.account.signedOutHint,ui,SettingsPage,SettingsPage,signed_out_hint,"Sign in to manage your public profile and account details.",,active
-settings.section.menubar,ui,SettingsPage,SettingsPage,sec_menubar,"App",,active
-settings.section.menubar.description,ui,SettingsPage,SettingsPage,sec_menubar_description,"Manage menu bar statistics, startup behavior, and local collection.",,active
+settings.section.menubar,ui,SettingsPage,SettingsPage,sec_menubar,"App & Updates",,active
+settings.section.menubar.description,ui,SettingsPage,SettingsPage,sec_menubar_description,"Manage background sync, startup behavior, and app updates.",,active
 settings.menubar.showStats,ui,SettingsPage,SettingsPage,mb_show_stats,"Show stats in menu bar",,active
 settings.menubar.showStatsHint,ui,SettingsPage,SettingsPage,mb_show_stats_hint,"Display today's token count and cost beside the menu bar icon.",,active
 pet.menubar.title,ui,PetPage,PetPage,pet_menubar_title,"Run in the menu bar",,active
@@ -618,9 +622,11 @@ settings.menubar.appearance,ui,SettingsPage,MenuBarSection,mb_appearance,"Menu b
 settings.menubar.appearanceHint,ui,SettingsPage,MenuBarSection,mb_appearance_hint,"Stats, metric slots, and the animated icon live on the Menu Bar & Widgets page.",,active
 settings.menubar.appearanceLink,ui,SettingsPage,MenuBarSection,mb_appearance_link,"Open",,active
 settings.menubar.launchAtLogin,ui,SettingsPage,SettingsPage,mb_login,"Launch at login",,active
-settings.menubar.launchAtLoginHint,ui,SettingsPage,SettingsPage,mb_login_hint,"Start TokenTracker Personal automatically when you sign in.",,active
+settings.menubar.launchAtLoginHint,ui,SettingsPage,SettingsPage,mb_login_hint,"Start TokenTrackerBar automatically when you sign in to macOS.",,active
+settings.menubar.silentStart,ui,SettingsPage,SettingsPage,mb_silent_start,"Silent Start",,active
+settings.menubar.silentStartHint,ui,SettingsPage,SettingsPage,mb_silent_start_hint,"Stay in the menu bar/tray on next launch — no dashboard or pet.",,active
 settings.menubar.syncNow,ui,SettingsPage,SettingsPage,mb_sync_now,"Sync now",,active
-settings.menubar.syncNowHint,ui,SettingsPage,SettingsPage,mb_sync_now_hint,"Collect local AI tool usage now. WebDAV statistics sync is configured in Sync & Devices.",,active
+settings.menubar.syncNowHint,ui,SettingsPage,SettingsPage,mb_sync_now_hint,"Trigger an immediate parse and upload of local AI tool logs.",,active
 settings.menubar.syncing,ui,SettingsPage,SettingsPage,mb_syncing,"Syncing…",,active
 settings.menubar.updates,ui,SettingsPage,SettingsPage,mb_updates,"Updates",,active
 settings.menubar.autoUpdate,ui,SettingsPage,MenuBarSection,mb_auto_update,"Automatic updates",,active
@@ -728,6 +734,11 @@ usage.overview.tier_ultrafast,ui,DashboardPage,UsageOverview,tier_ultrafast,"Ult
 usage.overview.tier_rate_label,ui,DashboardPage,UsageOverview,tier_rate_label,"{{label}} ({{rate}}×)",,active
 usage.overview.request_only_item,ui,DashboardPage,UsageOverview,request_only_item,"{{label}} · {{count}} requests",,active
 usage.overview.request_only_note,ui,DashboardPage,UsageOverview,request_only_note,"Active without token data: {{items}}. Per-model detail in All models.",,active
+usage.overview.scope_account,ui,DashboardPage,UsageOverview,scope_account,"Account-wide",,active
+usage.overview.scope_account_tip,ui,DashboardPage,UsageOverview,scope_account_tip,"Totals from every device synced to your account, not just this machine.",,active
+usage.overview.scope_local,ui,DashboardPage,UsageOverview,scope_local,"This device",,active
+usage.overview.scope_local_tip,ui,DashboardPage,UsageOverview,scope_local_tip,"Showing this machine only. Cloud sync keeps running in the background — switching does not pause uploads.",,active
+usage.overview.scope_switch_aria,ui,DashboardPage,UsageOverview,scope_switch_aria,"Data scope",,active
 usage.overview.request_only_separator,ui,DashboardPage,UsageOverview,request_only_separator,", ",,active
 usage.overview.model_details_aria,ui,DashboardPage,UsageOverview,model_details_aria,"{{provider}} model details",,active
 usage.overview.all_tools,ui,DashboardPage,UsageOverview,all_tools,"All",,active
@@ -740,8 +751,6 @@ usage.overview.antigravity_notice_title,ui,DashboardPage,UsageOverview,antigravi
 usage.overview.antigravity_notice_body,ui,DashboardPage,UsageOverview,antigravity_notice_body,"Exact token usage and prompt-cache hits are parsed from Antigravity session metadata when available. Fallback transcripts without metadata are estimated from text length (~4 chars/token).",,active
 usage.overview.devin_notice_title,ui,DashboardPage,UsageOverview,devin_notice_title,"Cost not estimated",,active
 usage.overview.devin_notice_body,ui,DashboardPage,UsageOverview,devin_notice_body,"Devin reports real local token counts, but swe-2, swe-2-high and compactor have no pricing data in this build, so they are excluded from dollar estimates. A $0 figure does not mean the usage was free.",,active
-usage.overview.trae_notice_title,ui,DashboardPage,UsageOverview,trae_notice_title,"TRAE cost is partial",,active
-usage.overview.trae_notice_body,ui,DashboardPage,UsageOverview,trae_notice_body,"In multi-step turns, TRAE splits cached input for the final step, not the earlier ones. Input without a cache split counts toward token totals but not toward cost. Costs use model prices, not billed amounts.",,active
 usage.overview.week_cross_month_hint,ui,DashboardPage,UsageOverview,week_cross_month_hint,"This week spans two calendar months, so its total is not directly comparable with a single month's usage",,active
 limits.panel.title,ui,LimitsPage,UsageLimitsPanel,title,"Usage Limits",,active
 limits.panel.mode_separator,ui,LimitsPage,UsageLimitsPanel,title_separator," · ",,active
@@ -792,6 +801,7 @@ limits.provider.copilot,ui,LimitsPage,UsageLimitsPanel,provider_copilot,"GitHub 
 limits.provider.antigravity,ui,LimitsPage,UsageLimitsPanel,provider_antigravity,"Antigravity",,active
 limits.provider.zcode,ui,LimitsPage,UsageLimitsPanel,provider_zcode,"ZCode",,active
 provider.display.omp,ui,*,ProviderDisplay,omp,"oh-my-pi",,active
+provider.display.pi,ui,*,ProviderDisplay,pi,"Pi",,active
 provider.display.omo,ui,*,ProviderDisplay,omo,"OmO",,active
 provider.display.minimax_code,ui,*,ProviderDisplay,minimax_code,"MiniMax Code",,active
 provider.display.command_code,ui,*,ProviderDisplay,command_code,"Command Code",,active
@@ -1277,6 +1287,7 @@ limits.label.opencode_go_weekly,ui,LimitsPage,UsageLimitsPanel,opencode_go_weekl
 limits.label.opencode_go_monthly,ui,LimitsPage,UsageLimitsPanel,opencode_go_monthly,"Monthly",,active
 limits.provider.qoder,ui,LimitsPage,UsageLimitsPanel,provider_qoder,"Qoder",,active
 limits.label.qoder_credits,ui,LimitsPage,UsageLimitsPanel,qoder_credits,"Credits",,active
+limits.label.qoder_addon_credits,ui,LimitsPage,UsageLimitsPanel,qoder_addon_credits,"Add-on Credits",,active
 limits.label.qoder_ultimate,ui,LimitsPage,UsageLimitsPanel,qoder_ultimate,"Ultimate Free Calls",,active
 limits.provider.qoder_cn,ui,LimitsPage,UsageLimitsPanel,provider_qoder_cn,"Qoder CN",,active
 limits.label.qoder_cn_credits,ui,LimitsPage,UsageLimitsPanel,qoder_cn_credits,"Credits",,active
@@ -1429,6 +1440,7 @@ sessions.card.model,dashboard,DashboardPage,SessionInsightsCard,model,"Model",,a
 sessions.card.edit_session_value,dashboard,DashboardPage,SessionInsightsCard,edit_session_value,"{{edits}} / {{sessions}}",,active
 sessions.card.edit_turn_count,dashboard,DashboardPage,SessionInsightsCard,edit_turn_count,"{{count}} edit turns",,active
 sessions.card.tokens_edit,dashboard,DashboardPage,SessionInsightsCard,tokens_edit,"Tokens / edit",,active
+sessions.card.scroll,dashboard,DashboardPage,SessionInsightsCard,aria_label,"Scroll session efficiency columns horizontally",,active
 sessions.card.sample,dashboard,DashboardPage,SessionInsightsCard,sample,"{{sessions}} sessions · {{edits}} edit turns",,active
 sessions.card.methodology_label,dashboard,DashboardPage,SessionInsightsCard,methodology_label,"How measured",,active
 sessions.card.methodology,dashboard,DashboardPage,SessionInsightsCard,methodology,"Edit = a user turn containing an observed edit tool. First-pass = exactly one edit turn with no repeated request.",,active
@@ -1655,6 +1667,7 @@ limits.provider.devin,ui,LimitsPage,UsageLimitsPanel,provider_devin,"Devin",,act
 limits.provider.workbuddy,ui,LimitsPage,UsageLimitsPanel,provider_workbuddy,"WorkBuddy",,active
 limits.provider.workbuddy_ai,ui,LimitsPage,UsageLimitsPanel,provider_workbuddy_ai,"WorkBuddy AI",,active
 limits.label.workbuddy_plan,ui,LimitsPage,UsageLimitsPanel,workbuddy_plan,"Plan",,active
+limits.label.workbuddy_addon,ui,LimitsPage,UsageLimitsPanel,workbuddy_addon,Add-on Credits,,active
 limits.deepseek.balance_label,ui,LimitsPage,UsageLimitsPanel,deepseek_balance_label,"Balance ({{currency}})",,active
 limits.deepseek.granted_detail,ui,LimitsPage,UsageLimitsPanel,deepseek_granted_detail,"incl. grant {{amount}}",,active
 limits.deepseek.unavailable,ui,LimitsPage,UsageLimitsPanel,deepseek_unavailable,"DeepSeek reports this account as unavailable — the balance may be exhausted or the account under review.",,active
@@ -1674,6 +1687,7 @@ limits.devin.setupHint.snippet_login,ui,LimitsPage,UsageLimitsPanel,devin_hint_s
 quota.title,ui,QuotaWidget,QuotaWidget,title,"Limits",,active
 quota.remaining,ui,QuotaWidget,QuotaWidget,remaining,"Remaining",,active
 quota.stale,ui,QuotaWidget,QuotaWidget,stale,"Update delayed",,active
+quota.runout,ui,QuotaWidget,QuotaWidget,runout,"May run out before reset at this pace",,active
 quota.drag,ui,QuotaWidget,QuotaWidget,drag,"Drag to move",,active
 quota.choose,ui,QuotaWidget,QuotaWidget,choose,"Choose limits",,active
 quota.collapse,ui,QuotaWidget,QuotaWidget,collapse,"Collapse",,active
@@ -1693,6 +1707,8 @@ quota.close_hint,ui,QuotaWidget,QuotaWidget,close_hint,"Close widget; reopen fro
 provider.display.workbuddy_ai,shared,*,*,name,"WorkBuddy AI",,active
 
 trend.monitor.pin_hint,dashboard,DashboardPage,TrendMonitor,hint,"Click a bar to pin and scroll details",,active
+trend.monitor.sessions,dashboard,DashboardPage,TrendMonitor,link,View related sessions,,active
+trend.monitor.model_sessions,dashboard,DashboardPage,TrendMonitor,link,View sessions for {{model}},,active
 cloud.nav,cloud,*,Cloud,text,"Cloud",,active
 cloud.page.eyebrow,cloud,*,Cloud,text,"TokenTracker Cloud",,active
 cloud.page.title,cloud,CloudPage,CloudPage,text,"Choose your plan",,active
@@ -1927,6 +1943,12 @@ cloud.checkout.verification_pending,cloud,*,Cloud,text,Payment confirmation is s
 cloud.checkout.duplicate_payment,cloud,*,Cloud,text,Payments were detected on both the original and replacement orders. Review your bills and contact support to resolve the duplicate charge. Do not pay again.,,active
 cloud.action.review_duplicate_payment,cloud,*,Cloud,text,Review duplicate payment,,active
 cloud.prompt.label,cloud,*,Cloud,text,"Cloud options",,active
+cloud.notice.expired.title,cloud,*,Cloud,text,Pro expired,,active
+cloud.notice.expired.body,cloud,*,Cloud,text,Cloud sync is paused. Local tracking continues.,,active
+cloud.notice.free.title,cloud,*,Cloud,text,You're on the free plan,,active
+cloud.notice.free.body,cloud,*,Cloud,text,Sync usage across your devices with Pro.,,active
+cloud.notice.restore,cloud,*,Cloud,text,Restore sync,,active
+cloud.notice.learn,cloud,*,Cloud,text,Explore Pro,,active
 cloud.prompt.dismiss,cloud,*,Cloud,text,"Dismiss Cloud reminder",,active
 cloud.prompt.free,cloud,*,Cloud,text,Local tracking and exports stay free. Daily community uploads and leaderboard participation do not require membership.,,active
 cloud.prompt.sync,cloud,CloudPage,CloudPage,text,"Personal Cloud syncs changed usage across your devices every 15 minutes. Free community uploads continue daily from one selected device.",,active
@@ -2042,8 +2064,6 @@ dashboard.cost_breakdown.estimated,ui,DashboardPage,UsageOverview,estimated,Esti
 dashboard.cost_breakdown.unpriced,ui,DashboardPage,UsageOverview,unpriced,No rate found. These tokens are retained but their cost is unknown.,,active
 dashboard.cost_breakdown.no_token_charge,ui,DashboardPage,UsageOverview,no_token_charge,No token charge for this source or model,,active
 dashboard.cost_breakdown.unpriced_label,ui,DashboardPage,UsageOverview,unpriced_label,Unpriced,,active
-dashboard.cost_breakdown.subscription_usage,ui,DashboardPage,UsageOverview,text,Subscription usage,,active
-dashboard.cost_breakdown.subscription_usage_hint,ui,DashboardPage,UsageOverview,text,Grok Bot reports product usage rather than a priced model. No public per-token rate is available; subscription fees are not allocated to these rows.,,active
 dashboard.cost_breakdown.token_mix,ui,DashboardPage,UsageOverview,token_mix,Input {{input}} · Output {{output}} · Cache read {{read}} · Cache write {{write}},,active
 dashboard.cost_breakdown.rates,ui,DashboardPage,UsageOverview,rates,Base USD / million tokens · Input {{input}} · Output {{output}} · Cache read {{read}} · Cache write {{write}}. Tier and priority rates can differ.,,active
 dashboard.cost_breakdown.known_subtotal,ui,DashboardPage,UsageInsights,known_subtotal,Known cost subtotal,,active
@@ -2160,6 +2180,80 @@ settings.local_data.error.too_many_devices,settings,SettingsPage,LocalDataSectio
 settings.local_data.error.unknown_device,settings,SettingsPage,LocalDataSection,unknown_device,This imported source is no longer available.,,active
 settings.local_data.error.transfer_failed,settings,SettingsPage,LocalDataSection,transfer_failed,"Transfer failed. Check the file and local app, then try again.",,active
 settings.local_data.local_history_only,dashboard,DashboardPage,LocalDataSection,local_history_only,"Offline snapshots omit session records. Select this device for context breakdown; project, session and outcome analyses always use this device's records.",,active
+leaderboard.profile_modal.window.lifetime,dashboard,LeaderboardProfileModal,StatCards,lifetime,"Totals: all time. Active days, daily average and breakdowns: {{from}} to {{to}}.",,active
+leaderboard.profile_modal.window.period,dashboard,LeaderboardProfileModal,StatCards,period,Stats: {{from}} to {{to}}.,,active
+leaderboard.profile_modal.window.average,dashboard,LeaderboardProfileModal,StatCards,average,"Window cost divided by {{days}} calendar days, including days without usage.",,active
+limits.claude.custom_backend,ui,LimitsPage,UsageLimitsPanel,status,Custom backend — Anthropic limits not applicable,,active
+limits.cursor.connection.connect,dashboard,LimitsPage,CursorConnectionControl,connect,Connect,,active
+limits.cursor.connection.reconnect,dashboard,LimitsPage,CursorConnectionControl,reconnect,Reconnect Cursor,,active
+limits.cursor.connection.disconnect,dashboard,LimitsPage,CursorConnectionControl,disconnect,Disconnect,,active
+limits.cursor.connection.open,dashboard,LimitsPage,CursorConnectionControl,open,Open sign-in,,active
+limits.cursor.connection.cancel,dashboard,LimitsPage,CursorConnectionControl,cancel,Cancel,,active
+limits.cursor.connection.waiting,dashboard,LimitsPage,CursorConnectionControl,waiting,Waiting…,,active
+limits.cursor.connection.expired,dashboard,LimitsPage,CursorConnectionControl,expired,Cursor connection expired. Connect again to refresh usage.,,active
+limits.cursor.connection.failed,dashboard,LimitsPage,CursorConnectionControl,failed,Could not connect to Cursor. Try signing in again.,,active
+limits.cursor.connection.manage,dashboard,LimitsPage,CursorConnectionControl,manage,Cursor connection,,active
+limits.cursor.connection.retry,dashboard,LimitsPage,CursorConnectionControl,retry,Retry connection,,active
+limits.cursor.connection.description,dashboard,LimitsPage,CursorConnectionControl,description,Cursor encrypts its saved sign-in. Connect on Cursor's website to read your usage and limits.,,active
+limits.cursor.connection.privacy,dashboard,LimitsPage,CursorConnectionControl,privacy,Your sign-in credentials stay on this device and are never sent to TokenTracker servers.,,active
+dashboard.cost_breakdown.subscription_usage,ui,DashboardPage,UsageOverview,text,Subscription usage,,active
+dashboard.cost_breakdown.subscription_usage_hint,ui,DashboardPage,UsageOverview,text,Grok Bot reports product usage rather than a priced model. No public per-token rate is available; subscription fees are not allocated to these rows.,,active
+cloud.order_cancel.action,dashboard,Cloud,CancelPendingOrder,action,Cancel unpaid order,Order cancellation is distinct from subscription cancellation,active
+cloud.order_cancel.confirm,dashboard,Cloud,CancelPendingOrder,confirm,Request cancellation,Order cancellation is distinct from subscription cancellation,active
+cloud.order_cancel.detail,dashboard,Cloud,CancelPendingOrder,detail,"Cancel this unpaid order? This is not subscription auto-renewal cancellation. Do not pay through any old link. If a payment link is still valid or payment status is uncertain, cancellation remains processing and code redemption stays unavailable until verified. No new order will be created.",Order cancellation is distinct from subscription cancellation,active
+cloud.order_cancel.sending,dashboard,Cloud,CancelPendingOrder,sending,Checking cancellation…,Order cancellation is distinct from subscription cancellation,active
+cloud.order_cancel.processing,dashboard,Cloud,CancelPendingOrder,processing,Cancellation processing. Do not pay through old links. Code redemption stays unavailable until payment links and all payment attempts are confirmed terminated; expiry alone does not complete cancellation.,Order cancellation is distinct from subscription cancellation,active
+cloud.order_cancel.check,dashboard,Cloud,CancelPendingOrder,check,Check cancellation status,Order cancellation is distinct from subscription cancellation,active
+cloud.order_cancel.done,dashboard,Cloud,CancelPendingOrder,done,Unpaid order cancelled. You can return to code redemption; no code has been redeemed automatically.,Order cancellation is distinct from subscription cancellation,active
+cloud.order_cancel.paid,dashboard,Cloud,CancelPendingOrder,paid,This order was not cancelled. Check billing and membership status; a confirmed payment keeps its existing entitlement and subscription settings.,Order cancellation is distinct from subscription cancellation,active
+cloud.order_cancel.error,dashboard,Cloud,CancelPendingOrder,error,Unable to confirm cancellation. Refresh billing and check again. Do not pay again or assume the order was cancelled.,Order cancellation is distinct from subscription cancellation,active
+cloud.order_cancel.manage,dashboard,Cloud,CancelPendingOrder,manage,Manage unpaid orders,Order cancellation is distinct from subscription cancellation,active
+cloud.order_cancel.unverified,dashboard,Cloud,CancelPendingOrder,unverified,This older order lacks complete verification receipts. Cancellation cannot be confirmed automatically and may remain processing. Do not pay or create another order; code redemption stays blocked until verified.,Historical receipt uncertainty is not an automatic completion promise,active
+cloud.order_cancel.pending_label,dashboard,Cloud,CancelPendingOrder,pending_label,Cancellation processing,Unconfirmed request is not proof of accepted cancellation,active
+cloud.order_cancel.unverified_label,dashboard,Cloud,CancelPendingOrder,unverified_label,Verification required,Unconfirmed request is not proof of accepted cancellation,active
+cloud.order_cancel.unknown,dashboard,Cloud,CancelPendingOrder,unknown,Cancellation status is unconfirmed. Do not pay through old links or create another order. Check cancellation status again; code redemption may remain unavailable until verified.,Unconfirmed request is not proof of accepted cancellation,active
+usage.evidence.title,ui,UsageDataDetails,UsageEvidence,title,Data coverage and calculation details,Coverage and cost provenance disclosure,active
+usage.evidence.unknown,ui,UsageDataDetails,UsageEvidence,unknown,Unknown,Coverage and cost provenance disclosure,active
+usage.evidence.scope,ui,UsageDataDetails,UsageEvidence,scope,"This view contains local session logs supported by the session scanner, not all provider usage.",Coverage and cost provenance disclosure,active
+usage.evidence.checked,ui,UsageDataDetails,UsageEvidence,checked,Last inventory check: {time},Coverage and cost provenance disclosure,active
+usage.evidence.latest,ui,UsageDataDetails,UsageEvidence,latest,Latest observed event: {time} (not a completeness cutoff),Coverage and cost provenance disclosure,active
+usage.evidence.complete,ui,UsageDataDetails,UsageEvidence,complete,Verified complete through: {time},Coverage and cost provenance disclosure,active
+usage.evidence.coverage,ui,UsageDataDetails,UsageEvidence,coverage,Skipped scan units: {{skipped}}. Malformed-record coverage is not measured.,Coverage and cost provenance disclosure,active
+usage.evidence.observed,ui,UsageDataDetails,UsageEvidence,observed,Observed; completeness not verified,Coverage and cost provenance disclosure,active
+usage.evidence.partial,ui,UsageDataDetails,UsageEvidence,partial,Partial scan,Coverage and cost provenance disclosure,active
+usage.evidence.not_observed,ui,UsageDataDetails,UsageEvidence,not_observed,No inventory observed; not proof of zero usage,Coverage and cost provenance disclosure,active
+usage.evidence.pricing,ui,UsageDataDetails,UsageEvidence,pricing,Price table: {status}; last successful fetch: {time},Coverage and cost provenance disclosure,active
+usage.evidence.comparison,ui,UsageDataDetails,UsageEvidence,comparison,"Local logs, deduplicated uploaded cloud-account usage, and eligible public leaderboard snapshots have different scopes. Cloud and leaderboard cutoffs are unknown here; this disclosure does not reconcile or repair their totals.",Coverage and cost provenance disclosure,active
+usage.evidence.reported,ui,UsageDataDetails,UsageEvidence,reported,"Recorded source amount (USD), including explicit zero. The source amount is not necessarily an out-of-pocket bill.",Coverage and cost provenance disclosure,active
+usage.evidence.allocated,ui,UsageDataDetails,UsageEvidence,allocated,"Some recorded turn cost is allocated across models by token share; per-model amounts are allocation estimates, not measured prices.",Coverage and cost provenance disclosure,active
+usage.evidence.mixed,ui,UsageDataDetails,UsageEvidence,mixed,Includes multiple calculation sources. Only uncovered tokens with known model rates are estimated; unavailable amounts stay unpriced.,Coverage and cost provenance disclosure,active
+usage.evidence.unpriced,ui,UsageDataDetails,UsageEvidence,unpriced,No verified rate or source amount is available; these tokens have no dollar value assigned.,Coverage and cost provenance disclosure,active
+usage.evidence.estimated,ui,UsageDataDetails,UsageEvidence,estimated,"API-equivalent estimate: uncached input, cache reads, cache writes and output use their model rates. Reasoning is not charged twice. This is not an actual bill.",Coverage and cost provenance disclosure,active
+usage.evidence.subscription,ui,UsageDataDetails,UsageEvidence,subscription,Grok Bot is subscription-product usage; no mapping to a public xAI model price is assumed.,Coverage and cost provenance disclosure,active
+usage.evidence.source,ui,UsageDataDetails,UsageEvidence,source,{source} — {status},Scan source and measured state,active
+usage.evidence.discovery,ui,UsageDataDetails,UsageEvidence,coverage,Directory discovery failures: {{failed}}. Paths and errors stay private.,Coverage and cost provenance disclosure,active
+sessions.coverage.partial,ui,SessionsPage,UsageDataDetails,summary,The session scan is incomplete,,active
+sessions.coverage.source,ui,SessionsPage,UsageDataDetails,source,{{source}} · {{failed}} scan units could not be read,,active
+limits.provider.customCredits,ui,*,CustomCredits,customCredits,Custom credit service,,active
+limits.customCredits.setup,ui,*,CustomCredits,setup,Connect a usage gateway that reports credits by model. Its API key stays on this device.,,active
+limits.customCredits.name,ui,*,CustomCredits,name,Service name (optional),,active
+limits.customCredits.gateway,ui,*,CustomCredits,gateway,Gateway URL,,active
+limits.customCredits.key,ui,*,CustomCredits,key,API key,,active
+limits.customCredits.keepKey,ui,*,CustomCredits,keepKey,Leave blank to keep the saved key,,active
+limits.customCredits.budgets,ui,*,CustomCredits,budgets,"Enter limits in credits. An empty weekly or monthly limit uses the daily budget × calendar days (UTC+8, Monday start).",,active
+limits.customCredits.budget,ui,*,CustomCredits,budget,{{period}} (budget),,active
+limits.customCredits.saved,ui,*,CustomCredits,saved,Settings saved,,active
+limits.customCredits.failed,ui,*,CustomCredits,failed,"Could not save the settings. Check the gateway URL, key and limits.",,active
+limits.customCredits.partial,ui,*,CustomCredits,partial,Some periods have no complete credit total.,,active
+limits.customCredits.history,ui,*,CustomCredits,history,Daily credit history,,active
+limits.customCredits.reported,ui,*,CustomCredits,reported,{{amount}} credits · billed by gateway,,active
+limits.customCredits.estimated,ui,*,CustomCredits,estimated,{{amount}} credits · estimated,,active
+limits.customCredits.legend,ui,*,CustomCredits,legend,Dark bars show credits billed by the gateway. Light bars allocate each model’s billed credits by daily token use. Gaps have no data.,,active
+limits.customCredits.reference,ui,*,CustomCredits,reference,Dashed line: current daily limit of {{amount}} credits.,,active
+limits.customCredits.partialDay,ui,*,CustomCredits,partialDay,{{amount}} credits · some models unpriced,,active
+limits.customCredits.positive,ui,*,CustomCredits,positive,Enter at least one credit limit. Each limit must be greater than zero.,,active
+usage.overview.trae_notice_title,ui,DashboardPage,UsageOverview,trae_notice_title,"TRAE cost is partial",,active
+usage.overview.trae_notice_body,ui,DashboardPage,UsageOverview,trae_notice_body,"In multi-step turns, TRAE splits cached input for the final step, not the earlier ones. Input without a cache split counts toward token totals but not toward cost. Costs use model prices, not billed amounts.",,active
 fork.personal.300ee3dee4,fork,Personal,Personal,text,"Loading…",,active
 fork.personal.7d0ecab92a,fork,Personal,Personal,text,"Sync is incomplete. Showing saved data.",,active
 fork.personal.3651670662,fork,Personal,Personal,text,"Sync & devices",,active

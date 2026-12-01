@@ -6,7 +6,7 @@ import { getBrowserTimeZone, getBrowserTimeZoneOffsetMinutes } from "./timezone"
 
 const SLUG = "tokentracker-sessions";
 
-export type SessionSource = "claude" | "codex" | "grok" | "zcode" | "opencode" | "kimi" | "omp" | "dsh";
+export type SessionSource = "claude" | "codex" | "grok" | "zcode" | "opencode" | "kimi" | "omp" | "dsh" | "pi";
 
 export interface SessionPerformance {
   estimated_output_tokens: number;
@@ -121,6 +121,7 @@ export interface SessionRow {
   combined_cost_usd: number;
   cost_usd: number;
   cost_source: "provider_reported" | "model_pricing" | "mixed" | null;
+  has_allocated_cost?: boolean;
   usage_precision: "reported" | "reported_incomplete" | "mixed" | "unavailable" | null;
   usage_is_incomplete: boolean;
   cost_is_partial: boolean;
@@ -155,6 +156,7 @@ export interface SessionsResponse {
   returned_count: number;
   sessions: SessionRow[];
   facets?: SessionFacets;
+  data_health?: Record<string, unknown>;
   provenance?: Record<string, unknown>;
   error?: string;
 }

@@ -105,6 +105,7 @@ export function DashboardView(props) {
 
   const {
     copy,
+    cloudNotice,
     onOpenShare,
     screenshotMode,
     showExpiredGate,
@@ -122,6 +123,9 @@ export function DashboardView(props) {
     signedIn,
     publicMode,
     isLocalMode,
+    accountView,
+    accountScopeSwitchable,
+
     shouldShowInstall,
     installPrompt,
     handleCopyInstall,
@@ -131,6 +135,7 @@ export function DashboardView(props) {
     trendFromForDisplay,
     trendToForDisplay,
     trendZoomConfig,
+    onSessionDrilldown,
     usageFrom,
     usageTo,
     period,
@@ -285,6 +290,7 @@ export function DashboardView(props) {
               timeZoneLabel={trendTimeZoneLabel}
               showTimeZoneLabel={false}
               zoomConfig={trendZoomConfig}
+              onSessionDrilldown={onSessionDrilldown}
             />
           </FadeIn>
         );
@@ -306,6 +312,9 @@ export function DashboardView(props) {
         return (
           <FadeIn delay={delay}>
             <UsageOverview
+              cloudNotice={screenshotMode ? null : cloudNotice}
+              accountView={accountView}
+              accountScopeSwitchable={accountScopeSwitchable}
               period={period}
               periods={periodsForDisplay}
               onPeriodChange={setSelectedPeriod}

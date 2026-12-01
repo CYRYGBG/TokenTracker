@@ -234,6 +234,7 @@ function ProviderDistributionSkeleton() {
 }
 
 export function UsageOverview({
+  cloudNotice,
   period,
   periods,
   onPeriodChange,
@@ -263,6 +264,8 @@ export function UsageOverview({
   selectedDevice = "",
   dataRevision = 0,
   onDeviceChange,
+  accountView = false,
+  accountScopeSwitchable = false,
 }) {
   const tabs = normalizePeriods(periods);
   const dateLocale = getDateFnsLocale(getCopyLocale());
@@ -383,16 +386,9 @@ export function UsageOverview({
     (provider) =>
       String(provider?.source || provider?.label || "").trim().toLowerCase() === "kiro",
   );
-  // TRAE cost leaves out input without a cache split (docs/trae.md). Keep the
-  // caveat visible with the combined totals, including cloud data, which has
-  // no per-bucket marker.
-  const traeContributes = providers.some(
-    (provider) =>
-      String(provider?.source || provider?.label || "").trim().toLowerCase() === "trae",
-  );
   const allModels = useMemo(() => buildAllModels(fleetData), [fleetData]);
   const allUsage = allModels.reduce((sum, model) => sum + (Number(model.usage) || 0), 0);
-  const allCost = providers.reduce((sum, provider) => sum + (Number(provider.usd) || 0), 0);
+  const allCost = fleetData.reduce((sum, provider) => sum + (Number(provider.usd) || 0), 0);
   const activeProvider =
     expandedProvider == null
       ? null
@@ -481,12 +477,30 @@ export function UsageOverview({
             })}
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
+            {/* Data-scope labeling (issue 979 / unify with device filter):
+                When both local and account scopes are live, DashboardPage folds
+                This device / Account-wide into the device Select below — no
+                separate segmented control. On public hosts (pinned cloud) keep
+                the static Account-wide badge so the card still names its scope.
+                Local scope stays unlabeled for signed-out / share views. */}
+            {!accountScopeSwitchable && accountView ? (
+              <span
+                title={copy("usage.overview.scope_account_tip")}
+                className="inline-flex shrink-0 items-center h-8 px-2.5 text-xs font-medium rounded-md bg-oai-gray-100 dark:bg-oai-gray-800 text-oai-gray-700 dark:text-oai-gray-300"
+              >
+                {copy("usage.overview.scope_account")}
+              </span>
+            ) : null}
             {deviceOptions.length > 1 ? (
               <Select
                 value={selectedDevice}
                 onValueChange={onDeviceChange}
                 options={deviceOptions}
-                ariaLabel={copy("dashboard.device_filter.aria")}
+                ariaLabel={
+                  accountScopeSwitchable
+                    ? copy("usage.overview.scope_switch_aria")
+                    : copy("dashboard.device_filter.aria")
+                }
                 matchTriggerWidth
                 className="h-8 px-3 text-xs font-medium rounded-md border-oai-gray-300 dark:border-oai-gray-700 bg-oai-white dark:bg-oai-gray-900 text-oai-black dark:text-oai-white hover:border-oai-brand hover:text-oai-brand hover:[&_svg]:text-oai-brand transition-colors duration-200"
               />
@@ -507,6 +521,8 @@ export function UsageOverview({
             )}
           </div>
         </div>
+
+        {cloudNotice}
 
         {/* Main Stats */}
         <div className="text-center mb-8">
@@ -547,12 +563,6 @@ export function UsageOverview({
                 <span className="text-xl font-bold text-oai-brand">{summaryCostValue}</span>
               )}
             </div>
-          )}
-          {traeContributes && (
-            <p className="mx-auto mt-3 max-w-xl text-[11px] leading-snug text-oai-gray-500 dark:text-oai-gray-400">
-              <span className="font-medium">{copy("usage.overview.trae_notice_title")}.</span>{" "}
-              {copy("usage.overview.trae_notice_body")}
-            </p>
           )}
           {periodRangeLabel ? (
             <div className="mt-3 flex flex-col items-center gap-1 text-[11px] leading-snug text-oai-gray-400 dark:text-oai-gray-500">
@@ -908,7 +918,7 @@ function ModelUsageRows({ models, color }) {
     <div className="space-y-3">
       {models.map((model) => {
         const tokensLabel = modelTokensCellLabel(model, formatTokens);
-        const costLabel = formatCost(model.cost, currency, rate);
+        const costLabel = formatCost(model.cost, currency, rate) || (model.cost === 0 && ["provider_reported", "allocated"].includes(model.costSource) ? formatUsdCurrency(0, { currency, rate }) : null);
         // A blank cost cell on a token-backed row means "no published rate",
         // not "free" — spell it out instead of leaving an empty column that
         // reads as broken. Request-only rows (no tokens) keep the blank cell:
@@ -948,6 +958,13 @@ function ModelUsageRows({ models, color }) {
               <>
                 <ModelTokenSplits tokens={model.tokens} />
                 <ModelSpeedTierRows model={model} />
+                <p className="pb-2 text-[11px] leading-relaxed text-oai-gray-500 dark:text-oai-gray-400">
+                  {copy(model.costSource === "provider_reported" ? "usage.evidence.reported"
+                    : model.costSource === "allocated" ? "usage.evidence.allocated"
+                    : model.costSource === "mixed" ? "usage.evidence.mixed" : isUnpricedModel(model) ? "usage.evidence.unpriced" : "usage.evidence.estimated")}
+                  {model.hasAllocatedCost && model.costSource !== "allocated" ? ` ${copy("usage.evidence.allocated")}` : ""}
+                  {model.pricing?.source === "cursor_subscription" ? <> {copy("usage.evidence.subscription")}</> : null}
+                </p>
               </>
             )}
             <div

@@ -20,7 +20,9 @@ export const LIMIT_PROVIDER_IDS = [
   "agentPlan",
   "devin",
   "workbuddy",
+  "workbuddyAi",
   "deepseek",
+  "customCredits",
 ];
 
 /** Keys for ProviderIcon — mono logos use inline SVG; colored logos use /brand-logos/. */
@@ -51,8 +53,10 @@ export const LIMIT_PROVIDER_ICON_KEYS = {
   agentPlan: "VOLCANO-ARK",
   // Devin (devin.ai) — the three-hexagon "nodes" mark under /brand-logos/.
   devin: "DEVIN",
-  // WorkBuddy uses one product row for either regional edition.
+  // WorkBuddy China and WorkBuddy AI each publish their own signed-in row.
+  // Both share the CodeBuddy brand mark.
   workbuddy: "WORKBUDDY",
+  workbuddyAi: "WORKBUDDY",
   // DeepSeek (platform.deepseek.com) — the whale mark under /brand-logos/,
   // already present for the service-status card.
   deepseek: "DEEPSEEK",
@@ -102,6 +106,8 @@ export function limitProviderName(id) {
       return copy("limits.provider.workbuddy");
     case "workbuddyAi":
       return copy("limits.provider.workbuddy_ai");
+    case "customCredits":
+      return copy("limits.provider.customCredits");
     case "deepseek":
       return copy("limits.provider.deepseek");
     default:

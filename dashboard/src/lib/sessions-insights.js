@@ -1,6 +1,3 @@
-const USAGE_FIELDS = ["input_tokens", "output_tokens", "cached_input_tokens", "cache_creation_input_tokens", "reasoning_output_tokens", "total_tokens"];
-const PRICING_FIELDS = ["long_context_", "priority_", "priority_long_context_", "ultrafast_", "ultrafast_long_context_"].flatMap((prefix) => USAGE_FIELDS.filter((field) => field !== "total_tokens").map((field) => prefix + field));
-
 export function sessionOwnTokens(session) {
   return finiteValue(session?.own_total_tokens ?? session?.total_tokens);
 }
@@ -14,6 +11,9 @@ export function scopeSessionsToRange(sessions, startMs = 0, endMs = Infinity) {
       return ms >= startMs && ms <= endMs;
     });
     const models = new Map();
+
+const USAGE_FIELDS = ["input_tokens", "output_tokens", "cached_input_tokens", "cache_creation_input_tokens", "reasoning_output_tokens", "total_tokens"];
+const PRICING_FIELDS = ["long_context_", "priority_", "priority_long_context_", "ultrafast_", "ultrafast_long_context_"].flatMap((prefix) => USAGE_FIELDS.filter((field) => field !== "total_tokens").map((field) => prefix + field));
     const totals = Object.fromEntries([...USAGE_FIELDS, ...PRICING_FIELDS].map((key) => [key, 0]));
     let tokens = 0;
     let cost = 0;
@@ -77,6 +77,7 @@ function finiteValue(value) {
   return Number.isFinite(number) && number >= 0 ? number : 0;
 }
 
+
 export function sessionModels(session) {
   const observed = Array.isArray(session?.model_usage)
     ? session.model_usage.filter((row) => row && typeof row.model === "string" && row.model)
@@ -88,6 +89,10 @@ export function sessionModels(session) {
     cost_usd: sessionOwnCost(session),
     performance: session?.performance,
   }];
+}
+
+export function sessionModelKey(model) {
+  return typeof model === "string" ? model.trim().toLowerCase() : "";
 }
 
 export function aggregateSessionPerformance(sessions) {
@@ -148,9 +153,16 @@ export function sessionDateMs(session) {
   return Number.isFinite(date) ? date : 0;
 }
 
-export function sortSessions(sessions, sort) {
+export function sortSessions(sessions, sort, model = "all") {
+  const metric = sort === "cost" ? "cost_usd" : "total_tokens";
+  const modelKey = sessionModelKey(model);
+  const values = sort === "recent" || model === "all" ? null : new Map(sessions.map((row) => [
+    row,
+    sessionModels(row).filter((usage) => sessionModelKey(usage.model) === modelKey)
+      .reduce((total, usage) => total + finiteValue(usage[metric]), 0),
+  ]));
   return [...sessions].sort((a, b) => {
-    const difference = sort === "cost"
+    const difference = values ? values.get(b) - values.get(a) : sort === "cost"
       ? sessionOwnCost(b) - sessionOwnCost(a)
       : sort === "tokens"
         ? sessionOwnTokens(b) - sessionOwnTokens(a)
@@ -188,12 +200,20 @@ export function parseSessionFilters(search) {
   };
   const from = dateValue("from");
   const to = dateValue("to");
+  const sort = params.get("sort");
   return {
-    source: ["claude", "codex", "grok", "zcode", "opencode", "kimi", "omp"].includes(source) ? source : "all",
+    source: ["claude", "codex", "grok", "zcode", "opencode", "kimi", "omp", "dsh", "pi"].includes(source) ? source : "all",
     model: params.get("model") || "all",
     from,
     to,
+    ...(["cost", "tokens"].includes(sort) ? { sort } : {}),
   };
+}
+
+export function trendSessionsPath(day, model) {
+  const params = new URLSearchParams({ from: day, to: day, sort: "tokens" });
+  if (model) params.set("model", model);
+  return `/sessions?${params}`;
 }
 
 export function overlapsSessionDates(session, from, to) {

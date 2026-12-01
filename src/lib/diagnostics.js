@@ -71,6 +71,8 @@ async function collectTrackerDiagnostics({
   codeHome = process.env.CODE_HOME || path.join(home, ".code"),
 } = {}) {
   const { trackerDir, binDir } = await resolveTrackerPaths({ home });
+  // d6542abf: TRAE CN authorization state, redacted of any credential payload.
+  const traeCn = inspectTraeCnAuth({ home });
   const configPath = path.join(trackerDir, "config.json");
   const queuePath = path.join(trackerDir, "queue.jsonl");
   const queueStatePath = path.join(trackerDir, "queue.state.json");
@@ -186,7 +188,6 @@ async function collectTrackerDiagnostics({
     }
   }
 
-  const traeCn = inspectTraeCnAuth({ home });
   return {
     ok: true,
     version: 1,
