@@ -1,0 +1,52 @@
+{
+  "version": "1.5.13",
+  "releasedAt": "2026-12-01T10:26:25Z",
+  "sourceCommit": "5866fe5dcb48c3a06c55c1f95cc593bea54d626d",
+  "releaseId": 464587328,
+  "branch": "codex/personal-release-20261027",
+  "assets": {
+    "macOS": {
+      "file": "TokenTrackerPersonal-macOS-arm64.dmg",
+      "sha256": "b53be62f5add35be145d10272751fe5420453741b8c74f94270c4a4677303af8",
+      "localSize": 64044160,
+      "verified": "hdiutil verify VALID; mounted Info.plist CFBundleShortVersionString=1.5.13 CFBundleIdentifier=com.cyrygbg.tokentracker.personal; embedded server smoke (isolated HOME, port 17891) serverVersion=1.5.13 dashboard HTTP 200"
+    },
+    "windows": {
+      "file": "TokenTrackerPersonal-Windows-x64-Setup.exe",
+      "sha256": "0727088d3a975bb85dc1d2100a7f9580cc113e312ce19b3eb7e328ba98971bb8",
+      "localSize": 385216276,
+      "verified": "verify-windows-package: 353 source files byte-identical, version 1.5.13; CrossOver wine (tt-smoke64) real node.exe smoke serverVersion=1.5.13; ISCC 6.7.3 via tt-inno10"
+    }
+  },
+  "buildNotes": "Merge 036e75e6 brought upstream 2febc51c stats layer + zcode ownership hardening onto the personal line; post-merge auto-merge fallout fixed in 42fc7bdb (macOS Swift) and 5866fe5d (Windows SilentStart restore). ci:local green 4309/4326, historical-bucket zero-drift double-sync verified on real data.",
+  "pending": [],
+  "remoteVerification": {
+    "releaseId": 464587328,
+    "assets": [
+      {
+        "name": "SHA256SUMS.txt",
+        "state": "uploaded",
+        "digest": "sha256:1a57ce94d107c0d029708bd2fb94edfa6d51e4208570c95fa1ae5b89bad756fa"
+      },
+      {
+        "name": "TokenTrackerPersonal-macOS-arm64.dmg",
+        "state": "uploaded",
+        "digest": "sha256:b53be62f5add35be145d10272751fe5420453741b8c74f94270c4a4677303af8",
+        "digestMatchesLocal": true
+      },
+      {
+        "name": "TokenTrackerPersonal-Windows-x64-Setup.exe",
+        "state": "uploaded",
+        "digest": "sha256:0727088d3a975bb85dc1d2100a7f9580cc113e312ce19b3eb7e328ba98971bb8",
+        "digestMatchesLocal": true
+      }
+    ],
+    "anonymousDownload": {
+      "dmg": 302,
+      "setup": 302
+    },
+    "releasesLatest": "personal-v1.5.13",
+    "note": "digest 由 GitHub 服务端计算，与本地 shasum 逐字节比对通过（等价下载物校验）",
+    "verifiedAt": "2026-12-01T18:40:00+08:00"
+  }
+}
