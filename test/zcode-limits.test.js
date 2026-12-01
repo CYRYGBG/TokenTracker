@@ -12,6 +12,7 @@ const {
   loadLatestZcodeBalanceFromLogs,
   loadZcodeAuthCandidates,
   loadZcodeApiKey,
+  parseZcodeAccountProviderCredentialName,
   fetchZcodeLimits,
   isZcodeInstalled,
   normalizeZcodeCodingPlanQuotaResponse,
@@ -686,10 +687,11 @@ describe("ZCode login-scoped extras", () => {
     });
   });
 
-  it("still withholds login-scoped extras from an unproven config key in a per-account layout", async () => {
+  it("drops an unproven config key in a per-account layout and reports the switch instead", async () => {
     // A per-account credential exists for the family (a leftover from a
-    // switched account): the unvouched config key must not inherit the
-    // login's extras even when it is the only key that still serves quota.
+    // switched account): the unvouched config key may belong to that previous
+    // login, so it must not serve the primary quota window either — the fork
+    // ownership gate drops it and the per-account key itself is attempted.
     await withZcode314LoginHome(loginCredentials({
       [accountKeyName("bigmodel", STALE_ID)]: "stale-account-key",
     }), async (home, v2) => {
@@ -702,10 +704,7 @@ describe("ZCode login-scoped extras", () => {
         fetchImpl: async (url, options) => {
           if (url.includes("/quota/limit")) {
             quotaKeys.push(options.headers.authorization);
-            if (options.headers.authorization === "stale-account-key") {
-              return { ok: false, status: 401 };
-            }
-            return { ok: true, async json() { return codingPlanQuotaBody(); } };
+            return { ok: false, status: 401 };
           }
           if (url.endsWith("/reset/status")) {
             return { ok: true, async json() { return resetBody(); } };
@@ -713,11 +712,13 @@ describe("ZCode login-scoped extras", () => {
           return { ok: true, async json() { return balanceBody(); } };
         },
       });
-      assert.equal(result.error, null);
-      // The config layout never tries the per-account key itself (it exists
-      // only to prove ownership), so the orphan key alone serves quota.
-      assert.deepEqual(quotaKeys, ["orphan-config-key"]);
-      assert.equal(result.provider_key, "builtin:bigmodel-coding-plan");
+      // The per-account key is now a candidate (provable account id) and the
+      // orphan config key is skipped entirely.
+      assert.deepEqual(quotaKeys, ["stale-account-key"]);
+      // Its rejection surfaces as the actionable re-login error, not as the
+      // orphan key's quota.
+      assert.match(String(result.error), /Not authenticated with ZCode coding plan/);
+      assert.equal(result.provider_key, undefined);
       assert.equal(result.reset_credits, undefined);
       assert.equal(result.start_plan, undefined);
     });
@@ -1901,7 +1902,7 @@ describe("ZCode 3.14 credential-only layout", () => {
     }, { setting: { providerFamilyDomain: "bigmodel" } });
   });
 
-  it("keeps a legacy config.json as the only key source (no shared JWT, no account keys)", async () => {
+  it("in a mixed layout prefers the per-account key and drops the unproven config key", async () => {
     await withZcode314Home({
       "oauth:active_provider": "zai",
       zcodejwttoken: "jwt-token",
@@ -1911,9 +1912,87 @@ describe("ZCode 3.14 credential-only layout", () => {
         provider: { "builtin:zai-coding-plan": { enabled: true, options: { apiKey: "config-key" } } },
       }));
       const auths = loadZcodeAuthCandidates({ home, env: {} });
+      // The per-account key now serves as a candidate even when config.json
+      // exists; the config key byte-matches no per-account credential, so the
+      // fork ownership gate drops it.
+      assert.deepEqual(auths.map((auth) => [auth.providerKey, auth.auth_source, auth.accountId]), [
+        ["builtin:zai-coding-plan", "credential:account-provider", "acct-1"],
+      ]);
+    });
+  });
+
+  it("keeps a legacy config.json as the only key source (no per-account credential names)", async () => {
+    // Pure legacy home: credentials.json has no account-provider entries, so
+    // the config key cannot be attributed to another login and still serves.
+    await withZcode314Home({
+      "oauth:active_provider": "zai",
+      zcodejwttoken: "jwt-token",
+    }, (home, v2) => {
+      fs.writeFileSync(path.join(v2, "config.json"), JSON.stringify({
+        provider: { "builtin:zai-coding-plan": { enabled: true, options: { apiKey: "config-key" } } },
+      }));
+      const auths = loadZcodeAuthCandidates({ home, env: {} });
       assert.deepEqual(auths.map((auth) => [auth.providerKey, auth.auth_source]), [
         ["builtin:zai-coding-plan", "provider:config"],
       ]);
+    });
+  });
+
+  it("keeps a config.json key that byte-equals a per-account credential (proven ownership)", async () => {
+    await withZcode314Home({
+      "oauth:active_provider": "zai",
+      zcodejwttoken: "jwt-token",
+      "account-provider:coding-plan:account:zai-individual-coding-plan:account:acct-1:api-key": "same-key",
+    }, (home, v2) => {
+      fs.writeFileSync(path.join(v2, "config.json"), JSON.stringify({
+        provider: { "builtin:zai-coding-plan": { enabled: true, options: { apiKey: "same-key" } } },
+      }));
+      const auths = loadZcodeAuthCandidates({ home, env: {} });
+      // Mirrored layout: the app wrote the current login's key to both files.
+      // One candidate survives the apiKey dedup; ownership is provable.
+      assert.deepEqual(auths.map((auth) => [auth.providerKey, auth.auth_source, auth.accountId]), [
+        ["builtin:zai-coding-plan", "credential:account-provider", "acct-1"],
+      ]);
+    });
+  });
+
+  it("recognizes the ZCode 4.x team credential naming revision", () => {
+    const parsed = parseZcodeAccountProviderCredentialName(
+      "account-provider:coding-plan:account:bigmodel-team-coding-plan:account:14241775145149565:api-key",
+    );
+    assert.deepEqual(parsed, {
+      providerKey: "builtin:bigmodel-coding-plan",
+      accountId: "14241775145149565",
+      teamContext: null,
+    });
+  });
+
+  it("returns an account-switch error when every candidate was an unproven config key", async () => {
+    // Identity-only per-account entries (no api-key values) still prove the
+    // layout, so the unproven config keys drop and nothing can serve quota:
+    // the result must point at the account switch instead of serving the
+    // previous login's data or silently rendering an empty card.
+    await withZcode314Home({
+      // ZCode 4.x reality: identity metadata is `enc:v2:os:` ciphertext this
+      // module cannot decrypt, so no login identity or shared JWT survives.
+      "oauth:active_provider": "enc:v2:os:5066b4",
+      zcodejwttoken: "enc:v2:os:unreadable",
+      "account-provider:account:bigmodel-individual-coding-plan:identity": "enc:v2:os:identity",
+    }, async (home, v2) => {
+      fs.writeFileSync(path.join(v2, "config.json"), JSON.stringify({
+        provider: {
+          "builtin:bigmodel-coding-plan": { enabled: true, options: { apiKey: "pre-switch-key" } },
+          "builtin:bigmodel-start-plan": { enabled: true, options: { apiKey: "pre-switch-jwt" } },
+        },
+      }));
+      const result = await fetchZcodeLimits({
+        home, env: {},
+        fetchImpl: async () => { throw new Error("network must not be reached"); },
+      });
+      assert.equal(result.configured, true);
+      assert.equal(result.auth_error, true);
+      assert.match(String(result.error), /switched to a different account/);
+      assert.match(JSON.stringify(result.provider_errors), /builtin:bigmodel-coding-plan/);
     });
   });
 });

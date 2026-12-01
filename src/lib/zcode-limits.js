@@ -258,6 +258,13 @@ function parseZcodeAccountProviderCredentialName(name) {
   const accountId = match[2];
   const individual = scope.match(/^coding-plan:account:(bigmodel|zai)-individual-coding-plan$/);
   if (individual) return { providerKey: `builtin:${individual[1]}-coding-plan`, accountId, teamContext: null };
+  // ZCode 4.x spells team keys without the URI-encoded team scope tuple:
+  //   account-provider:coding-plan:account:<family>-team-coding-plan:account:<id>:api-key
+  // The organization/project ids live in encrypted metadata this module cannot
+  // read, so team routing stays unproven (teamContext null) — the key still
+  // proves its account identity, which is what quota ownership needs.
+  const teamRevision = scope.match(/^coding-plan:account:(bigmodel|zai)-team-coding-plan$/);
+  if (teamRevision) return { providerKey: `builtin:${teamRevision[1]}-coding-plan`, accountId, teamContext: null };
   if (!scope.startsWith("team:")) return null;
   const parts = scope.slice("team:".length).split(":");
   if (parts.length !== 4) return null;
@@ -269,6 +276,20 @@ function parseZcodeAccountProviderCredentialName(name) {
   } catch (_error) {
     return null;
   }
+}
+
+/**
+ * Whether credentials.json carries any per-account credential naming for a
+ * family — including identity-only entries ZCode 4.x writes for the signed-in
+ * login. Presence of such names proves this ZCode home knows per-account
+ * identities, so a config.json key that no per-account credential vouches for
+ * may be a leftover from a switched-away login (fork ownership gate).
+ */
+function zcodeCredentialsShowAccountLayout(family, { home, env } = {}) {
+  const credentials = loadZcodeCredentials({ home, env });
+  return Object.keys(credentials).some(
+    (name) => name.startsWith("account-provider:") && name.includes(family),
+  );
 }
 
 /** Region ("bigmodel" | "zai") a built-in plan provider belongs to. */
@@ -394,20 +415,32 @@ function resolveZcodeProviderQuotaUrl(providerKey, provider, env = process.env) 
  * precedence; team scope stays attached to its own provider. ZCode 3.14+
  * dropped v2/config.json: there, candidates come from credentials.json
  * alone (the active family's zcodejwttoken for start plans, per-account coding-plan keys).
+ *
+ * Fork ownership gate: ZCode 4.x keeps the signed-in login's keys in
+ * credentials.json (per-account naming) and no longer refreshes the legacy
+ * v2/config.json, while its `enc:v2:` credential metadata is unreadable here —
+ * so after an account switch, a config.json key that no per-account credential
+ * byte-equals may belong to the PREVIOUS login. Serving it would show the old
+ * account's quota. When credentials.json shows an account-provider layout for
+ * the family, such unproven config keys are dropped from candidates (and
+ * reported), and the per-account keys themselves become candidates so a fresh
+ * re-login key is picked up even in mixed layouts.
  */
-function loadZcodeAuthCandidates({ home, env } = {}) {
+function loadZcodeAuthCandidatesDetailed({ home, env } = {}) {
   const zcodeHome = resolveZcodeHome({ home, env });
   const configPath = path.join(zcodeHome, "v2", "config.json");
   const hasConfig = fs.existsSync(configPath);
+  const droppedUnprovenProviderKeys = [];
   try {
     const config = hasConfig ? JSON.parse(fs.readFileSync(configPath, "utf8")) : {};
-    if (!config || typeof config !== "object") return [];
+    if (!config || typeof config !== "object") return { auths: [], droppedUnprovenProviderKeys };
     const providers = config.provider || {};
-    // Per-account keys are a 3.14+ concept; a legacy config.json stays the only
-    // quota-key source there. The account keys are still read in mixed layouts
-    // (config.json + newer credentials.json) purely to prove key ownership.
+    // Per-account keys are a 3.14+ concept. In a pure credentials.json layout
+    // they are the only quota-key source; in mixed layouts they now also serve
+    // as candidates (after the ownership gate removes unproven config keys),
+    // so a key written for the current login is always reachable.
     const accountAuths = loadZcodeAccountProviderAuths({ home, env });
-    const accountAuthsAsKeys = hasConfig ? {} : accountAuths;
+    const accountAuthsAsKeys = accountAuths;
     const defaultCandidates = [
       "builtin:bigmodel-start-plan",
       "builtin:zai-start-plan",
@@ -441,7 +474,15 @@ function loadZcodeAuthCandidates({ home, env } = {}) {
       const quotaUrl = resolveZcodeProviderQuotaUrl(key, provider, env);
       const teamContext = selectedPlans.find((plan) => plan.providerKey === key)?.teamContext;
       // Legacy layouts only trust the shared JWT for providers config.json still lists.
-      const credentialApiKey = provider || !hasConfig ? resolveZcodeCredentialAuth(key, { home, env }) : "";
+      const credentialApiKeyRaw = provider || !hasConfig ? resolveZcodeCredentialAuth(key, { home, env }) : "";
+      // A value encrypted with a credential format this module cannot decrypt
+      // (ZCode 4.x `enc:v2:os:` OS-keychain entries) is ciphertext, not a key —
+      // sending it upstream would only fabricate auth noise. Treat any future
+      // encryption revision as unreadable; only the known `enc:v1:` (and
+      // plaintext legacy) values qualify.
+      const credentialApiKey = /^enc:v\d+:/.test(credentialApiKeyRaw) && !credentialApiKeyRaw.startsWith("enc:v1:")
+        ? ""
+        : credentialApiKeyRaw;
       // A config.json key that byte-equals a per-account credential inherits
       // that credential's account identity, so ownership stays provable for
       // keys the ZCode app wrote into config.json for the current login.
@@ -463,10 +504,20 @@ function loadZcodeAuthCandidates({ home, env } = {}) {
           teamContext: entry.teamContext,
           accountId: entry.accountId,
         }));
+      // Fork ownership gate: an unproven config.json key (no per-account
+      // credential byte-equals it) may be a leftover from a switched-away
+      // login once the home shows an account-provider layout for this family.
+      // Upstream #937 fail-closes such keys for login-scoped extras only; the
+      // primary quota window must follow the same rule, otherwise a valid but
+      // stale key keeps serving the previous account's quota indefinitely.
+      const configEntryAllowed = !apiKey
+        || Boolean(owningAccount)
+        || !zcodeCredentialsShowAccountLayout(family, { home, env });
+      if (apiKey && !configEntryAllowed) droppedUnprovenProviderKeys.push(key);
       const authEntries = [
         credentialApiKey ? { apiKey: credentialApiKey, authSource: "credential:zcodejwttoken", teamContext } : null,
         ...accountEntries,
-        apiKey ? {
+        apiKey && configEntryAllowed ? {
           apiKey,
           authSource: "provider:config",
           teamContext,
@@ -491,10 +542,15 @@ function loadZcodeAuthCandidates({ home, env } = {}) {
         });
       }
     }
-    return auths;
+    return { auths, droppedUnprovenProviderKeys };
   } catch (_error) {
-    return [];
+    return { auths: [], droppedUnprovenProviderKeys };
   }
+}
+
+/** Public shape preserved for existing callers: just the candidate list. */
+function loadZcodeAuthCandidates(options = {}) {
+  return loadZcodeAuthCandidatesDetailed(options).auths;
 }
 
 function loadZcodeApiKey({ home, env } = {}) {
@@ -849,6 +905,15 @@ function normalizeZcodeQuotaLimit(limit, { showName } = {}) {
 
 function normalizeZcodeCodingPlanQuotaResponse(body) {
   const code = typeof body?.code === "number" ? body.code : null;
+  if (code === 401 || code === 403) {
+    // Business-layer auth rejection inside an HTTP 200 body (e.g. a key left
+    // over from a switched account). Surface the same re-login hint as an
+    // HTTP 401/403 instead of an opaque API error, and tag it authError so
+    // failure chains can tell "stale login" apart from transient faults.
+    const error = new Error("Not authenticated with ZCode coding plan. Run `zcode` in Terminal to log in.");
+    error.authError = true;
+    throw error;
+  }
   if (code !== null && code !== 0 && code !== 200) {
     throw new Error(`ZCode coding plan API error: code=${code} msg=${body?.msg || body?.message || "unknown"}`);
   }
@@ -1039,8 +1104,22 @@ async function fetchZcodeLimits({ home, env, fetchImpl = fetch, nowMs = Date.now
   if (!isZcodeInstalled({ home, env })) {
     return { configured: false };
   }
-  const authCandidates = loadZcodeAuthCandidates({ home, env });
+  const { auths: authCandidates, droppedUnprovenProviderKeys } = loadZcodeAuthCandidatesDetailed({ home, env });
   if (!authCandidates.length) {
+    // Every candidate was an unproven legacy config key dropped by the
+    // ownership gate: the previous login's quota must not resurface through
+    // the log fallback either. Surface the account switch instead — the fix
+    // is a re-login in ZCode, which writes a fresh per-account key.
+    if (droppedUnprovenProviderKeys.length > 0) {
+      return {
+        configured: true,
+        error: "ZCode was switched to a different account and the current login's key cannot be proven. Re-login in ZCode, then refresh limits.",
+        provider_errors: droppedUnprovenProviderKeys.map(
+          (providerKey) => `${providerKey}: unproven legacy config key skipped (possible pre-switch login)`,
+        ),
+        auth_error: true,
+      };
+    }
     const logFallback = loadLatestZcodeBalanceFromLogs({ home, env, nowMs });
     if (logFallback) return zcodeLogFallbackResult(logFallback, []);
     return { configured: false };
@@ -1171,6 +1250,9 @@ module.exports = {
   resolveZcodeProviderBillingBaseUrl,
   resolveZcodeProviderQuotaUrl,
   loadZcodeAuthCandidates,
+  loadZcodeAuthCandidatesDetailed,
+  zcodeCredentialsShowAccountLayout,
+  parseZcodeAccountProviderCredentialName,
   loadZcodeApiKey,
   deriveZcodePlanLabel,
   normalizeZcodeBalanceResponse,
