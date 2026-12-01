@@ -157,6 +157,14 @@
 - 包内 Node 22.22.2 冒烟（真实 Windows 运行时，非模拟器）：13 个定向测试文件 250 项（247 通过、1 跳过、2 失败=上述预存环境项），覆盖 webdav 六件套、fork-journal、Codex 会话修订/多模型升级、DSH、WorkBuddy、local-api 安全契约与 local-sync 不杀扫描、定价 79 项。
 - macOS：Actions `release-personal-macos.yml`（仅 dispatch 的 active 工作流）前两次派发（run 43057691586、43060685763）均在排队约 15 分钟后取消，job 注解确认 "The job was not acquired by Runner of type hosted even after multiple attempts" + macOS arm64 容量提示——GitHub 侧 runner 容量问题（与 2026-10-30 轮相同签名），非构建失败（steps=0）。已启动有界自动重试循环（同参 dispatch，直至成功或真实编译失败）。
 
+## 2026-11-11 本地构建产物清理（用户明确授权）
+
+- 用户确认发布版本已发布、本机已安装最新发布版，授权清理本地构建产物。已删除未被 Git 跟踪且无进程占用的 dist、dashboard/dist、macOS/Windows EmbeddedServer、Windows bin/obj/publish、安装器 runtime/Output 及 Windows 测试 bin/obj。
+- 保留源码、安装器 .iss/语言文件、依赖、docs/fork/evidence 发布证据、远端 Release、已安装应用及个人统计/同步数据；没有重新构建、测试、发布或覆盖安装。
+- 验证：候选目录无 Git 跟踪文件、无打开文件；清理后目录不存在。旧条目中的本地 dist 路径属于历史现场，已不再可直接使用；后续需要安装包时从既有 Release 下载，需要本地构建时重新生成。
+- 本轮为磁盘整理，无源码功能变更、无新发布阻塞。
+
+
 ## 2026-11-06 personal-v1.5.2 双平台发布完成
 
 - 2026-11-06 10:47:58（Asia/Shanghai）已公开发布 [personal-v1.5.2](https://github.com/CYRYGBG/TokenTracker/releases/tag/personal-v1.5.2)，Release ID `436035956`，设为 latest，draft=false / prerelease=false。标签与两平台构建源码固定 `b74c4f07a9d8492e181c445fe9568bf928d60f17`；源码已推送至既有 `codex/personal-release-20261027` 分支，未重写历史或移动旧标签。

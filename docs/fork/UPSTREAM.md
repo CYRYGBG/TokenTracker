@@ -1,5 +1,37 @@
 # UPSTREAM 跟踪与 Fork 改动地图
 
+## 2026-12-01 官方近期更新评估（未集成）
+
+已读 REQUIREMENTS/UPSTREAM/STATUS，经仓库代理成功 `git fetch upstream`。相对上次已检查/摘取基准 `5c9f575bdfc9f267362b97f2f2ad169b85235680`（官方 v1.5.25），upstream/main 到 `9a8c929762745f88e51c74e24a72058a65af1bd1`（2026-12-01 10:19:28 +0800）新增 39 提交（38 个非 merge 提交），区间内无撤回。GitHub Release API 确认最新稳定版 [v1.5.35](https://github.com/xiufengsun/TokenTracker/releases/tag/v1.5.35)，2026-11-29T02:20:00Z 发布，标签提交 `a7236702af99cd4e77aafb9bed86acade96073b8`；main 在该标签之后还有 8 个未发布提交（7 个非 merge）。当前个人版 1.5.12，HEAD `91b4e4ae`。
+
+发布脉络：v1.5.26 Antigravity 2.34 额度修复（#1159）；v1.5.27 费用覆盖与 Grok 迁移（#1158）；v1.5.28 Cursor Grok Bot 成本；v1.5.29–v1.5.30 官方分发（Cloudflare 迁移、macOS 公证）；v1.5.31 统计修复集中（#1175、#1177、#1179，以及 #1180 内的 #1161/#1167/#1172）；v1.5.32 官方安装器保留会话；v1.5.33 #1152/#1153、#1162、Codex legacy 桶、Antigravity 重置、#1164；v1.5.34 趋势→会话（#1186）；v1.5.35 自定义网关额度（#1188）、静默启动（#901）、灵动岛（#1182）、两组依赖升级（#1168/#1170）。未发布的 7 个提交是排行榜 ×3、`T3CODE_HOME`（#1195）、macOS 系统证书（#1203）、kiro `--v2`（#1205）和土耳其语 README。没有中间方案被撤回，可以按提交逐项判断。
+
+| 提交 / PR | 价值与结论 | 当前 fork 证据 / 接入边界 |
+|---|---|---|
+| `bd27768a` / [#1175](https://github.com/xiufengsun/TokenTracker/pull/1175) | **优先（统计性能）**：单个 Codex 归档不可读时，不再让整个会话缓存失效 | fork `session-analytics.js` 仍是 `incompleteCodexUsage` 旧逻辑，没有 `readLegacyCodexRows`。上游测试在当前 fork 隔离运行 5 项中 1 项失败（`10 !== 999`）。需手工移植（改动很小），测试文件干净套用。上游给出的耗时数字（TTL 内 56s→0.74s，刷新 80s→4.28s）是官方数据，不是个人版实测。 |
+| `78ac3efa` / [#1180](https://github.com/xiufengsun/TokenTracker/pull/1180) 内的 #1167 | **优先（去重）**：Claude cli 与 sdk-cli 对同一响应各留一份记录（同 `message.id`，cli 带 `requestId`，sdk-cli 不带），此前被计两次 | fork `rollout.js` 的 `claudeMessageDedupKey()` 仍是单键判定。上游测试在当前 fork 隔离运行 6 项中 4 项失败（`2 !== 1`、`1 !== 0`、`2240 !== 1120`、`999 !== 500`）。移植面：`rollout.js`（多键去重，需移植）、`claude-categorizer.js` 与 `commands/sync.js`（干净套用）、`session-analytics.js`（以 `claude_dedup_version` 让旧缓存失效，需移植），外加新测试 `claude-cli-sdk-cli-dedup`。队列结构不变，WebDAV 白名单不用改。**用户真实数据是否受影响未核实**（未读取真实转录）；已计入的历史重复不会自动修正。接入后按规则验证连续两次采集不重复、源日志删除后历史保留。 |
+| `5d0b3a2c` / #1130 | **优先（小修）**：Codex 只写了部分内容的旧游标，升级时不再重发陈旧行 | `rollout.js` 与测试干净套用。上游测试在当前 fork 隔离运行 3 项中 1 项失败（`2 !== 0`）。对已完成升级的设备是空操作，保护的是恢复/迁移路径（重装、恢复备份、导入）。 |
+| `ba3d29d0` / [#1177](https://github.com/xiufengsun/TokenTracker/pull/1177) | **建议同批**：omp 采集先判断记录是否含 `usage` 再解码（`jsonl-lines.js` 新增 `mustContain`） | fork 没有 `mustContain`。干净套用（`jsonl-lines.js`、`rollout.js`、测试）。上游测试在当前 fork 隔离运行 26 项中 1 项失败（缺 `mustContain`）。纯性能，不改统计结果。 |
+| `79980fae` / [#1159](https://github.com/xiufengsun/TokenTracker/pull/1159)（issue #1156）+ `78ac3efa` 内的 #1172 | **优先（与本机直接相关）**：Antigravity 2.34 起移除 `GetUnleashData`，额度显示“端口探测失败：找不到可用 API 端口”（用量采集不受影响）；#1172 增加 Windows 凭据管理器 `gemini:antigravity` 凭据与 HTTPS 探测回退 | 本机已装 Antigravity 2.36.0。fork `usage-limits.js` 的 `probeAntigravityPort` 仍只探测 `GetUnleashData`，大概率同样失效——**未实测**（没有查询运行中的应用或凭证）。需手工移植（fork 该文件已分叉），必须保留隐藏厂商零请求、零子进程、零凭证读取的门控。#1159 的测试改动干净套用，#1172 的测试需移植。 |
+| `b6f4bc33` / #1162、`90fdf1ca` | **建议同批（小修）**：额度面板 5h 排在 7d 之上；等 Antigravity 重置期限到了再提示 | 均可干净套用。 |
+| `b37fc286` / [#1179](https://github.com/xiufengsun/TokenTracker/pull/1179) | **建议同批（定价）**：GPT-6.2 Healthcare（`gpt-6.2-astra-healthcare`、`gpt-6.2-sol-healthcare`）、`qwen4-max-preview`（2026-11-25 退役，按 qwen4-max 费率；带日期的快照不定价）、`grok-4.7-latest` | 只读探针显示这四个模型名在当前 fork 均为未定价。`curated-overrides.json` 干净套用；`matcher.js` 需移植（依赖 #1158 引入的辅助变量）；测试部分需移植（按惯例剔除云端 edge 用例）。 |
+| `2a48e412` / [#1170](https://github.com/xiufengsun/TokenTracker/pull/1170) | **建议同批（安全）**：dashboard 依赖组，其中 `react-router-dom` ^7.18.4→^7.18.6 | 公告针对的包是 `react-router`（fork 经 `react-router-dom ^7.18.4` 引入，已安装 7.18.4），落在 2026-12-01 公告 GHSA-2rq8-3rm6-2w8f / CVE-2026-139995（high，SSR 文档渲染时路由清单路径无界展开导致拒绝服务，≥7.0.0 <7.18.5）与 GHSA-qhgm-jj2j-75wj / CVE-2026-139996（high，内置 turbo-stream 反序列化原型污染，<7.18.5）范围内；GHSA-mjj8-rxh9-q8f5 / CVE-2026-139994（medium XSS）在 7.18.4 已修复。首个修复版 7.18.5，npm 上已有 7.18.5/7.18.6/7.18.7。fork dashboard 是纯客户端 SPA（`createBrowserRouter` + `RouterProvider`，源码内无 SSR 或 turbo-stream 用法），**实际可利用性未验证**。建议升到 ≥7.18.5 并做 dashboard 全量回归。同组其余升级（lucide-react、tailwind-merge、autoprefixer、@testing-library/user-event）属例行；sentry/posthog 依赖 fork 没有。 |
+| `b54bf279` / #1168 | **例行，无安全动机**：undici 8.12.4→8.13.1 | fork 为 8.12.3。GitHub 公告里 undici 的各项均已在 ≤8.12.2 修复。 |
+| `432156a1` / [#1158](https://github.com/xiufengsun/TokenTracker/pull/1158) + `cb02b713` | **另批专项评审**：费用覆盖语义。队列新增 `cost_coverage` 字段；`GROK_CURSOR_VERSION` 5→6 的重建迁移（带守卫）；Cursor 上报成本；Cursor `grok-bot-*` 归 `cursor_subscription`；未命中价格时 `refreshPricing` 单飞 + 60 秒冷却自动刷新（与 fork 自己的价格重载重叠）；`validateCatalog` 与 0600 原子写缓存（可单独摘取的加固） | 匹配语义会变：Batch/Flex 改为未定价，而 fork 目前给 `gpt-6-astra-flex`（curated 模糊匹配 $10/$50）和 `claude-fable-5-2-flex` 定价；提供方有歧义的裸模型 ID 改为未定价，而 fork 的种子快照里有 224 个裸 ID 在 ≥2 家厂商定价不同。fork 已对 `grok-build-free` 给 $0，也没有 `src/lib/usage-health.js`。直接移植需要先为 WebDAV 白名单、`fork_frozen_cost_usd` 和跨设备一致性做设计（与 #1033 暂缓同理）。 |
+| `c638d187` / #1188 | **由用户决定**：自定义网关额度跟踪（约 1500 行新功能） | 灵动岛部分不适用。 |
+| `82ae81ce` / #1186 | **由用户决定**：用量趋势下钻到会话 | dashboard 功能；T3 Code 额度不适用。 |
+| `d3212357` / #1203（未发布） | **按需**：macOS 设置里可选“使用系统证书”，内置 Node 以 `NODE_USE_SYSTEM_CA=1` 启动；另修复过期的子进程退出不再把状态翻成失败 | 上游写明适用于 Node 22.19–22.x 或 24.6+；个人版内置 Node v22.22.2 的 `--help` 含 `--use-system-ca`。fork 的 `ServerManager`/`StatusBarController`/`serve.js` 需移植。有自签或企业代理证书的环境才用得上。 |
+| `b0aa1363` / #901 | **可选**：静默启动开关（三平台）、开发变体隔离（Debug 构建名为 "TokenTracker Dev"、端口 7681、关闭更新）、`parseServeScriptPath` 带空格路径修复 | fork 已有独立的个人版身份与安静登录启动。 |
+| `d4a6241a` / #1152/#1153；`e5e7edce` / #1195；`9a8c9297` / #1205；#1161；`1bd6bc72` / #1182、`1bb082b4` / #1164、`1abc717b`；`8482cc49`、`ec27e830`、`e9c9a89f`、`07ab68af`、`633d4654`；`7ebf354a`、`c2c90bbd`、`1dcc4b9d` 与 4 个版本提交；`79e5218c` / #1187、`2970caeb`、`e01a599e`；`3af6b73e` | **不纳入** | 前三项分别是：fork 自 1.5.11 已含（逐字节一致）；fork 未采用 `antigravity-discovery.js`/T3 模块；本机未装 kiro（改动可干净套用，下次顺手再取）。#1161 的两个文件可干净套用，但个人模式不安装 hook。其余为灵动岛、账号视图、官方安装器、Cloudflare/web、官方发布、排行榜、CLI 升级提示和文档，对应功能已移除或不适用。 |
+
+未合入 main 的分支：`fix/1201-account-view-cutover-replay`（云上传队列与账号视图回放，16 个文件，不适用）；`26cbb786`（Windows 8.3 短路径 hook）不在 main 内。`fix/1156-…`、`fix/pricing-gpt-6-2-healthcare-…`、`fix/1199-…`、`fix/1183-…`、`fix/daily-…-rebase` 等分支已全部进入 main，与对应的 squash 提交一致。
+
+验证边界：本轮只做评估与文档记录，没有集成、构建、发布，也没有改应用源码。上游测试文件提取到系统临时目录执行（`src`、`node_modules` 以符号链接指向当前仓库，隔离 HOME，工作目录在不可信目录之外）：4 个文件共 40 项，33 通过、7 失败（#1175 5 项中 1 失败、#1167 6 项中 4 失败、#1130 3 项中 1 失败、#1177 26 项中 1 失败）。失败用于确认当前缺口，不是集成后的回归失败。定价结论来自只读探针（只用内置 curated 表与种子快照，不联网）。`git apply --check` 与 `git merge-tree --write-tree` 只做干跑，没有产生工作区改动。
+
+未核实：Antigravity 额度在本机的实际表现；用户真实 Claude 转录里是否存在 cli/sdk-cli 重复（没有读取真实数据目录）；react-router 公告在纯客户端 SPA 中的实际可利用性；Windows 实机。
+
+下一步建议：第一批纳入 #1175、#1167、#1130、#1177、#1159/#1172（连同 #1162 与 `90fdf1ca`）、#1179、#1170，按规则做定向回归并验证连续两次采集不重复、源日志删除后历史保留；#1158 另批做设计；#1188、#1186、#901 等用户决定。以上均未获授权，等待用户确认范围。
+
 ## 2026-11-23 personal-v1.5.11 集成检查点（含用户报告 bug 修复）
 
 基线说明：上次 fork 检查点为 `3f728610`（1.5.6），但 fork 主线已由并行会话推进至 1.5.10（session-sync 系列，见 STATUS）。本轮 fetch upstream 至 `5c9f575b`（官方 v1.5.25：DeepAI Code `5b0a5a2e` + 发布提交）+ 分支 `fix/1152-windows-maximize-taskbar`（`b48c6337`，未合入 main）。摘取：

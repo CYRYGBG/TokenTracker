@@ -1,8 +1,29 @@
 # AGENTS.md — TokenTracker 个人同步版（本仓库唯一权威规范）
 
-> 本文件是本仓库的**唯一权威**项目规范（用户已确认 `CLAUDE.md` 不再使用，其仍适用的内容已并入本文件）。
+> 本文件是本仓库的**唯一权威**项目规范：所有 coding agent 都以它为准——Codex、ZCode 直接读取本文件，DeepSeek Harness 与 `CLAUDE.md` 一同读取，Claude Code 经 `CLAUDE.md` 的导入读取（分工见下一节）。
 > **每次任务开始**：先读 `docs/fork/REQUIREMENTS.md`（需求）、`docs/fork/UPSTREAM.md`（上游跟踪+改动地图）、`docs/fork/STATUS.md`（当前状态）。**每次任务结束**：更新 `docs/fork/STATUS.md` 的事实状态（做了什么、验证了什么、下一步、阻塞）。
 > 规范冲突时以本文件为准；发现过时内容直接更新本文件。
+
+## 多 coding agent 规范入口（先读）
+
+2026-12-01 用户要求：不同 coding agent 的工作文件必须**相互引用**，规范**始终保持对齐**。做法是规范只写一份（本文件），其余文件只做入口。
+
+| 文件 | 谁读取 | 职责 |
+|---|---|---|
+| [`AGENTS.md`](./AGENTS.md)（本文件） | **Codex**：原生读取，每个目录至多取一个指令文件，默认不读 `CLAUDE.md`。**ZCode**：只读工作区根目录的 `AGENTS.md`，不展开任何导入，之后不再读 `CLAUDE.md`。**DeepSeek Harness**：与 `CLAUDE.md` 一同加载，不解释 `@` 导入。**Claude Code**：默认只读 `CLAUDE.md`，经其中的导入拿到本文件（不会重复加载）。 | **规范唯一来源** |
+| [`CLAUDE.md`](./CLAUDE.md) | **Claude Code**：原生读取。**DeepSeek Harness**：与 `AGENTS.md` 一同加载。**Codex**、**ZCode**：不读。 | Claude Code 的入口：一行 `@` 导入，加上只对 Claude Code 成立的说明；**不写规范** |
+
+维护规则：
+
+- **规范只改本文件。** 入口文件里只允许两类内容：指向本文件的链接/导入、该工具专属的说明。发现入口文件里出现规范正文，挪回本文件。
+- **相互引用**：每个入口文件都要链接 `./AGENTS.md`，本节登记仓库里每一个 agent 指令文件。要给别的工具加入口文件（如 `GEMINI.md`、`.cursorrules`、`.github/copilot-instructions.md`），新文件链接本文件，并在上面的表里加一行。
+- **引用规范写稳定锚点**（`AGENTS.md §N 标题`），不复制章节内容。本文件章节重新编号时，同步修正所有引用。
+- **不用符号链接**互指：仓库在 Windows 上也有检出，Git 会把提交的符号链接检成一行的文本文件；Claude Code 官方文档同样建议 Windows 场景用导入。
+- **ZCode 迁移 Claude Code 项目时会把 `CLAUDE.md` 复制进 `AGENTS.md` 一次。** 遇到这种迁移提示时拒绝；已经发生就用 `git diff AGENTS.md` 检查并还原，不让入口说明覆盖规范。
+- **体积有上限。** Codex 默认加载到 32 KiB 为止（`project_doc_max_bytes`，与全局 `~/.codex/AGENTS.md` 共用）；DeepSeek Harness 默认给 `AGENTS.md` + `CLAUDE.md` 合计 65,536 字节，超出会省略或截断。接近上限时，把 §1 的逐轮授权记录压缩成指向 `docs/fork/STATUS.md` 对应条目的索引，不要删规范。
+- **`.claude/`、`.cursor/`、`.codex/`、`.agents/`、`.github/copilot*` 等工具目录已被 `.gitignore` 忽略。** 写在那里的规则只在本机生效、不进版本库，其他 agent 也读不到——共享规范一律写在本文件。
+- 上游代码注释里的 `CLAUDE.md` 指的是**上游仓库自己那份**的约定（Token 归一化、隐私规则），对应本文件 §5。为避免合并冲突，不改写这些注释。
+- 改动 `CLAUDE.md` 或本文件后运行 `node --test test/agent-docs-alignment.test.js`（已包含在 `npm test`）。它检查：导入与相互链接、登记完整、两个文件互不声明停用、入口文件不含规范正文、`§N` 引用可解析、硬边界仍在、体积未超限。
 
 ## 0. 本 fork 是什么
 
@@ -19,22 +40,17 @@
 **允许**：本地开发、依赖安装、只读获取 upstream（`git fetch upstream`）、测试、本地构建、本地提交。
 **未经用户明确授权禁止**：推送到任何远端、发布 npm 包、创建正式 Release、向原作者仓库写入、操作官方线上后端、向用户分发更新。上游文档中的发布流程（npm publish / DMG / release workflow / Homebrew）**对本 fork 不适用，不得自动执行**。不创建额外定时任务或后台监控服务。
 
-2026-10-27 本轮交付及接续修复明确授权：将本轮审核产物（macOS arm64 / Windows x64）及对应源码快照发布到 `CYRYGBG/TokenTracker` 的 GitHub Release。授权不包含 npm、上游仓库写入、官方渠道更新或覆盖安装；发布分支与标签独立，保留本地既有历史。
+**逐轮授权记录**（原文，按时间顺序；personal-v1.5.1 及之后各版本的授权记录在 `docs/fork/STATUS.md` 对应条目）：
 
-
-2026-10-28 用户本轮新增明确授权：代为将本机 Applications 中的个人版从 1.4.11 覆盖安装为已发布的 1.4.12，保留统计与同步配置并做本地可恢复备份。此项仅限本机个人版安装，不涉及官方应用、数据清理或 npm 发布。
-
-2026-10-30 Windows 构建修复明确授权：推送本轮构建修复，仅恢复个人版 macOS GitHub Actions 并实际构建验证；其余上游工作流保持禁用。不创建 Release、不发布 npm、不覆盖安装。本次授权替代此前“全部 Actions 禁用”中个人 macOS 构建部分。
-
-2026-10-30 用户明确授权：按确认的精简预览接入个人周报/月报，同时修复同步成功后顶栏残留失败提示及错误原因不清的问题；验证后推送源码并发布 personal-v1.4.19 的 macOS arm64 / Windows x64 安装包至 CYRYGBG/TokenTracker。继续禁用整个仓库的 GitHub Actions，不覆盖安装本机应用。
+- 2026-10-27 本轮交付及接续修复明确授权：将本轮审核产物（macOS arm64 / Windows x64）及对应源码快照发布到 `CYRYGBG/TokenTracker` 的 GitHub Release。授权不包含 npm、上游仓库写入、官方渠道更新或覆盖安装；发布分支与标签独立，保留本地既有历史。
+- 2026-10-28 用户本轮新增明确授权：代为将本机 Applications 中的个人版从 1.4.11 覆盖安装为已发布的 1.4.12，保留统计与同步配置并做本地可恢复备份。此项仅限本机个人版安装，不涉及官方应用、数据清理或 npm 发布。
+- 2026-10-30 用户明确授权：按确认的精简预览接入个人周报/月报，同时修复同步成功后顶栏残留失败提示及错误原因不清的问题；验证后推送源码并发布 personal-v1.4.19 的 macOS arm64 / Windows x64 安装包至 CYRYGBG/TokenTracker。继续禁用整个仓库的 GitHub Actions，不覆盖安装本机应用。
+- 2026-10-30 Windows 构建修复明确授权：推送本轮构建修复，仅恢复个人版 macOS GitHub Actions 并实际构建验证；其余上游工作流保持禁用。不创建 Release、不发布 npm、不覆盖安装。本次授权替代此前“全部 Actions 禁用”中个人 macOS 构建部分。
+- 2026-10-31 用户明确授权：完成已定位的常驻磁盘读写/能耗优化与 WebDAV 180 秒超时修复，验证后推送源码并发布 personal-v1.4.20 的 macOS arm64 / Windows x64 安装包；交付入口为两平台个人版应用内更新。不向上游/npm 写入，不覆盖安装本机应用。本轮在 Mac 本地构建，不操作既有 Actions 开关。
+- 2026-10-31 后续授权：完成调查表中六项（Codex 统计一致性、本地历史写入、真实同步增量、读取/报表复用、动画/凭证查询、同步重试/更新限流回退），验证后推送并发布 personal-v1.5.0 双平台个人版应用内更新。用户随后要求另一对话据 `docs/fork/HANDOFF-1.5.0.md` 接续实现并自验，本对话保留最终复核；不涉及 Actions 开关、上游/npm 或覆盖安装本机应用。
+- 2026-11-06 用户明确授权：按本轮评估纳入 Codex/ZCode/macOS 全屏面板修复及 Grok 定价、Cursor 请求数、TRAE 安全诊断，验证后推送源码并发布 personal-v1.5.2 的 macOS arm64 / Windows x64 个人版应用内更新。沿用本地双平台构建，不操作 Actions、不发布 npm、不写上游、不覆盖安装本机应用。
 
 **跟进 upstream 的规则（重要）**：
-
-2026-11-06 用户明确授权：按本轮评估纳入 Codex/ZCode/macOS 全屏面板修复及 Grok 定价、Cursor 请求数、TRAE 安全诊断，验证后推送源码并发布 personal-v1.5.2 的 macOS arm64 / Windows x64 个人版应用内更新。沿用本地双平台构建，不操作 Actions、不发布 npm、不写上游、不覆盖安装本机应用。
-
-2026-10-31 用户明确授权：完成已定位的常驻磁盘读写/能耗优化与 WebDAV 180 秒超时修复，验证后推送源码并发布 personal-v1.4.20 的 macOS arm64 / Windows x64 安装包；交付入口为两平台个人版应用内更新。不向上游/npm 写入，不覆盖安装本机应用。本轮在 Mac 本地构建，不操作既有 Actions 开关。
-
-2026-10-31 后续授权：完成调查表中六项（Codex 统计一致性、本地历史写入、真实同步增量、读取/报表复用、动画/凭证查询、同步重试/更新限流回退），验证后推送并发布 personal-v1.5.0 双平台个人版应用内更新。用户随后要求另一对话据 `docs/fork/HANDOFF-1.5.0.md` 接续实现并自验，本对话保留最终复核；不涉及 Actions 开关、上游/npm 或覆盖安装本机应用。
 
 1. 开始新的开发/修复/升级前，先 `git fetch upstream`（需代理，见 §7），与 `UPSTREAM.md` 记录的已检查 SHA 比较；离线时明确记录"未能核对"，不把旧缓存当最新。重点看：采集器（`parse*Incremental`）、扫描路径、增量游标、会话/请求去重、子代理归属、模型识别、缓存/推理 Token 归一化、价格表、数据修复、macOS/Windows 兼容、安全修复。
 2. 优先复用上游相关改进，再补 fork 适配。可合并（merge）或挑选（cherry-pick），但需理解依赖顺序；不盲目 cherry-pick 数据修复，也不无条件合并整个 upstream/main。
@@ -69,7 +85,11 @@
 ```bash
 npm test                                  # node --test test/*.test.js
 node --test test/<name>.test.js           # 单个测试文件
-npm run ci:local                          # tests + validations + dashboard build（fork 中发布相关校验按需跳过）
+npm run ci:local                          # tests + validations + guardrails + dashboard lint + dashboard build（fork 中发布相关校验按需跳过）
+npm --prefix dashboard run lint           # dashboard ESLint
+npm --prefix dashboard run typecheck      # dashboard tsc --noEmit
+npm --prefix dashboard run test           # dashboard vitest（全量）
+npm --prefix dashboard run test -- src/components/ForkDeviceUsageCard.test.jsx   # 单个 dashboard 测试文件
 npm run dashboard:dev                     # Vite dev（本地 API mock，5173）
 npm run dashboard:build                   # 构建到 dashboard/dist/
 node bin/personal.js serve --no-open      # 个人版服务 :17680，独立数据目录
@@ -151,4 +171,4 @@ React → useNativeSettings() 订阅
 
 ## 8. 上游发布流程的关系（必读）
 
-上游 `CLAUDE.md`（现仅作上游历史参考，见根目录指针文件）描述的 npm publish + release workflow + Homebrew 流程属于**官方分发渠道**，本 fork **永不自动执行**。官方更新渠道已切断。2026-10-28 用户要求恢复应用内更新：个人版只允许 CYRYGBG/TokenTracker 的 personal-vX.Y.Z 稳定发布，严格匹配平台安装包并校验 SHA256SUMS.txt。默认不自动更新，用户可主动开启；应用存活期间的检查计时器不创建外部后台服务。旧 1.4.11 需先手动覆盖安装一次。
+上游仓库自己的 `CLAUDE.md`（用 `git show upstream/main:CLAUDE.md` 查看；根目录的 `CLAUDE.md` 是 Claude Code 的入口文件）描述的 npm publish + release workflow + Homebrew 流程属于**官方分发渠道**，本 fork **永不自动执行**。官方更新渠道已切断。2026-10-28 用户要求恢复应用内更新：个人版只允许 CYRYGBG/TokenTracker 的 personal-vX.Y.Z 稳定发布，严格匹配平台安装包并校验 SHA256SUMS.txt。默认不自动更新，用户可主动开启；应用存活期间的检查计时器不创建外部后台服务。旧 1.4.11 需先手动覆盖安装一次。

@@ -19,7 +19,7 @@ reviews:
     - "!**/*.min.js"
     - "!TokenTrackerBar/EmbeddedServer/**"
     - "!TokenTrackerWin/EmbeddedServer/**"
-  # Project-specific review focus — the load-bearing conventions from CLAUDE.md.
+  # Project-specific review focus — the load-bearing conventions from AGENTS.md §5.
   path_instructions:
     - path: "src/lib/rollout.js"
       instructions: >

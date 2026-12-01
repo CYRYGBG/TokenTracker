@@ -16,7 +16,7 @@
 【已确认】以下能力全部保留（不重构、不裁剪）：
 
 - 上游所有 AI 工具采集：增量扫描、日志格式兼容、压缩记录（zstd 等）、上游去重与数据修复机制。
-- Token 明细口径沿用上游归一化（`input_tokens` 不含缓存读写；reasoning 对 Codex/acode/every-code/OmO/Cline/Muse 是 output 子集不重复计费；成本绝不用 `total_tokens` 计算——见 AGENTS.md「Token normalization」）。
+- Token 明细口径沿用上游归一化（`input_tokens` 不含缓存读写；reasoning 对 Codex/acode/every-code/OmO/Cline/Muse 是 output 子集不重复计费；成本绝不用 `total_tokens` 计算——见 AGENTS.md §5「Token 归一化」）。
 - 总览、时间范围筛选、趋势、热力图、模型/工具分布、费用分析、设备维度、项目维度、会话明细。
 - 会话分析中已有实际依据的字段（上下文、子代理、性能、用量完整性）；某工具缺数据时如实显示"不支持/不可用"，不编造。
 - 有实际厂商接口支撑的额度、重置时间与提醒。**厂商账号额度是账号级数据，多台电脑同账号不得相加。**

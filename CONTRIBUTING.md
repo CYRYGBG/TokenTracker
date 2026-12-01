@@ -71,4 +71,4 @@ TokenTracker tracks **only token counts and timestamps**. Never log, store, tran
 
 ## Releasing (maintainers only)
 
-See the "Release Workflow" section in [CLAUDE.md](CLAUDE.md).
+Nothing in this fork is published automatically. [AGENTS.md](AGENTS.md) §1 lists what needs explicit user authorization, and §8 explains how the upstream release flow relates to this fork. The upstream "Release Workflow" section lives in the upstream repository's own `CLAUDE.md` (`git show upstream/main:CLAUDE.md`); the root `CLAUDE.md` here is only Claude Code's entry file for `AGENTS.md`.

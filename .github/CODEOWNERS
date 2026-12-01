@@ -6,7 +6,7 @@
 # Default owner for everything not matched below.
 *                                         @xiufengsun
 
-# Token parsing & dedup — correctness-critical (see CLAUDE.md "Parser correctness").
+# Token parsing & dedup — correctness-critical (see AGENTS.md §5 "解析器正确性").
 /src/lib/rollout.js                       @xiufengsun
 /src/commands/sync.js                     @xiufengsun
 /src/lib/cursor-config.js                 @xiufengsun
