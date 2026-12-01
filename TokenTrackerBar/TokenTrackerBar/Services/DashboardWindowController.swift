@@ -23,6 +23,10 @@ final class DashboardWindowController: NSObject, NSWindowDelegate, WKNavigationD
     /// True when `theme === "system"`: leave the window `appearance` nil to follow the system; otherwise pin light/dark.
     private var chromeFollowsSystem = false
     private var effectiveAppearanceObservation: NSKeyValueObservation?
+    /// Fires when the window becomes visible again after being occluded: the
+    /// page's rAF-driven paint signal stalls while the window is hidden, so
+    /// this is the backstop that dismisses a still-up loading overlay.
+    private var occlusionStateObservation: NSObjectProtocol?
     private var webView: WKWebView?
     private var loadingOverlay: NSView?
     private var loadingHostingController: NSHostingController<AnyView>?
@@ -198,6 +202,25 @@ final class DashboardWindowController: NSObject, NSWindowDelegate, WKNavigationD
         // Always observe NSApp.effectiveAppearance so the frontend module-level cache stays current,
         // avoiding an async round trip to know the current system light/dark value when switching light -> system.
         registerEffectiveAppearanceObserverIfNeeded()
+
+        // Backstop for the rAF paint wait: if the window was occluded while the
+        // page finished loading, the overlay survives until it becomes visible again.
+        if occlusionStateObservation == nil {
+            occlusionStateObservation = NotificationCenter.default.addObserver(
+                forName: NSWindow.didChangeOcclusionStateNotification,
+                object: window,
+                queue: .main,
+            ) { [weak self] _ in
+                guard let self, let window = self.window,
+                      window.occlusionState.contains(.visible),
+                      self.loadingOverlay != nil else { return }
+                // Give a just-restored page one frame to actually paint.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                    self?.syncChromeAppearanceFromWebView()
+                    self?.dismissLoadingOverlay()
+                }
+            }
+        }
 
         // Load dashboard
         retryCount = 0
@@ -506,6 +529,10 @@ final class DashboardWindowController: NSObject, NSWindowDelegate, WKNavigationD
         if NativeQAProfile.current == nil { NativeBridge.shared.webView = nil }
         closingWindow.delegate = nil
         closingWindow.contentView = nil
+        if let occlusionStateObservation {
+            NotificationCenter.default.removeObserver(occlusionStateObservation)
+            self.occlusionStateObservation = nil
+        }
         loadingOverlay = nil
         loadingHostingController = nil
         loadFailureOverlay = nil
@@ -757,8 +784,19 @@ final class DashboardWindowController: NSObject, NSWindowDelegate, WKNavigationD
         let js = "document.documentElement.classList.add('native-app');var s=document.createElement('style');s.textContent='\(escapedCSS)';document.head.appendChild(s);"
         webView.evaluateJavaScript(js)
 
-        // Wait for next animation frame so the page has actually painted before dismissing overlay
-        let waitForPaint = "new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))).then(() => 'ready')"
+        // Wait for next animation frame so the page has actually painted before dismissing overlay.
+        // The rAF promise alone can hang forever when the window is occluded
+        // (fullscreen app on another Space, minimization): macOS throttles
+        // requestAnimationFrame for invisible windows, so the loading overlay
+        // would stay up even though the page has fully rendered underneath.
+        // Race the paint signal against a 1.5 s deadline — showing the page a
+        // beat early is always better than a stuck overlay.
+        let waitForPaint = """
+            Promise.race([
+              new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))),
+              new Promise(r => setTimeout(r, 1500)),
+            ]).then(() => 'ready')
+            """
         webView.evaluateJavaScript(waitForPaint) { [weak self] _, _ in
             DispatchQueue.main.async {
                 self?.syncChromeAppearanceFromWebView()
