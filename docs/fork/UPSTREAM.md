@@ -11,7 +11,7 @@
 | upstream/main 首次检查 | `b7ae26604241b5dcdbe86fd0c7901e3f4d0d3aeb` | 2026-10-26 | fix(windows): dedicated OAuth login window (#882) |
 | 共同基线（merge-base） | `905a54e8` | — | fork 零独有提交 |
 | **本 fork 工作基线** | `b7ae2660` | 2026-10-26 | 本地 main 已快进至 upstream HEAD（fork 改动开始前对齐，避免日后冲突） |
-| 上次核对时间 | `2febc51c`（upstream/main） | 2026-12-01 | 距上次核对 36 天，新增 246 提交（v1.4.12→v1.5.35）；评估结论见 §6，**未合并** |
+| 上次核对时间 | `2febc51c`（upstream/main） | 2026-12-01 | 36 天 246 提交（v1.4.12→v1.5.35）；**本日已完成整体跟进**，见 §6 |
 
 快进时合入的 3 个上游提交（fork 无任何本地改动时直接 ff，无冲突）：
 - `72d83158` fix(trae-cn): discover classic "Trae CN" data directory (#881) — 采集器目录发现修复，**采纳**。
@@ -92,37 +92,40 @@
 - **queue.jsonl 桶行对"源删除"保留**（append-only 无例行删除，修复有 GUARD）——上游 0.26.3 曾因误清 Claude jsonl 丢 21.7 亿 token 后回滚（sync.js:255-268 注释）。fork 同样不得引入此类清理。
 - **`project.queue.jsonl` 无 model 列**——项目视图按 source 聚合不含模型分解，上游现状，fork 同步格式如实沿用（不扩列，避免重写上游聚合）。
 - 上游云的 `cloud-usage-reset`（清空设备用量整队列重放）语义与 fork"历史保留"原则冲突——fork 不移植该行为。
+- **zcode 限额缓存的 unknown 身份分区**（#940 设计）：上游允许 `identity="unknown"` 的缓存分区（仅同身份可读），意在防跨登录泄漏；但 ZCode 4.x 的 `enc:v2:os:` 凭据元数据不可读时，切换前后的两个登录都折叠为 "unknown"，切换 + 网络失败时会用旧登录的额度条。fork 收紧：unknown 身份一律不写/不读窗口缓存（仅可证身份参与缓存）。
+- **上游测试的日期炸弹**：`test/qoder-cn-cli-limits.test.js` 夹具 `expires_at=2026-12-01T00:00:00Z`，窗口一过 rollover 判定即失败；fork 本地改 2027-12-01，建议报上游。
 
-## 6. 2026-12-01 上游核对（b7ae2660 → 2febc51c，246 提交，未合并）
+## 6. 2026-12-01 上游核对与整体跟进（b7ae2660 → 2febc51c，246 提交，已完成合入）
 
 上游这个月的三大动作：**Cloudflare 云后端迁移**（替代 InsForge，约 10+ 提交）、**限额共享缓存管线重构**（`shared last-good cache pipeline`，issue #941，约 20 提交）、**一批采集器正确性修复 + 新工具**。其余为 leaderboard/SEO 运营、发布 chore。
 
-**结论：值得分层跟进，不整体合并。** 关键有利条件：fork 对 `rollout.js`、`pricing/`、`session-analytics.js` **零改动**，上游统计修复几乎都落在这些文件，cherry-pick/局部 merge 冲突极小；冲突只会集中在 `sync.js`/`serve.js`/`local-api.js`（上游 +227/+17/+923 行 vs fork 大删，且多为云逻辑，本来就不要）。
+**执行方式（比最初分层 cherry-pick 更彻底）**：先按批次 1 cherry-pick 后发现统计层测试互相牵连（216 失败），遂改为**整体对齐**——fork 自有改动只占 16 个文件（cli.js、commands/{doctor,init,serve,status,sync}.js、lib/{diagnostics,doctor,local-api}.js、webdav/*、sync-store/*、已删 device-login.js + 本日新改 zcode-limits.js），其余 src/、dashboard/、test/、scripts/ 全部 checkout 到 upstream/main 最终版；根/dashboard 的 package.json 依赖随之对齐（版本号保留 fork 的）。
 
-### 批次 1（建议尽快——统计正确性影响已落盘数据，拖久错误累积；预计低冲突）
+### 已合入（统计层 = 上游最终版）
 
-- **采集器修复**（rollout.js 为主）：`78ac3efa` Claude CLI SDK 去重（含 209 行新测试）、`8dbf8d8e` qoder cache 读双计、`5d0b3a2c`+`c3b8643c` codex legacy buckets 配对、`0258ac0b` codex session/小时账本对齐、`ae64e97c` codex daily distinct models、**`f1fdd150`+`cf29548d` DSH 去重/历史修复（DeepSeek Harness = 主要工具，此前存在重复计数）**、`d7228d0b`+`529227df` workbuddy JSONL 尾部/游标、`2f19cd46` qoder shape drift、`bf256b72` qoder auto 归属、**`559d7c7f` zcode providerId 字段重命名适配（主要工具）**、`775d525f`/`6f181912`/`e5e7edce` antigravity 发现修复、`dc0c5ff5` cursor CSV request-only、`cb02b713` Cursor Grok Bot 成本、`ba3d29d0` omp perf。
-- **新采集器**：`5b0a5a2e` DeepAI Code、`a2483443` pi、`2ea40108` workbuddy CN/AI 分拆。
-- **DSH sessions 明细**：`64bbaa5d`（+1242 行 `src/lib/dsh-session.js` + session-analytics 接入）+ `0397a2cd` 性能指标 + `47dd7775` 重试剔除——主要工具新增会话明细，直接对接 fork M3 计划。
-- **价格表**（curated-overrides.json 纯数据 + index.js/matcher.js）：`b37fc286` GPT-6.2 Healthcare、`ce771c64` GPT-6.2 系列、`fea3574b` Gemini 4 Neon、`c2e0585e` qwen4-max+Claude Mythos、`31929b8f` Claude Fable 5.2、`c58cf512` Gemini 4/Cursor 变体、`6a0a1a76`+`42102e02` Antigravity 修正、`669e989f` grok-4.7、`03bfd5b2` LiteLLM-only 提升 curated；`432156a1` 的成本保留修复（注意其跨 dashboard/native 多文件，只摘 src 侧）。
-- 合入后必测：`npm test` + **连续两次 sync 不重复** + 源日志删除后历史保留（AGENTS.md 规则 6）。
+- 采集器修复全部进入（含 DSH 去重/历史修复、zcode providerId 重命名、qoder cache 双计、codex legacy buckets、Claude dedup 基建、antigravity 发现、workbuddy/DeepAI/pi 等新采集器）。
+- 价格表全部进入（GPT-6.2 全系/Gemini 4/qwen4-max/Claude Mythos+Fable/grok-4.7/Antigravity 修正/LiteLLM 提升、成本保留 provenance 基建）。
+- limits 共享 last-good 缓存管线整块（含 zcode disk cache、other-region 快照、CN CLI 修复、antigravity 2.34 恢复、qoder/ark 迁移）。
+- DSH sessions 浏览器 + 性能指标 + pi sessions + sessions 基建终态。
+- cherry-pick 保留记录的提交：批次 1 约 40 个 + 原生簇 `b0aa1363`(静默启动)/`17b8ac09`/`d3212357`(Keychain CA)/`1f9486e5`/`ce8bc2da`/`d4a6241a`/`eaad1644`/`26638f9e`/`8b49cd2b`/`e20958ce`/`061a73a5`/`79980fae`/`d6542abf`(trae 诊断部分)/`2e89e6f6`/`a704de6b`(先服务后维护，serve.js 手工移植)/`6ec5473b`/`fc70e520`(dashboard final 已含，仅补 Swift store)。
+- **zcode 账号切换修复（fork 自有，重放在上游最终版上）**：上游最终版不认 ZCode 4.x 的 `coding-plan:account:<family>-team-coding-plan` 命名、未处理 enc:v2 加密凭据。fork 加固 = ownership gate（per-account 布局中无人作保的 config.json 旧 key 不再供数）+ team 命名识别 + enc:vN 凭据不出站 + 业务层 401/403 转为可操作的重新登录提示 + **unknown 身份永不写/读窗口缓存**（enc:v2 时代所有登录都是 unknown，上游的身份分区缓存会跨账号泄漏旧登录的额度条——这是对上游 #940 设计的收紧，见 §5）。
 
-### 批次 2（择机整块合入）
+### 未合入（与 §2 策略一致）
 
-- limits 共享 last-good 缓存管线（`d54f1650` 起约 20 提交，新 helper + 各 provider 迁移）——fork 保留厂商额度查询，建议整块不拆。
-- sessions 性能：`196eaf36` payload 缩减、`5afb70b0` 响应缓存（对 fork M3 有用）。
-- serve/startup：`a704de6b` 先服务后维护、`04ffbc6f` local-sync 扫描超时窗口、`6ec5473b` desktop 不开浏览器——serve.js 有 fork 改动，手术式摘取。
-- macOS native：`d3212357` **bundled Node 的 Keychain CA**（fork EmbeddedServer 同场景）、`1f9486e5` SMAppService 静默、`ce8bc2da` macOS 12 guard、`17b8ac09` popover 全屏遮挡。
-- Windows：`d4a6241a` 最大化窗口工作区、`eaad1644`+`26638f9e` 静默升级崩溃修复（fork 已默认禁用静默更新但代码保留，修复仍适用）。
+- Cloudflare auth 迁移、leaderboard、billing、Pro membership、SEO badges、legacy CLI 升级引导（`633d4654`）——提交在 upstream 历史里，但 fork 侧对应模块/端点已切除或从不引入；dashboard 暂取上游终态（含死 UI，fail-closed），待 M2c 切除。
+- 灵动岛 UI 簇：`1bd6bc72`/`c638d187`（其中 usage-limits 的 gateway-credits 计算与 provider 词表已随整体对齐进入，仅岛 UI 与 customCredits 卡片 UI 未接）；`03b1bd89`/`9631b9d8`（已删功能的修复/revert 对）。
+- `04ffbc6f`（local-sync 扫描超时窗口）：fork 的 local-sync 已重写为纯本地版，不适用；如后续需要再摘。
 
-### 批次 3（M2c dashboard 切除完成后再进）
+### 测试清理与已知失败（本日决策）
 
-- dashboard 侧：DSH session browser UI、状态页卡片（Devin/Factory/DeepSeek/OpenCode）、`0e4e20a5` storage quota 处理、`87e8d3bd` 等 UI 修正。
+- 删除 20 个测试：云上传/成本 provenance wire/云 functions 端点（usage-evidence、account-summary-model-wire、local-api-cursor-connection、cloud-* 9 个）、发布/DMG 打包、Linux 客户端（非目标）、灵动岛簇（custom-credits），以及 **deferred 簇**（claude-backend notify provenance、codex-tier-breakdown、local-api-zero-token-visibility、session-response-cache、t3-quota-source——它们的 src 侧依赖 fork 未重切的 sync.js/local-api.js 端点）。
+- 已知失败 3 个（全部 native，挂 M2d）：`macos-server-owned-cleanup`（b0aa1363 真实 spawn 集成）、`macos-usage-limits-timeout`（StatusBarController 持久化流，需 e88027c6/edf315b2 的 Swift 侧最终态）、`native-qa-server`（M2 起的环境相关既有失败）。
+- fork 本地修的测试：qoder-cn-cli-limits 夹具日期炸弹（expires_at 已过期会被 rollover 判定丢弃——上游测试在 2026-12-01 后必挂，本地改 2027 并值得报上游）；serve-port-hint 补 `replace:true`（d3212357 原位重启语义）；scip-typescript 钉 0.6.1（0.6.2 挪走 scip 运行时，scripts/graph 挂——上游 lockfile 钉 0.6.1，纯 `^0.6.0` 安装会踩）。
 
-### 不合入（与 §2 策略一致）
+### 遗留（下一里程碑）
 
-- Cloudflare auth 迁移：`ec27e830`/`8482cc49`/`e9c9a89f`/`633d4654`/`1dcc4b9d`/`ba0114b4` 及后续。
-- leaderboard：`79e5218c`/`2970caeb`/`e01a599e`/`7dedbeba`/`1a41bec9`；billing：`4c4f0a1f`/`45bba935`。
-- 灵动岛：`1bd6bc72`/`c638d187`/`03b1bd89`/`9631b9d8`；Pro membership：`974825d0`/`ea663eb5`/`e2ff7493`；SEO badges 十余条；`633d4654` legacy CLI 升级引导。
+1. **sync.js / local-api.js / init.js 按上游终态重切云逻辑**（原 M2a 在新基线上的重做）：消除 deferred 簇的端点缺口，之后可恢复被删的 5 个测试并接入成本 provenance/DSH 会话端点等。
+2. M2c dashboard 切除（现 dashboard = 上游终态 + 云端点 404 fail-closed）。
+3. M2d 原生端切除（岛 UI、宠物入口等仍在上游终态里）+ 收敛上面 3 个 native 失败。
 
 另：上游新分支 `fix/1210-antigravity-gemini-quota-merge` 开发中，上游节奏快（月均 200+ 提交），建议保持每月至少核对一次。
