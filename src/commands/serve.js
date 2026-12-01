@@ -215,22 +215,9 @@ async function cmdServe(argv) {
     }
   }
 
-  // First-time setup AFTER the listener is accepting health probes. Init still
-  // runs inline (including first sync) so the dashboard fills in, but native
-  // hosts can mark the server Running without racing that sync (#961).
-  if (needsFirstRunSetup) {
-    process.stdout.write("First time? Setting up Token Tracker...\n\n");
-    try {
-      const { cmdInit } = require("./init");
-      await cmdInit(["--yes"]);
-    } catch (e) {
-      process.stdout.write(`Init warning: ${e?.message || e}\n`);
-    }
-  }
-
-  // Runtime refresh (bundled app install + hook repair) also runs after
-  // listen: a large runtime copy can take tens of seconds and must never
-  // delay the dashboard (a704de6b).
+  // A large Windows runtime copy can take tens of seconds. Health probes and
+  // the dashboard must already work while maintenance is in progress
+  // (a704de6b): refresh runs right after the banner, before init and sync.
   try {
     const { installLocalTrackerApp, repairRuntimeIntegrations } = require("./init");
     await installLocalTrackerApp({ appDir: path.join(trackerDir, "app") });
@@ -244,7 +231,6 @@ async function cmdServe(argv) {
     process.stdout.write(`Runtime refresh warning: ${e?.message || e}\n`);
   }
 
-  // 1. Optional sync (first-run sync already happened inside cmdInit)
   if (opts.sync && !needsFirstRunSetup) {
     process.stdout.write("Syncing local data...\n");
     try {
@@ -253,6 +239,19 @@ async function cmdServe(argv) {
       process.stdout.write("Sync done.\n");
     } catch (e) {
       process.stdout.write(`Sync warning: ${e?.message || e}\n`);
+    }
+  }
+
+  // First-time setup AFTER the listener is accepting health probes. Init still
+  // runs inline (including first sync) so the dashboard fills in, but native
+  // hosts can mark the server Running without racing that sync (#961).
+  if (needsFirstRunSetup) {
+    process.stdout.write("First time? Setting up Token Tracker...\n\n");
+    try {
+      const { cmdInit } = require("./init");
+      await cmdInit(["--yes"]);
+    } catch (e) {
+      process.stdout.write(`Init warning: ${e?.message || e}\n`);
     }
   }
 

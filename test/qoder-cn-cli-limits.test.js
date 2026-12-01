@@ -31,7 +31,7 @@ function fixtureHome(t, user) {
 }
 
 const USAGE = {
-  user_id: "fixture", user_type: "personal_pro", expires_at: "2026-12-01T00:00:00Z",
+  user_id: "fixture", user_type: "personal_pro", expires_at: "2027-12-01T00:00:00Z",
   user_quota: { total: 100, used: 25, remaining: 75, percentage: 0.25, unit: "credits" },
   total_usage_percentage: 0.25, is_quota_exceeded: false,
 };

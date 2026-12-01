@@ -3,10 +3,16 @@ const init = require("../../src/commands/init");
 const sync = require("../../src/commands/sync");
 const pricing = require("../../src/lib/pricing");
 const telemetry = require("../../src/lib/telemetry");
-const star = require("../../src/lib/star-cta");
+const scheduler = require("../../src/lib/webdav/scheduler");
 pricing.ensurePricingLoaded = async () => {};
 telemetry.maybeSendHeartbeat = async () => {};
-star.maybeShowStarCta = async () => { process.send({ phase: "complete" }); };
+// Fork: the star CTA is removed; the WebDAV scheduler start is the last
+// serve-side maintenance step, so it marks completion for the ordering test.
+const realCreate = scheduler.createWebdavScheduler;
+scheduler.createWebdavScheduler = (...args) => {
+  process.send({ phase: "complete" });
+  return realCreate(...args);
+};
 init.installLocalTrackerApp = async () => {
   process.send({ phase: "install" });
   await new Promise((resolve) => process.once("message", resolve));
