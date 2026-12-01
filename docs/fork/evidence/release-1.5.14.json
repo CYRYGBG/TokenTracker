@@ -16,8 +16,22 @@
     "smoke": "隔离 HOME :17895 serverVersion=1.5.14"
   },
   "assets": {
-    "macOS": { "sha256": "0d76c4ba512e6a661fc4d7ba93468fa163a3522d4018f6389dd85e58773510d7", "localSize": 64044443 },
-    "windows": { "sha256": "c26c81246030e92f76736350096f537bf98902fa4f31b2ba67c5ba4b8a6f12a8", "localSize": 385220140 }
+    "macOS": {
+      "sha256": "0d76c4ba512e6a661fc4d7ba93468fa163a3522d4018f6389dd85e58773510d7",
+      "localSize": 64044443
+    },
+    "windows": {
+      "sha256": "c26c81246030e92f76736350096f537bf98902fa4f31b2ba67c5ba4b8a6f12a8",
+      "localSize": 385220140
+    }
   },
-  "pending": ["上传后 digest 比对", "releases/latest 指向"]
+  "pending": [],
+  "remoteVerification": {
+    "digests": {
+      "DMG": "sha256:0d76c4ba512e6a661fc4d7ba93468fa163a3522d4018f6389dd85e58773510d7（与本地一致 ✓）",
+      "Setup": "sha256:c26c81246030e92f76736350096f537bf98902fa4f31b2ba67c5ba4b8a6f12a8（与本地一致 ✓）"
+    },
+    "releasesLatest": "personal-v1.5.14",
+    "verifiedAt": "2026-12-01T22:30:00+08:00"
+  }
 }
