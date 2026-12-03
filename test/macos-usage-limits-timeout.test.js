@@ -34,8 +34,13 @@ test("macOS usage-limits request outlives the server provider timeout budget", (
   );
   assert.match(
     source,
-    /func fetchUsageLimits\(devinEnabled: Bool = false, hiddenProviders: \[String\] = \[\]\)[\s\S]*fetch\([\s\S]*"\/functions\/tokentracker-usage-limits"[\s\S]*requestTimeout: Self\.usageLimitsRequestTimeout[\s\S]*\)/,
+    /func fetchUsageLimits\(devinEnabled: Bool = false, hiddenProviders: \[String\] = \[\], forceRefresh: Bool = false\)[\s\S]*fetch\([\s\S]*"\/functions\/tokentracker-usage-limits"[\s\S]*requestTimeout: Self\.usageLimitsRequestTimeout[\s\S]*\)/,
     "Only the usage-limits endpoint should opt into the longer request timeout.",
+  );
+  assert.match(
+    source,
+    /if forceRefresh \{\s*items\.append\(URLQueryItem\(name: "refresh", value: "1"\)\)\s*\}/,
+    "An explicit user refresh must punch through the server's 2-minute quota cache via refresh=1.",
   );
   assert.match(
     source,
@@ -54,7 +59,7 @@ test("macOS usage-limits hydrates the last good record before refreshing", () =>
   );
   assert.match(
     source,
-    /APIClient\.shared\.fetchUsageLimits\(\s*devinEnabled: selected,\s*hiddenProviders: Self\.fetchGateHiddenProviders\(\)\s*\)[\s\S]*limitsPublicationAuthority\.publish\([\s\S]*UsageLimitsCache\.save\(published,\s*devinSelected: LimitsSettingsStore\.shared\.isVisible\("devin"\)\)/,
+    /APIClient\.shared\.fetchUsageLimits\(\s*devinEnabled: selected,\s*hiddenProviders: Self\.fetchGateHiddenProviders\(\),\s*forceRefresh: forceRefresh\s*\)[\s\S]*limitsPublicationAuthority\.publish\([\s\S]*UsageLimitsCache\.save\(published,\s*devinSelected: LimitsSettingsStore\.shared\.isVisible\("devin"\)\)/,
     "A successful background refresh must persist the authoritative record with the current Devin selection, so disabled quota is also removed from disk.",
   );
 });

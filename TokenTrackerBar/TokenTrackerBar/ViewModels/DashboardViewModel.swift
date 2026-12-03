@@ -83,6 +83,10 @@ class DashboardViewModel: ObservableObject {
     private var pendingFullRefreshAfterHiddenRefresh = false
     private var pendingUsagePublications = PendingUsagePublicationQueue()
     private var needsFullRefreshOnPopoverOpen = false
+    /// Set for the duration of a manual-sync-triggered load so its
+    /// usage-limits sub-fetch carries `refresh=1` (bypasses the server's
+    /// 2-minute quota cache). Cleared when the load finishes.
+    private var forceRefreshLimits = false
     private var summaryPublicationState = SummaryPublicationState()
     /// Tracks, per dataset, whether what we show came from the cross-device
     /// account aggregate — so a transient cloud failure can't silently replace
@@ -163,12 +167,16 @@ class DashboardViewModel: ObservableObject {
 
     // MARK: - Data Loading
 
-    func loadAll() async {
+    /// `forceRefreshLimits` is set by the popover's manual sync button: the
+    /// usage-limits sub-fetch then carries `refresh=1` so the server skips its
+    /// 2-minute in-memory cache. Scheduled/automatic loads keep the cached path.
+    func loadAll(forceRefreshLimits: Bool = false) async {
         guard !isLoading else {
             shouldReloadAfterCurrentLoad = true
             return
         }
         isLoading = true
+        self.forceRefreshLimits = forceRefreshLimits
         pendingFullRefreshAfterHiddenRefresh = false
         needsFullRefreshOnPopoverOpen = false
         error = nil
@@ -397,8 +405,9 @@ class DashboardViewModel: ObservableObject {
             // contains usable data (prevents losing the last good snapshot on an all-error
             // response from the server). Per-provider errors inside an otherwise-usable
             // response are still respected by the view (those providers are hidden).
+            let forceLimits = self.forceRefreshLimits
             group.addTask { @MainActor in
-                await self.refreshUsageLimits()
+                await self.refreshUsageLimits(forceRefresh: forceLimits)
             }
             group.addTask { @MainActor in
                 await self.refreshSubscriptions()
@@ -700,6 +709,7 @@ class DashboardViewModel: ObservableObject {
 
         isMenuBarSummaryLoading = false
         isLoading = false
+        forceRefreshLimits = false
         await finishDataLoad(allowPendingRefresh: firstError == nil)
     }
 
@@ -881,7 +891,7 @@ class DashboardViewModel: ObservableObject {
         do {
             _ = try await APIClient.shared.triggerSync(drain: true)
             lastBackgroundSyncAt = Date()
-            await loadAll()
+            await loadAll(forceRefreshLimits: true)
         } catch {
             self.error = error.localizedDescription
         }
@@ -972,7 +982,10 @@ class DashboardViewModel: ObservableObject {
     /// contains usable data (prevents losing the last good snapshot on an
     /// all-error response); per-provider errors inside an otherwise-usable
     /// response are still respected by the view (those providers are hidden).
-    private func refreshUsageLimits() async {
+    /// `forceRefresh` (an explicit user action like the popover sync button)
+    /// asks the server to skip its 2-minute in-memory cache via `refresh=1`;
+    /// scheduled polls keep the cached path.
+    private func refreshUsageLimits(forceRefresh: Bool = false) async {
         let issued = limitsPublicationAuthority.beginRequest()
         do {
             let selected = LimitsSettingsStore.shared.isVisible("devin")
@@ -980,7 +993,8 @@ class DashboardViewModel: ObservableObject {
             // — the server skips their upstream calls and credential reads.
             let fetched = try await APIClient.shared.fetchUsageLimits(
                 devinEnabled: selected,
-                hiddenProviders: Self.fetchGateHiddenProviders()
+                hiddenProviders: Self.fetchGateHiddenProviders(),
+                forceRefresh: forceRefresh
             )
             // Only the newest request may publish. A response fetched under a
             // superseded Devin selection is dropped here — before it can reach

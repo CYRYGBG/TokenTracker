@@ -4591,7 +4591,132 @@ async function fetchAntigravityLimits({
     return result;
   };
 
+  // The local quota summary carries no plan info. Enrich a successful local
+  // result with the plan label from (in order) GetUserStatus on the same
+  // port, the remote Cloud Code tier, and finally the last-good cache — so
+  // the menu-bar title stays "Antigravity Google AI Pro" (issue #1158-era
+  // contract) without making the quota itself depend on the remote read.
+  const finalizeLocalQuotaSummary = async (payload, { processInfo, workingPort, workingScheme, budgetedTimeoutMs: budget, requestFn: localRequestFn, signal: abortSignal }) => {
+    const result = finalizeQuotaSummary(payload);
+    const readUserStatusPlan = async () => {
+      const timeout = budget(ANTIGRAVITY_LOCAL_REQUEST_TIMEOUT_MS);
+      if (timeout <= 0) return null;
+      try {
+        const userStatus = await requestLocalJson({
+          scheme: workingScheme,
+          port: workingPort,
+          path: "/exa.language_server_pb.LanguageServerService/GetUserStatus",
+          body: antigravityDefaultBody(),
+          csrfToken: processInfo.csrfToken,
+          timeoutMs: timeout,
+          requestFn: localRequestFn,
+          signal: abortSignal,
+        });
+        // Read the plan fields directly: normalizeAntigravityResponse throws
+        // on an empty clientModelConfigs, which a plan-only read must not.
+        const info = userStatus?.userStatus?.planStatus?.planInfo || {};
+        return info.planDisplayName || info.displayName || info.productName
+          || info.planName || info.planShortName || null;
+      } catch (_error) {
+        return null;
+      }
+    };
+    const readRemotePlan = async () => {
+      try {
+        return await fetchAntigravityPlanLabel(fetchImpl, await resolveAntigravityAccessToken(creds, {
+          fetchImpl,
+          nowMs,
+          secretToolRunner,
+          signal,
+        }), signal);
+      } catch (_error) {
+        return null;
+      }
+    };
+    const readCachedPlan = () => {
+      const cached = readAntigravityLimitsCache({ home, nowMs });
+      return cached?.account_plan || null;
+    };
+    const plan = result.account_plan
+      || await readUserStatusPlan()
+      || await readRemotePlan()
+      || readCachedPlan();
+    if (!plan) return result;
+    const enriched = { ...result, account_plan: plan };
+    writeAntigravityLimitsCache(enriched, { home, nowMs });
+    return enriched;
+  };
+
   let remoteError = null;
+  // Personal fork (2026-12-03): Google's remote `retrieveUserQuotaSummary`
+  // only returns the Claude/GPT group for paid accounts and omits the live
+  // Gemini buckets (and often reset times), so a remote-first fetch rendered
+  // frozen "Cl 7d/Cl 5h 100%" while the running IDE's language server had
+  // fresh 4-window data. Probe the local IDE first (one shared process/port
+  // scan — nothing re-scans, so the budget is never spent twice); the remote
+  // OAuth path is now only a fallback for the agy CLI with no IDE running.
+  // `remoteTimeoutMs` is computed AFTER the local attempt so a budget the
+  // local probes exhausted skips the remote round instead of hanging again.
+  let localScan = null;
+  try {
+    const processScanTimeoutMs = budgetedTimeoutMs(ANTIGRAVITY_PROCESS_SCAN_TIMEOUT_MS);
+    if (processScanTimeoutMs > 0) {
+      let processInfo = await detectAntigravityProcess({
+        commandRunner,
+        platform,
+        timeoutMs: processScanTimeoutMs,
+        signal,
+      });
+      // No IDE process is not terminal: the agy CLI (remote OAuth) path below
+      // still applies, so remember the state instead of returning early.
+      if (processInfo.configured && !processInfo.error) {
+        const portScanTimeoutMs = budgetedTimeoutMs(ANTIGRAVITY_PROCESS_SCAN_TIMEOUT_MS);
+        if (portScanTimeoutMs > 0) {
+          const discoveredPorts = await listAntigravityPorts(processInfo.pid, {
+            commandRunner,
+            platform,
+            timeoutMs: portScanTimeoutMs,
+            signal,
+          });
+          processInfo = resolveAntigravityHubDiscovery(processInfo, {
+            home,
+            ports: discoveredPorts,
+          });
+          localScan = {
+            processInfo,
+            ports: mergeAntigravityProbePorts(processInfo, discoveredPorts),
+          };
+        }
+      }
+    }
+  } catch (scanError) {
+    remoteError = scanError;
+  }
+
+  if (localScan) {
+    try {
+      const local = await probeAntigravityQuota({
+        processInfo: localScan.processInfo,
+        ports: localScan.ports,
+        budgetedTimeoutMs,
+        requestFn,
+        signal,
+        finalizeQuotaSummary: (payload, portInfo) => finalizeLocalQuotaSummary(payload, {
+          processInfo: localScan.processInfo,
+          workingPort: portInfo?.port,
+          workingScheme: portInfo?.scheme,
+          budgetedTimeoutMs,
+          requestFn,
+          signal,
+        }),
+        finalize,
+      });
+      if (local) return local;
+    } catch (localError) {
+      remoteError = remoteError || localError;
+    }
+  }
+
   const remoteTimeoutMs = budgetedTimeoutMs(ANTIGRAVITY_REMOTE_TIMEOUT_MS);
   if (remoteTimeoutMs > 0) {
     try {
@@ -4615,152 +4740,127 @@ async function fetchAntigravityLimits({
         return remote;
       }
     } catch (error) {
-      remoteError = error;
+      remoteError = remoteError || error;
     }
   }
 
-  try {
-    const processScanTimeoutMs = budgetedTimeoutMs(ANTIGRAVITY_PROCESS_SCAN_TIMEOUT_MS);
-    if (processScanTimeoutMs <= 0) {
-      throw new Error(ANTIGRAVITY_BUDGET_EXHAUSTED_MESSAGE);
+  // The local scan already ran (or was skipped by budget); either way the
+  // remaining outcomes are the disk cache and the actionable error.
+  return antigravityUnavailableResult({
+    home,
+    nowMs,
+    platform,
+    securityRunner,
+    secretToolRunner,
+    credentialRunner,
+    remoteError: remoteError || (localScan ? new Error("Antigravity port detection failed: no working API port found") : null),
+    creds,
+  });
+}
+
+/**
+ * Shared local-IDE quota chain (personal fork): probe candidate ports, then
+ * RetrieveUserQuotaSummary → GetUserStatus → GetCommandModelConfigs. Returns
+ * a finalized result, or null when no port answered so the caller can fall
+ * back (remote OAuth / disk cache / error). Extracted so the local-first
+ * path and the legacy fallback chain share one probe order.
+ */
+async function probeAntigravityQuota({
+  processInfo,
+  ports,
+  budgetedTimeoutMs,
+  requestFn,
+  signal,
+  finalizeQuotaSummary,
+  finalize,
+}) {
+  let workingPort = null;
+  let workingScheme = "https";
+  // Each probe draws from the same budget, so a long port list cannot multiply it:
+  // once the guard is reached the loop stops and the cache fallback runs instead.
+  for (const port of ports) {
+    const probeTimeoutMs = budgetedTimeoutMs(ANTIGRAVITY_LOCAL_REQUEST_TIMEOUT_MS);
+    if (probeTimeoutMs <= 0) break;
+    const httpsProbe = await probeAntigravityPortResult(port, processInfo.csrfToken, { timeoutMs: probeTimeoutMs, requestFn, signal });
+    if (httpsProbe.ok) {
+      workingPort = port;
+      break;
     }
-    let processInfo = await detectAntigravityProcess({
-      commandRunner,
-      platform,
-      timeoutMs: processScanTimeoutMs,
-      signal,
-    });
-    if (!processInfo.configured) {
-      return antigravityUnavailableResult({
-        home,
-        nowMs,
-        platform,
-        securityRunner,
-        secretToolRunner,
-        credentialRunner,
-        remoteError,
-        creds,
-      });
-    }
-    if (processInfo.error) {
-      return { configured: true, error: processInfo.error };
-    }
-    const portScanTimeoutMs = budgetedTimeoutMs(ANTIGRAVITY_PROCESS_SCAN_TIMEOUT_MS);
-    if (portScanTimeoutMs <= 0) {
-      throw new Error(ANTIGRAVITY_BUDGET_EXHAUSTED_MESSAGE);
-    }
-    const discoveredPorts = await listAntigravityPorts(processInfo.pid, {
-      commandRunner,
-      platform,
-      timeoutMs: portScanTimeoutMs,
-      signal,
-    });
-    processInfo = resolveAntigravityHubDiscovery(processInfo, {
-      home,
-      ports: discoveredPorts,
-    });
-    const ports = mergeAntigravityProbePorts(processInfo, discoveredPorts);
-    let workingPort = null;
-    let workingScheme = "https";
-    // Each probe draws from the same budget, so a long port list cannot multiply it:
-    // once the guard is reached the loop stops and the cache fallback runs instead.
-    for (const port of ports) {
-      const probeTimeoutMs = budgetedTimeoutMs(ANTIGRAVITY_LOCAL_REQUEST_TIMEOUT_MS);
-      if (probeTimeoutMs <= 0) break;
-      const httpsProbe = await probeAntigravityPortResult(port, processInfo.csrfToken, { timeoutMs: probeTimeoutMs, requestFn, signal });
-      if (httpsProbe.ok) {
+    // Skip the plain-HTTP fallback on a port that already answered over TLS.
+    // agy 1.5.17 serves HTTPS on both loopback ports and requires a CSRF
+    // token; probing the same port with HTTP only logs a handshake error.
+    // Still try HTTP when HTTPS never got a response, or when a hub file
+    // advertises this port as HTTP and a CSRF token is known.
+    const tryHttp = !httpsProbe.responded && (!processInfo.csrfToken || port === processInfo.hubPort);
+    if (tryHttp) {
+      const httpProbeTimeoutMs = budgetedTimeoutMs(ANTIGRAVITY_LOCAL_REQUEST_TIMEOUT_MS);
+      if (httpProbeTimeoutMs <= 0) break;
+      if (await probeAntigravityPort(port, processInfo.csrfToken, { timeoutMs: httpProbeTimeoutMs, requestFn, scheme: "http", signal })) {
         workingPort = port;
+        workingScheme = "http";
         break;
       }
-      // Skip the plain-HTTP fallback on a port that already answered over TLS.
-      // agy 1.5.17 serves HTTPS on both loopback ports and requires a CSRF
-      // token; probing the same port with HTTP only logs a handshake error.
-      // Still try HTTP when HTTPS never got a response, or when a hub file
-      // advertises this port as HTTP and a CSRF token is known.
-      const tryHttp = !httpsProbe.responded && (!processInfo.csrfToken || port === processInfo.hubPort);
-      if (tryHttp) {
-        const httpProbeTimeoutMs = budgetedTimeoutMs(ANTIGRAVITY_LOCAL_REQUEST_TIMEOUT_MS);
-        if (httpProbeTimeoutMs <= 0) break;
-        if (await probeAntigravityPort(port, processInfo.csrfToken, { timeoutMs: httpProbeTimeoutMs, requestFn, scheme: "http", signal })) {
-          workingPort = port;
-          workingScheme = "http";
-          break;
-        }
-      }
     }
-    if (!workingPort) {
-      throw new Error("Antigravity port detection failed: no working API port found");
-    }
+  }
+  if (!workingPort) return null;
 
-    const quotaTimeoutMs = budgetedTimeoutMs(ANTIGRAVITY_LOCAL_REQUEST_TIMEOUT_MS);
-    if (quotaTimeoutMs > 0) {
-      try {
-        const quotaSummary = await requestLocalJson({
-          scheme: workingScheme,
-          port: workingPort,
-          path: "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary",
-          body: antigravityDefaultBody(),
-          csrfToken: processInfo.csrfToken,
-          timeoutMs: quotaTimeoutMs,
-          requestFn,
-          signal,
-        });
-        return finalizeQuotaSummary(quotaSummary);
-      } catch (_quotaError) {
-        // quota summary not available (IDE servers return 404) → fall back to GetUserStatus
-      }
-    }
-
-    const userStatusTimeoutMs = budgetedTimeoutMs(ANTIGRAVITY_LOCAL_REQUEST_TIMEOUT_MS);
-    if (userStatusTimeoutMs <= 0) {
-      throw new Error(ANTIGRAVITY_BUDGET_EXHAUSTED_MESSAGE);
-    }
+  const quotaTimeoutMs = budgetedTimeoutMs(ANTIGRAVITY_LOCAL_REQUEST_TIMEOUT_MS);
+  if (quotaTimeoutMs > 0) {
     try {
-      const userStatus = await requestLocalJson({
+      const quotaSummary = await requestLocalJson({
         scheme: workingScheme,
         port: workingPort,
-        path: "/exa.language_server_pb.LanguageServerService/GetUserStatus",
+        path: "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary",
         body: antigravityDefaultBody(),
         csrfToken: processInfo.csrfToken,
-        timeoutMs: userStatusTimeoutMs,
+        timeoutMs: quotaTimeoutMs,
         requestFn,
         signal,
       });
-      return finalize(userStatus);
-    } catch (primaryError) {
-      const configsTimeoutMs = budgetedTimeoutMs(ANTIGRAVITY_LOCAL_REQUEST_TIMEOUT_MS);
-      if (configsTimeoutMs <= 0) throw primaryError;
-      const fallbackPort =
-        Number.isFinite(processInfo.extensionPort) && processInfo.extensionPort > 0
-          ? processInfo.extensionPort
-          : workingPort;
-      // agy has no extension server port; try HTTP on the same port
-      const fallbackScheme = !processInfo.csrfToken && fallbackPort === workingPort
-        ? (workingScheme === "https" ? "http" : "https")
-        : (fallbackPort === workingPort ? "https" : "http");
-      const modelConfigs = await requestLocalJson({
-        scheme: fallbackScheme,
-        port: fallbackPort,
-        path: "/exa.language_server_pb.LanguageServerService/GetCommandModelConfigs",
-        body: antigravityDefaultBody(),
-        csrfToken: processInfo.csrfToken,
-        timeoutMs: configsTimeoutMs,
-        requestFn,
-        signal,
-      });
-      return finalize(modelConfigs, { fallbackToConfigs: true });
+      return await finalizeQuotaSummary(quotaSummary, { port: workingPort, scheme: workingScheme });
+    } catch (_quotaError) {
+      // quota summary not available (IDE servers return 404) → fall back to GetUserStatus
     }
-  } catch (error) {
-    return antigravityUnavailableResult({
-      home,
-      nowMs,
-      platform,
-      securityRunner,
-      secretToolRunner,
-      credentialRunner,
-      remoteError: remoteError || error,
-      creds,
+  }
+
+  const userStatusTimeoutMs = budgetedTimeoutMs(ANTIGRAVITY_LOCAL_REQUEST_TIMEOUT_MS);
+  if (userStatusTimeoutMs <= 0) {
+    throw new Error(ANTIGRAVITY_BUDGET_EXHAUSTED_MESSAGE);
+  }
+  try {
+    const userStatus = await requestLocalJson({
+      scheme: workingScheme,
+      port: workingPort,
+      path: "/exa.language_server_pb.LanguageServerService/GetUserStatus",
+      body: antigravityDefaultBody(),
+      csrfToken: processInfo.csrfToken,
+      timeoutMs: userStatusTimeoutMs,
+      requestFn,
+      signal,
     });
+    return finalize(userStatus);
+  } catch (primaryError) {
+    const configsTimeoutMs = budgetedTimeoutMs(ANTIGRAVITY_LOCAL_REQUEST_TIMEOUT_MS);
+    if (configsTimeoutMs <= 0) throw primaryError;
+    const fallbackPort =
+      Number.isFinite(processInfo.extensionPort) && processInfo.extensionPort > 0
+        ? processInfo.extensionPort
+        : workingPort;
+    // agy has no extension server port; try HTTP on the same port
+    const fallbackScheme = !processInfo.csrfToken && fallbackPort === workingPort
+      ? (workingScheme === "https" ? "http" : "https")
+      : (fallbackPort === workingPort ? "https" : "http");
+    const modelConfigs = await requestLocalJson({
+      scheme: fallbackScheme,
+      port: fallbackPort,
+      path: "/exa.language_server_pb.LanguageServerService/GetCommandModelConfigs",
+      body: antigravityDefaultBody(),
+      csrfToken: processInfo.csrfToken,
+      timeoutMs: configsTimeoutMs,
+      requestFn,
+      signal,
+    });
+    return finalize(modelConfigs, { fallbackToConfigs: true });
   }
 }
 

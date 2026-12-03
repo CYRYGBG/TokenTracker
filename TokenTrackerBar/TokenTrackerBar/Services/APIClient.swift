@@ -111,13 +111,19 @@ actor APIClient {
     /// must skip entirely — no upstream call, no credential read. Like the
     /// Devin flag, an explicit list requires the local-auth header; omitted
     /// means "fetch every configured provider" (the legacy behavior).
-    func fetchUsageLimits(devinEnabled: Bool = false, hiddenProviders: [String] = []) async throws -> UsageLimitsResponse {
+    /// `forceRefresh` appends `refresh=1` (an explicit user action, e.g. the
+    /// popover's sync button) so the server punches through its 2-minute
+    /// in-memory cache instead of replaying stale quota rows.
+    func fetchUsageLimits(devinEnabled: Bool = false, hiddenProviders: [String] = [], forceRefresh: Bool = false) async throws -> UsageLimitsResponse {
         var items: [URLQueryItem] = []
         if devinEnabled {
             items.append(URLQueryItem(name: "devin", value: "1"))
         }
         if !hiddenProviders.isEmpty {
             items.append(URLQueryItem(name: "hidden", value: hiddenProviders.joined(separator: ",")))
+        }
+        if forceRefresh {
+            items.append(URLQueryItem(name: "refresh", value: "1"))
         }
         return try await fetch(
             "/functions/tokentracker-usage-limits",

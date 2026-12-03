@@ -5380,6 +5380,114 @@ describe("fetchAntigravityLimits remote OAuth", () => {
     }
   });
 
+  // Personal fork (2026-12-03): Google's remote quota summary omits the live
+  // Gemini buckets, so a running IDE must win over the remote OAuth read even
+  // when the remote call would succeed.
+  it("prefers the running local IDE over a successful remote OAuth quota read", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-agy-local-first-"));
+    try {
+      writeAntigravityOauthToken(tmp);
+      const commandRunner = (command) => {
+        if (command === "/bin/ps") {
+          return {
+            stdout: "123 /Applications/Antigravity.app/Contents/MacOS/language_server_macos --app_data_dir antigravity --csrf_token abc123\n",
+            status: 0,
+          };
+        }
+        if (command === binaryProbe) return { stdout: "/usr/bin/lsof\n", status: 0 };
+        if (String(command).endsWith("lsof")) {
+          return { stdout: "lang 123 me 22u IPv4 0x123 0t0 TCP 127.0.0.1:51234 (LISTEN)\n", status: 0 };
+        }
+        return { stdout: "", stderr: "", status: 1 };
+      };
+      // Local IDE reports the real 4-window shape (Gemini partially used, 3p untouched).
+      const requestFn = async ({ path: requestPath }) => {
+        if (requestPath.includes("GetStatus") || requestPath.includes("GetUnleashData")) return { code: 0 };
+        if (requestPath.includes("RetrieveUserQuotaSummary")) {
+          return {
+            code: 0,
+            response: antigravityQuotaSummaryPayload(),
+          };
+        }
+        throw new Error(`unexpected ${requestPath}`);
+      };
+      const calls = [];
+      const result = await fetchAntigravityLimits({
+        platform: "linux",
+        home: tmp,
+        commandRunner,
+        requestFn,
+        fetchImpl: antigravityRemoteFetchImpl({ calls }),
+        nowMs: Date.parse("2026-08-31T00:00:00.000Z"),
+      });
+      assert.equal(result.configured, true);
+      assert.equal(result.error, null);
+      // The local IDE's numbers win (42/18/60/10), not the remote fixture's.
+      assert.equal(result.primary_window.used_percent, 42);
+      assert.equal(result.tertiary_window.used_percent, 60);
+      assert.equal(result.quaternary_window.used_percent, 10);
+      // The remote Cloud Code quota endpoint was never consulted.
+      assert.ok(!calls.some((url) => url.includes("retrieveUserQuotaSummary")));
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  // The local quota summary carries no plan info; the fork enriches it from
+  // GetUserStatus on the same port so the title stays "Antigravity Google AI Pro".
+  it("enriches local IDE quota with the plan label from GetUserStatus", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-agy-local-plan-"));
+    try {
+      writeAntigravityOauthToken(tmp);
+      const commandRunner = (command) => {
+        if (command === "/bin/ps") {
+          return {
+            stdout: "123 /Applications/Antigravity.app/Contents/MacOS/language_server_macos --app_data_dir antigravity --csrf_token abc123\n",
+            status: 0,
+          };
+        }
+        if (command === binaryProbe) return { stdout: "/usr/bin/lsof\n", status: 0 };
+        if (String(command).endsWith("lsof")) {
+          return { stdout: "lang 123 me 22u IPv4 0x123 0t0 TCP 127.0.0.1:51234 (LISTEN)\n", status: 0 };
+        }
+        return { stdout: "", stderr: "", status: 1 };
+      };
+      const requestFn = async ({ path: requestPath }) => {
+        if (requestPath.includes("GetStatus") || requestPath.includes("GetUnleashData")) return { code: 0 };
+        if (requestPath.includes("RetrieveUserQuotaSummary")) {
+          return { code: 0, response: antigravityQuotaSummaryPayload() };
+        }
+        if (requestPath.includes("GetUserStatus")) {
+          return {
+            code: 0,
+            userStatus: {
+              email: "user@example.com",
+              planStatus: { planInfo: { planDisplayName: "Google AI Pro" } },
+              cascadeModelConfigData: { clientModelConfigs: [] },
+            },
+          };
+        }
+        throw new Error(`unexpected ${requestPath}`);
+      };
+      const result = await fetchAntigravityLimits({
+        platform: "linux",
+        home: tmp,
+        commandRunner,
+        requestFn,
+        async fetchImpl() {
+          return { ok: false, status: 503, async json() { return {}; } };
+        },
+        nowMs: Date.parse("2026-08-31T00:00:00.000Z"),
+      });
+      assert.equal(result.configured, true);
+      assert.equal(result.error, null);
+      assert.equal(result.account_plan, "Google AI Pro");
+      assert.equal(result.primary_window.used_percent, 42);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it("falls back to last-good cache when Cloud Code fails and the IDE is closed", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-agy-remote-cache-"));
     try {
