@@ -1223,6 +1223,80 @@ describe("getUsageLimits", () => {
     }
   });
 
+  it("threads trackerDir into ZCode manual API key lookup and does not mask auth errors with stale cache", async () => {
+    resetUsageLimitsCache();
+    const { writeStoredApiKey } = require("../src/lib/provider-api-key-store");
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-limits-zcode-manual-"));
+    try {
+      const trackerDir = path.join(tmp, ".tokentracker-personal", "tracker");
+      await writeStoredApiKey({ provider: "zcode", trackerDir, apiKey: "manual-zcode-key-1" });
+      const futureMs = Date.now() + 5 * 60 * 60 * 1000;
+      const isQuotaUrl = (url) => String(url).includes("/api/monitor/usage/quota/limit");
+
+      const ok = await getUsageLimits({
+        home: tmp,
+        trackerDir,
+        env: {},
+        platform: "linux",
+        providerTimeoutMs: 2000,
+        securityRunner: inactiveRunner,
+        commandRunner: inactiveRunner,
+        fetchImpl(url, init) {
+          if (isQuotaUrl(url)) {
+            assert.equal(init?.headers?.authorization, "manual-zcode-key-1");
+            return Promise.resolve({
+              ok: true,
+              status: 200,
+              json: async () => ({
+                code: 200,
+                success: true,
+                data: {
+                  level: "pro",
+                  limits: [
+                    { type: "CREDIT_LIMIT", unit: 3, number: 5, percentage: 21, nextResetTime: futureMs },
+                    { type: "CREDIT_LIMIT", unit: 6, number: 1, percentage: 10, nextResetTime: futureMs + 86_400_000 },
+                  ],
+                },
+              }),
+            });
+          }
+          return pendingUnlessCodexReset(url);
+        },
+      });
+      assert.equal(ok.zcode.configured, true);
+      assert.equal(ok.zcode.error, null);
+      assert.equal(ok.zcode.plan_label, "Pro");
+      assert.equal(ok.zcode.credential_source, "stored");
+      assert.equal(ok.zcode.primary_window.used_percent, 21);
+
+      resetUsageLimitsCache();
+
+      // An auth error (401) on the manual key must surface immediately, never stale cache bars.
+      const rejected = await getUsageLimits({
+        home: tmp,
+        trackerDir,
+        env: {},
+        platform: "linux",
+        providerTimeoutMs: 2000,
+        securityRunner: inactiveRunner,
+        commandRunner: inactiveRunner,
+        fetchImpl(url) {
+          if (isQuotaUrl(url)) {
+            return Promise.resolve({ ok: false, status: 401, json: async () => ({ code: 401 }) });
+          }
+          return pendingUnlessCodexReset(url);
+        },
+      });
+      assert.equal(rejected.zcode.auth_error, true);
+      assert.equal(rejected.zcode.credential_source, "stored");
+      assert.match(String(rejected.zcode.error), /Invalid or expired ZCode Coding Plan API key/);
+      assert.equal(rejected.zcode.primary_window, undefined);
+    } finally {
+      resetUsageLimitsCache();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it("does not resurrect ZCode from disk cache when the CLI is not installed", async () => {
     resetUsageLimitsCache();
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-limits-zcode-gone-"));

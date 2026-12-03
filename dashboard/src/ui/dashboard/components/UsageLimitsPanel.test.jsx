@@ -1484,4 +1484,89 @@ describe("UsageLimitsPanel", () => {
     expect(screen.getByText("Connect Devin")).toBeInTheDocument();
     expect(screen.getByText("devin auth login")).toBeInTheDocument();
   });
+
+  it("shows the ZCode Coding Plan setup hint on auth error and saves a manual API key", async () => {
+    const onProviderKeySaved = vi.fn();
+    render(
+      <UsageLimitsPanel
+        zcode={{
+          configured: true,
+          auth_error: true,
+          error: "ZCode 4.x encrypts credentials in the OS keychain and cannot be read automatically.",
+        }}
+        order={["zcode"]}
+        onProviderKeySaved={onProviderKeySaved}
+      />,
+    );
+
+    expect(screen.getByText("ZCode")).toBeInTheDocument();
+    expect(screen.getByText("Connect ZCode Coding Plan")).toBeInTheDocument();
+    const input = screen.getByPlaceholderText("Paste API key");
+    await fireEvent.change(input, { target: { value: "bigmodel-dedicated-key-123" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Save key" }));
+    });
+
+    await vi.waitFor(() => {
+      expect(saveProviderApiKey).toHaveBeenCalledWith("zcode", "bigmodel-dedicated-key-123");
+    });
+    expect(onProviderKeySaved).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the ZCode stored-key editor collapsed until expanded and clicked", async () => {
+    const onProviderKeySaved = vi.fn();
+    render(
+      <UsageLimitsPanel
+        zcode={{
+          configured: true,
+          error: null,
+          plan_kind: "coding-plan",
+          plan_label: "Pro",
+          credential_source: "stored",
+          primary_window: { used_percent: 24, reset_at: "2026-12-03T18:00:00.000Z" },
+          secondary_window: { used_percent: 12, reset_at: "2026-12-09T00:00:00.000Z" },
+        }}
+        order={["zcode"]}
+        onProviderKeySaved={onProviderKeySaved}
+      />,
+    );
+
+    expect(screen.getByText("ZCode Pro")).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText("Paste API key")).not.toBeInTheDocument();
+    expect(screen.queryByText("Replace API key")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("ZCode Pro"));
+    const replaceBtn = screen.getByRole("button", { name: "Replace API key" });
+    expect(screen.queryByPlaceholderText("Paste API key")).not.toBeInTheDocument();
+
+    fireEvent.click(replaceBtn);
+    const input = screen.getByPlaceholderText("Paste API key");
+    await fireEvent.change(input, { target: { value: "bigmodel-rotated-key-456" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Save key" }));
+    });
+
+    await vi.waitFor(() => {
+      expect(saveProviderApiKey).toHaveBeenCalledWith("zcode", "bigmodel-rotated-key-456");
+    });
+    expect(onProviderKeySaved).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the env credential notice when ZCode uses ZCODE_API_KEY", () => {
+    render(
+      <UsageLimitsPanel
+        zcode={{
+          configured: true,
+          error: null,
+          plan_kind: "coding-plan",
+          plan_label: "Pro",
+          credential_source: "env",
+          primary_window: { used_percent: 15, reset_at: "2026-12-03T18:00:00.000Z" },
+        }}
+        order={["zcode"]}
+      />,
+    );
+
+    expect(screen.getByText(/Using ZCODE_API_KEY from the environment/)).toBeInTheDocument();
+  });
 });

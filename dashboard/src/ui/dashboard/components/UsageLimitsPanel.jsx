@@ -22,12 +22,14 @@ const PROVIDER_KEY_ENV = {
   opencodeGo: "OPENCODE_GO_API_KEY",
   commandCode: "COMMAND_CODE_API_KEY",
   deepseek: "DEEPSEEK_API_KEY",
+  zcode: "ZCODE_API_KEY",
 };
 
 const PROVIDER_KEY_STORE_ID = {
   opencodeGo: "opencode-go",
   commandCode: "command-code",
   deepseek: "deepseek",
+  zcode: "zcode",
 };
 
 function commandCodeSetupPlatform() {
@@ -977,13 +979,16 @@ function renderConfiguredProvider(id, data, title, mode, expanded, onToggle, bad
       toggleOnHeader={id === "zcode"}
     >
       <LimitWindowSection mode={mode} rows={rows} extra={extra} expanded={expanded} />
-      {id === "opencodeGo" || id === "commandCode" || id === "deepseek" ? (
+      {id === "opencodeGo" || id === "commandCode" || id === "deepseek" || id === "zcode" ? (
         <EnvCredentialNotice providerId={id} data={data} onSaved={onKeySaved} />
       ) : null}
       {subscription ? <SubscriptionBar subscription={subscription} now={now} mode={mode} /> : null}
       {expanded ? <LimitDetail rows={rows} mode={mode} now={now} /> : null}
       {expanded && subscription ? (
         <SubscriptionDetail subscription={subscription} now={now} />
+      ) : null}
+      {id === "zcode" && expanded && data?.credential_source === "stored" ? (
+        <ZcodeStoredKeyEditor onSaved={onKeySaved} />
       ) : null}
       {id === "zcode" && data.start_plan?.configured ? (
         <ZcodeStartPlanSection data={data.start_plan} mode={mode} now={now} />
@@ -1032,6 +1037,7 @@ function renderProviderGroup(id, data, mode, expanded, onToggle, subscription = 
         {id === "agentPlan" ? <SetupHint title={copy("limits.agentPlan.setupHint.title")}><ArkAgentPlanSetupHint /></SetupHint> : null}
         {id === "devin" ? <SetupHint title={copy("limits.devin.setupHint.title")}><DevinSetupHint /></SetupHint> : null}
         {id === "deepseek" ? <SetupHint title={copy("limits.deepseek.setupHint.title")}><DeepseekSetupHint onSaved={onKeySaved} /></SetupHint> : null}
+        {id === "zcode" ? <SetupHint title={copy("limits.zcode.setupHint.title")}><ZcodeSetupHint onSaved={onKeySaved} /></SetupHint> : null}
       </>,
       expanded,
       onToggle,
@@ -1061,6 +1067,8 @@ function renderProviderGroup(id, data, mode, expanded, onToggle, subscription = 
           : null}
         {id === "deepseek" ? <SetupHint title={copy("limits.deepseek.setupHint.title")}><DeepseekSetupHint onSaved={onKeySaved} /></SetupHint> : null}
         {id === "deepseek" ? <EnvCredentialNotice providerId={id} data={data} onSaved={onKeySaved} /> : null}
+        {id === "zcode" ? <SetupHint title={copy("limits.zcode.setupHint.title")}><ZcodeSetupHint onSaved={onKeySaved} /></SetupHint> : null}
+        {id === "zcode" ? <EnvCredentialNotice providerId={id} data={data} onSaved={onKeySaved} /> : null}
         {id === "opencodeGo" ? <SetupHint title={copy("limits.opencodeGo.setupHint.title")}><OpenCodeGoSetupHint onSaved={onKeySaved} /></SetupHint> : null}
         {id === "commandCode" ? <SetupHint title={copy("limits.commandCode.setupHint.title")}><CommandCodeSetupHint onSaved={onKeySaved} /></SetupHint> : null}
         {id === "codingPlan" ? <SetupHint title={copy("limits.codingPlan.setupHint.title")}><ArkCodingPlanSetupHint /></SetupHint> : null}
@@ -1407,6 +1415,85 @@ function DeepseekSetupHint({ onSaved }) {
           <ProviderKeyInput provider="deepseek" onSaved={onSaved} />
         </HintStep>
       </ol>
+    </div>
+  );
+}
+
+// ZCode 4.x encrypts local credentials in the OS keychain (enc:v2:os:), which
+// external processes cannot decrypt. A Coding Plan API key created in the user's
+// BigModel / Z.ai console lets TokenTracker read the 5h / weekly / tools quota
+// windows without touching ZCode's keychain. Stored in a 0600 local-only file.
+function ZcodeSetupHint({ onSaved }) {
+  return (
+    <div className="mt-3 text-[11px] text-oai-gray-600 dark:text-oai-gray-300">
+      <div className="mt-0.5 leading-snug text-oai-gray-500 dark:text-oai-gray-400">
+        {copy("limits.zcode.setupHint.subtitle")}
+      </div>
+      <ol className="mt-2.5 space-y-2.5">
+        <HintStep n="1">
+          <div>{copy("limits.zcode.setupHint.step1")}</div>
+          <a
+            href="https://bigmodel.cn/usercenter/proj-mgmt/apikeys"
+            target="_blank"
+            rel="noreferrer"
+            onClick={(e) => e.stopPropagation()}
+            className="mt-1 inline-flex items-center gap-1 rounded-md bg-oai-brand/10 px-2 py-1 font-medium text-oai-brand hover:bg-oai-brand/15 transition-colors"
+          >
+            {copy("limits.zcode.setupHint.cta")}
+            <ExternalArrow />
+          </a>
+        </HintStep>
+        <HintStep n="2">
+          <div>{copy("limits.zcode.setupHint.step2")}</div>
+          <ProviderKeyInput provider="zcode" onSaved={onSaved} />
+        </HintStep>
+      </ol>
+    </div>
+  );
+}
+
+// Shown only when a stored ZCode key is active and the card is expanded: stays
+// collapsed to a single action button until clicked so users can rotate keys or
+// switch accounts without an always-open input field.
+function ZcodeStoredKeyEditor({ onSaved }) {
+  const [editing, setEditing] = useState(false);
+
+  const handleSaved = () => {
+    setEditing(false);
+    onSaved?.();
+  };
+
+  return (
+    <div
+      className="mt-2 border-t border-oai-gray-200/70 pt-2 dark:border-oai-gray-800/70"
+      onClick={(e) => e.stopPropagation()}
+      onKeyDown={(e) => e.stopPropagation()}
+    >
+      {editing ? (
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2 text-[11px] text-oai-gray-600 dark:text-oai-gray-300">
+            <span className="font-medium text-oai-gray-700 dark:text-oai-gray-200">
+              {copy("limits.zcode.apiKey.replace")}
+            </span>
+            <button
+              type="button"
+              onClick={() => setEditing(false)}
+              className="rounded px-1.5 py-0.5 text-[10.5px] text-oai-gray-500 hover:bg-oai-gray-100 hover:text-oai-gray-700 dark:text-oai-gray-400 dark:hover:bg-oai-gray-800 dark:hover:text-oai-gray-200 transition-colors"
+            >
+              {copy("limits.zcode.apiKey.cancel")}
+            </button>
+          </div>
+          <ProviderKeyInput provider="zcode" onSaved={handleSaved} />
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={() => setEditing(true)}
+          className="text-[11px] font-medium text-oai-brand hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500 rounded"
+        >
+          {copy("limits.zcode.apiKey.replace")}
+        </button>
+      )}
     </div>
   );
 }

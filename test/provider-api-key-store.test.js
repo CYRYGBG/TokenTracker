@@ -79,9 +79,17 @@ test("supports an explicit trackerDir and validates provider ids", () => {
   assert.equal(resolveProviderKeyPath({ provider: "../escape", trackerDir }), null);
   assert.equal(isProviderId("opencode-go"), true);
   assert.equal(isProviderId("command-code"), true);
+  assert.equal(isProviderId("deepseek"), true);
+  assert.equal(isProviderId("zcode"), true);
   assert.equal(isProviderId("nope"), false);
   assert.equal(envNameForProvider("opencode-go"), "OPENCODE_GO_API_KEY");
   assert.equal(envNameForProvider("command-code"), "COMMAND_CODE_API_KEY");
+  assert.equal(envNameForProvider("deepseek"), "DEEPSEEK_API_KEY");
+  assert.equal(envNameForProvider("zcode"), "ZCODE_API_KEY");
+  assert.equal(
+    resolveProviderKeyPath({ provider: "zcode", trackerDir }),
+    path.join(trackerDir, "zcode-api-key.json"),
+  );
 });
 
 test("rejects keys that cannot be sent verbatim in an auth header", async () => {

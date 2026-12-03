@@ -3169,3 +3169,206 @@ describe("ZCode limits disk cache", () => {
     }
   });
 });
+
+describe("ZCode 4.x OS-encrypted credentials and manual API key", () => {
+  const { writeStoredApiKey } = require("../src/lib/provider-api-key-store");
+
+  function codingPlanQuotaPayload(level = "pro", fiveHourPct = 18, weeklyPct = 11) {
+    return {
+      code: 200,
+      success: true,
+      data: {
+        level,
+        limits: [
+          { type: "CREDIT_LIMIT", unit: 3, number: 5, percentage: fiveHourPct, nextResetTime: Date.now() + 3 * 3_600_000 },
+          { type: "CREDIT_LIMIT", unit: 6, number: 1, percentage: weeklyPct, nextResetTime: Date.now() + 5 * 86_400_000 },
+          { type: "TIME_LIMIT", unit: 5, number: 1, percentage: 2, nextResetTime: Date.now() + 10 * 86_400_000 },
+        ],
+      },
+    };
+  }
+
+  it("drops enc:v2:os per-account team keys so ciphertext is never sent upstream", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tt-zcode-encv2-team-"));
+    try {
+      const v2 = path.join(tmp, ".zcode", "v2");
+      fs.mkdirSync(v2, { recursive: true });
+      fs.writeFileSync(path.join(v2, "credential-source"), "os\n", "utf8");
+      fs.writeFileSync(path.join(v2, "setting.json"), JSON.stringify({
+        providerFamilyDomain: "bigmodel",
+        providerFamilyConnectionSelections: { bigmodel: { kind: "individual-coding-plan" } },
+      }), "utf8");
+      fs.writeFileSync(path.join(v2, "config.json"), JSON.stringify({
+        provider: {
+          "builtin:bigmodel-coding-plan": { enabled: true, options: { apiKey: "stale-old-account-key" } },
+        },
+      }), "utf8");
+      fs.writeFileSync(path.join(v2, "credentials.json"), JSON.stringify({
+        "oauth:active_provider": "enc:v2:os:5066b4",
+        zcodejwttoken: "enc:v2:os:jwtcipher",
+        "account-provider:account:bigmodel-individual-coding-plan:identity": "enc:v2:os:id1",
+        "account-provider:coding-plan:account:bigmodel-team-coding-plan:account:14241775145149565:api-key": "enc:v2:os:50teamcipher",
+      }), "utf8");
+
+      const detailed = loadZcodeAuthCandidatesDetailed({ home: tmp, env: {} });
+      assert.deepEqual(detailed.auths, []);
+      assert.deepEqual(detailed.droppedUnprovenProviderKeys, ["builtin:bigmodel-coding-plan"]);
+      assert.equal(detailed.encryptedCredentialsDetected, true);
+
+      let fetchCalls = 0;
+      const result = await fetchZcodeLimits({
+        home: tmp,
+        env: {},
+        fetchImpl: async () => {
+          fetchCalls += 1;
+          throw new Error("ciphertext must never be sent to upstream API");
+        },
+      });
+      assert.equal(fetchCalls, 0);
+      assert.equal(result.configured, true);
+      assert.equal(result.auth_error, true);
+      assert.match(String(result.error), /OS keychain|API key/i);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("reports OS-keychain encryption cleanly on a fresh ZCode 4.x home with no legacy config.json", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tt-zcode-encv2-fresh-"));
+    try {
+      const v2 = path.join(tmp, ".zcode", "v2");
+      fs.mkdirSync(v2, { recursive: true });
+      fs.writeFileSync(path.join(v2, "credentials.json"), JSON.stringify({
+        "oauth:active_provider": "enc:v2:os:5066b4",
+        zcodejwttoken: "enc:v2:os:jwtcipher",
+        "account-provider:account:bigmodel-individual-coding-plan:identity": "enc:v2:os:id1",
+      }), "utf8");
+
+      const result = await fetchZcodeLimits({
+        home: tmp,
+        env: {},
+        fetchImpl: async () => { throw new Error("network must not be reached"); },
+      });
+      assert.equal(result.configured, true);
+      assert.equal(result.auth_error, true);
+      assert.match(String(result.error), /ZCode 4\.x encrypts credentials in the OS keychain/);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("uses a stored manual ZCode API key ahead of enc:v2/config.json, respects region, and isolates cache per key", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tt-zcode-manual-key-"));
+    const trackerDir = path.join(tmp, ".tokentracker-personal", "tracker");
+    try {
+      const v2 = path.join(tmp, ".zcode", "v2");
+      fs.mkdirSync(v2, { recursive: true });
+      fs.writeFileSync(path.join(v2, "setting.json"), JSON.stringify({
+        providerFamilyDomain: "bigmodel",
+      }), "utf8");
+      // Stale availability marking bigmodel unavailable must not block an explicit manual key.
+      fs.writeFileSync(path.join(v2, "coding-plan-cache.json"), JSON.stringify({
+        entryStatus: {
+          items: { "builtin:bigmodel-coding-plan": { status: "unavailable" } },
+        },
+      }), "utf8");
+      fs.writeFileSync(path.join(v2, "credentials.json"), JSON.stringify({
+        "account-provider:coding-plan:account:bigmodel-team-coding-plan:account:14241775145149565:api-key": "enc:v2:os:50teamcipher",
+      }), "utf8");
+
+      await writeStoredApiKey({ provider: "zcode", trackerDir, apiKey: "bigmodel-dedicated-key-A" });
+
+      const seen = [];
+      const nowMs = Date.now();
+      const first = await fetchZcodeLimits({
+        home: tmp,
+        trackerDir,
+        env: {},
+        nowMs,
+        fetchImpl: async (url, init) => {
+          seen.push({ url, authorization: init?.headers?.authorization });
+          return { ok: true, status: 200, async json() { return codingPlanQuotaPayload("pro", 22, 14); } };
+        },
+      });
+      assert.deepEqual(seen, [
+        { url: "https://bigmodel.cn/api/monitor/usage/quota/limit", authorization: "bigmodel-dedicated-key-A" },
+      ]);
+      assert.equal(first.configured, true);
+      assert.equal(first.error, null);
+      assert.equal(first.plan_label, "Pro");
+      assert.equal(first.credential_source, "stored");
+      assert.equal(first.primary_window.used_percent, 22);
+      assert.equal(first.secondary_window.used_percent, 14);
+      assert.equal(first.reset_credits, undefined);
+      assert.equal(first.start_plan, undefined);
+
+      // Transient network failure falls back to the trackerDir cache for the same manual key.
+      const fallback = await fetchZcodeLimits({
+        home: tmp,
+        trackerDir,
+        env: {},
+        nowMs: nowMs + 60_000,
+        fetchImpl: async () => { throw new Error("network down"); },
+      });
+      assert.equal(fallback.source, "disk-cache");
+      assert.equal(fallback.stale, true);
+      assert.equal(fallback.credential_source, "stored");
+      assert.equal(fallback.primary_window.used_percent, 22);
+
+      // Rotating to a different manual key invalidates the previous key's cache partition.
+      await writeStoredApiKey({ provider: "zcode", trackerDir, apiKey: "bigmodel-dedicated-key-B" });
+      const rotatedFail = await fetchZcodeLimits({
+        home: tmp,
+        trackerDir,
+        env: {},
+        nowMs: nowMs + 120_000,
+        fetchImpl: async () => { throw new Error("network down"); },
+      });
+      assert.equal(rotatedFail.source, undefined);
+      assert.match(String(rotatedFail.error), /network down/);
+      assert.equal(rotatedFail.credential_source, "stored");
+
+      // Auth rejection (401) surfaces auth_error and clear replacement hint, never stale bars.
+      await writeStoredApiKey({ provider: "zcode", trackerDir, apiKey: "bigmodel-dedicated-key-A" });
+      const rejected = await fetchZcodeLimits({
+        home: tmp,
+        trackerDir,
+        env: {},
+        nowMs: nowMs + 180_000,
+        fetchImpl: async () => ({ ok: false, status: 401, async json() { return { code: 401 }; } }),
+      });
+      assert.equal(rejected.auth_error, true);
+      assert.equal(rejected.credential_source, "stored");
+      assert.match(String(rejected.error), /Invalid or expired ZCode Coding Plan API key/);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("supports ZCODE_API_KEY env override and works even when ZCode is not installed", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tt-zcode-manual-env-"));
+    const trackerDir = path.join(tmp, ".tokentracker-personal", "tracker");
+    try {
+      await writeStoredApiKey({ provider: "zcode", trackerDir, apiKey: "stored-key-should-lose" });
+      const seen = [];
+      const result = await fetchZcodeLimits({
+        home: tmp,
+        trackerDir,
+        env: { ZCODE_API_KEY: "env-zcode-key-wins" },
+        fetchImpl: async (url, init) => {
+          seen.push({ url, authorization: init?.headers?.authorization });
+          return { ok: true, status: 200, async json() { return codingPlanQuotaPayload("max", 7, 3); } };
+        },
+      });
+      assert.deepEqual(seen, [
+        { url: "https://bigmodel.cn/api/monitor/usage/quota/limit", authorization: "env-zcode-key-wins" },
+      ]);
+      assert.equal(result.configured, true);
+      assert.equal(result.credential_source, "env");
+      assert.equal(result.plan_label, "Max");
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+

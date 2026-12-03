@@ -2442,3 +2442,10 @@ session_sync.filter.no_match,ui,SessionsPage,SessionSyncPanel,empty,"No conversa
 session_sync.error.webdav_http,ui,SessionsPage,SessionSyncPanel,error,"The WebDAV drive returned an error. Check the drive status and retry.",,active
 session_sync.error.webdav_network,ui,SessionsPage,SessionSyncPanel,error,"Could not reach the WebDAV drive. Check the network and retry.",,active
 session_sync.error.webdav_timeout,ui,SessionsPage,SessionSyncPanel,error,"The WebDAV drive timed out. Retry in a moment.",,active
+limits.zcode.setupHint.title,ui,LimitsPage,UsageLimitsPanel,zcode_hint_title,"Connect ZCode Coding Plan",,active
+limits.zcode.setupHint.subtitle,ui,LimitsPage,UsageLimitsPanel,zcode_hint_subtitle,"ZCode 4.x encrypts local credentials in the OS keychain, so TokenTracker cannot read them automatically. Use a BigModel (or Z.ai) API key to track 5h and weekly plan quotas.",,active
+limits.zcode.setupHint.step1,ui,LimitsPage,UsageLimitsPanel,zcode_hint_step1,"Create a dedicated API key in the BigModel (or Z.ai) console for your Coding Plan account.",,active
+limits.zcode.setupHint.cta,ui,LimitsPage,UsageLimitsPanel,zcode_hint_cta,"Open bigmodel.cn API Keys",,active
+limits.zcode.setupHint.step2,ui,LimitsPage,UsageLimitsPanel,zcode_hint_step2,"Paste the API key below. TokenTracker only sends read-only GET quota requests and keeps the key local (never synced via WebDAV).",,active
+limits.zcode.apiKey.replace,ui,LimitsPage,UsageLimitsPanel,zcode_replace_key,"Replace API key",,active
+limits.zcode.apiKey.cancel,ui,LimitsPage,UsageLimitsPanel,zcode_replace_cancel,"Cancel",,active

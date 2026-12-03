@@ -656,5 +656,12 @@
   "fork.personal.3d7e8f9a0b": "編集",
   "fork.personal.8c9d0e1f2a": "前回の同期に失敗",
   "fork.devices.updated": "同期: {{time}}",
-  "limits.zcode.reset_bank.unavailable": "リセット権利を取得できません。更新して再試行してください。"
+  "limits.zcode.reset_bank.unavailable": "リセット権利を取得できません。更新して再試行してください。",
+  "limits.zcode.setupHint.title": "ZCode Coding Plan を接続",
+  "limits.zcode.setupHint.subtitle": "ZCode 4.x はローカル認証情報を OS キーチェーンに暗号化するため自動読み取りできません。BigModel / Z.ai の API Key で 5 時間・週間クォータを追跡できます。",
+  "limits.zcode.setupHint.step1": "契約中アカウントの BigModel（または Z.ai）API Keys ページで専用 API Key を作成します。",
+  "limits.zcode.setupHint.cta": "bigmodel.cn API Keys を開く",
+  "limits.zcode.setupHint.step2": "API Key を貼り付けます。クォータ参照（GET）のみに使用され、ローカル専用で WebDAV 同期されません。",
+  "limits.zcode.apiKey.replace": "API Key を変更",
+  "limits.zcode.apiKey.cancel": "キャンセル"
 }

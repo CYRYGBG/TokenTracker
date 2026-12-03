@@ -654,5 +654,12 @@
   "fork.personal.3d7e8f9a0b": "Bearbeiten",
   "fork.personal.8c9d0e1f2a": "Letzte Synchronisierung fehlgeschlagen",
   "fork.devices.updated": "Synchronisiert: {{time}}",
-  "limits.zcode.reset_bank.unavailable": "Zurücksetzungen derzeit nicht verfügbar. Zum Wiederholen aktualisieren."
+  "limits.zcode.reset_bank.unavailable": "Zurücksetzungen derzeit nicht verfügbar. Zum Wiederholen aktualisieren.",
+  "limits.zcode.setupHint.title": "ZCode Coding Plan verbinden",
+  "limits.zcode.setupHint.subtitle": "ZCode 4.x verschlüsselt Zugangsdaten im OS-Schlüsselbund und kann nicht automatisch ausgelesen werden. Mit einem BigModel-/Z.ai-API-Key lassen sich 5h- und Wochenkontingente verfolgen.",
+  "limits.zcode.setupHint.step1": "Erstelle einen dedizierten API Key im BigModel- (oder Z.ai-) Konto deines Coding Plans.",
+  "limits.zcode.setupHint.cta": "bigmodel.cn API Keys öffnen",
+  "limits.zcode.setupHint.step2": "API Key einfügen. TokenTracker nutzt ihn nur für Leseabfragen (GET) und synchronisiert ihn nie über WebDAV.",
+  "limits.zcode.apiKey.replace": "API Key ersetzen",
+  "limits.zcode.apiKey.cancel": "Abbrechen"
 }

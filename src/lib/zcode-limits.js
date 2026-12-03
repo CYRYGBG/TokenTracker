@@ -3,6 +3,7 @@ const crypto = require("node:crypto");
 const os = require("node:os");
 const path = require("node:path");
 const { fetchZcodeResetCredits } = require("./zcode-reset-credits");
+const { normalizeApiKey, readStoredApiKey } = require("./provider-api-key-store");
 
 const DEFAULT_BILLING_BASE_URL = "https://zcode.z.ai/api/v1/zcode-plan";
 const DEFAULT_ZAI_MONITOR_BASE_URL = "https://api.z.ai";
@@ -11,6 +12,10 @@ const ZCODE_MONITOR_QUOTA_PATH = "/api/monitor/usage/quota/limit";
 const DEFAULT_ZCODE_APP_VERSION = "3.2.5";
 const DEFAULT_ZCODE_LOG_FALLBACK_MAX_AGE_MS = 6 * 60 * 60 * 1000;
 const ZCODE_LIMITS_CACHE_FILE = "zcode-usage-limits-cache.json";
+const ZCODE_TRACKER_DIR_CACHE_FILE = "zcode-provider-limits-cache.json";
+const ZCODE_MANUAL_KEY_ENV = "ZCODE_API_KEY";
+const ZCODE_MANUAL_KEY_FINGERPRINT_SALT = "tokentracker/zcode-limits-cache/v1";
+let manualKeyFingerprintMemo = null;
 // Windows without a usable reset_at cannot be checked against a quota rollover,
 // so they are only served while the snapshot is young enough to trust.
 const ZCODE_LIMITS_CACHE_UNKNOWN_RESET_TTL_MS = 12 * 60 * 60 * 1000;
@@ -206,8 +211,28 @@ function createZcodeCredentialSecret({ home, env = process.env } = {}) {
   return `zcode-credential-fallback:${process.platform}:${home || os.homedir()}:${username}`;
 }
 
+function isUnsupportedEncryptedCredential(value) {
+  return typeof value === "string" && /^enc:v\d+:/.test(value) && !value.startsWith("enc:v1:");
+}
+
+function manualKeyFingerprint(apiKey) {
+  const key = String(apiKey);
+  if (manualKeyFingerprintMemo?.key === key) return manualKeyFingerprintMemo.hex;
+  const hex = crypto
+    .scryptSync(key, ZCODE_MANUAL_KEY_FINGERPRINT_SALT, 16, {
+      N: 2 ** 15,
+      r: 8,
+      p: 1,
+      maxmem: 128 * 2 ** 15 * 8 * 2,
+    })
+    .toString("hex");
+  manualKeyFingerprintMemo = { key, hex };
+  return hex;
+}
+
 function decryptZcodeCredentialValue(value, { home, env } = {}) {
   if (typeof value !== "string") return null;
+  if (isUnsupportedEncryptedCredential(value)) return null;
   if (!value.startsWith("enc:v1:")) return value;
   const encoded = value.slice("enc:v1:".length);
   const parts = encoded.split(".");
@@ -224,6 +249,28 @@ function decryptZcodeCredentialValue(value, { home, env } = {}) {
   } catch (_error) {
     return null;
   }
+}
+
+function hasEncryptedZcodeCredentials({ home, env } = {}) {
+  const credentials = loadZcodeCredentials({ home, env });
+  return Object.values(credentials).some((value) => isUnsupportedEncryptedCredential(value));
+}
+
+function loadZcodeManualApiKey({ home, trackerDir, env = process.env } = {}) {
+  const envKeyRaw =
+    env && typeof env === "object" && typeof env[ZCODE_MANUAL_KEY_ENV] === "string"
+      ? env[ZCODE_MANUAL_KEY_ENV]
+      : "";
+  const envKey = normalizeApiKey(envKeyRaw);
+  if (envKey && !isUnsupportedEncryptedCredential(envKey)) {
+    return { apiKey: envKey, source: "env" };
+  }
+  const storedRaw = readStoredApiKey({ provider: "zcode", trackerDir, home });
+  const stored = normalizeApiKey(storedRaw);
+  if (stored && !isUnsupportedEncryptedCredential(stored)) {
+    return { apiKey: stored, source: "stored" };
+  }
+  return null;
 }
 
 function loadZcodeCredentials({ home, env } = {}) {
@@ -455,14 +502,42 @@ function resolveZcodeProviderQuotaUrl(providerKey, provider, env = process.env) 
  * dropped v2/config.json: there, candidates come from credentials.json
  * alone (the active family's zcodejwttoken for start plans, per-account coding-plan keys).
  */
-function loadZcodeAuthCandidatesDetailed({ home, env } = {}) {
+function loadZcodeAuthCandidatesDetailed({ home, trackerDir, env } = {}) {
+  const manualKey = loadZcodeManualApiKey({ home, trackerDir, env });
+  if (manualKey) {
+    const activeFamily = loadZcodeActiveRegion({ home, env }) || "bigmodel";
+    const providerKey = activeFamily === "zai" ? "builtin:zai-coding-plan" : "builtin:bigmodel-coding-plan";
+    const quotaUrl = resolveZcodeProviderQuotaUrl(providerKey, null, env);
+    return {
+      auths: quotaUrl
+        ? [{
+            apiKey: manualKey.apiKey,
+            auth_source: `manual:${manualKey.source}`,
+            credential_source: manualKey.source,
+            providerKey,
+            planKind: "coding-plan",
+            baseUrl: null,
+            billingBaseUrl: null,
+            quotaUrl,
+            accountId: `manual:${manualKeyFingerprint(manualKey.apiKey)}`,
+            availability: "manual",
+          }]
+        : [],
+      droppedUnprovenProviderKeys: [],
+      encryptedCredentialsDetected: false,
+      manualCredentialSource: manualKey.source,
+    };
+  }
   const zcodeHome = resolveZcodeHome({ home, env });
   const configPath = path.join(zcodeHome, "v2", "config.json");
   const hasConfig = fs.existsSync(configPath);
   const droppedUnprovenProviderKeys = [];
+  const encryptedCredentialsDetected = hasEncryptedZcodeCredentials({ home, env });
   try {
     const config = hasConfig ? JSON.parse(fs.readFileSync(configPath, "utf8")) : {};
-    if (!config || typeof config !== "object") return { auths: [], droppedUnprovenProviderKeys };
+    if (!config || typeof config !== "object") {
+      return { auths: [], droppedUnprovenProviderKeys, encryptedCredentialsDetected, manualCredentialSource: null };
+    }
     const providers = config.provider || {};
     // Per-account keys are a 3.14+ concept. In a pure credentials.json layout
     // they are the only quota-key source; in mixed layouts they now also serve
@@ -509,7 +584,7 @@ function loadZcodeAuthCandidatesDetailed({ home, env } = {}) {
       // sending it upstream would only fabricate auth noise. Treat any future
       // encryption revision as unreadable; only the known `enc:v1:` (and
       // plaintext legacy) values qualify.
-      const credentialApiKey = /^enc:v\d+:/.test(credentialApiKeyRaw) && !credentialApiKeyRaw.startsWith("enc:v1:")
+      const credentialApiKey = isUnsupportedEncryptedCredential(credentialApiKeyRaw)
         ? ""
         : credentialApiKeyRaw;
       // A config.json key that byte-equals a per-account credential inherits
@@ -571,9 +646,9 @@ function loadZcodeAuthCandidatesDetailed({ home, env } = {}) {
         });
       }
     }
-    return { auths, droppedUnprovenProviderKeys };
+    return { auths, droppedUnprovenProviderKeys, encryptedCredentialsDetected, manualCredentialSource: null };
   } catch (_error) {
-    return { auths: [], droppedUnprovenProviderKeys };
+    return { auths: [], droppedUnprovenProviderKeys, encryptedCredentialsDetected, manualCredentialSource: null };
   }
 }
 
@@ -1153,7 +1228,10 @@ function zcodeCacheIdentity(loginAccountId, teamContext) {
   return `${login}|${typeof teamContext === "string" ? teamContext : ""}`;
 }
 
-function zcodeLimitsCachePath({ home } = {}) {
+function zcodeLimitsCachePath({ home, trackerDir } = {}) {
+  if (typeof trackerDir === "string" && trackerDir.trim()) {
+    return path.join(trackerDir.trim(), ZCODE_TRACKER_DIR_CACHE_FILE);
+  }
   return path.join(home || os.homedir(), ".tokentracker", "tracker", ZCODE_LIMITS_CACHE_FILE);
 }
 
@@ -1183,10 +1261,10 @@ function zcodeCachedBucket(bucket, { cachedAtMs, nowMs } = {}) {
  * `identityByKey` scopes each key to the credentials that could have
  * produced its windows.
  */
-function readZcodeLimitsCache({ home, nowMs = Date.now(), providerKeys = [], identityByKey } = {}) {
+function readZcodeLimitsCache({ home, trackerDir, nowMs = Date.now(), providerKeys = [], identityByKey } = {}) {
   let parsed;
   try {
-    parsed = JSON.parse(fs.readFileSync(zcodeLimitsCachePath({ home }), "utf8"));
+    parsed = JSON.parse(fs.readFileSync(zcodeLimitsCachePath({ home, trackerDir }), "utf8"));
   } catch (_error) {
     return null;
   }
@@ -1240,8 +1318,8 @@ function readZcodeLimitsCache({ home, nowMs = Date.now(), providerKeys = [], ide
  * re-persisted on every fetch while their region's rows are inside the scan
  * window, so a lost write self-heals long before the window expires.
  */
-function mergeZcodeLimitsCacheEntries(entries, { home } = {}) {
-  const cachePath = zcodeLimitsCachePath({ home });
+function mergeZcodeLimitsCacheEntries(entries, { home, trackerDir } = {}) {
+  const cachePath = zcodeLimitsCachePath({ home, trackerDir });
   let payload = {};
   try {
     const parsed = JSON.parse(fs.readFileSync(cachePath, "utf8"));
@@ -1257,7 +1335,7 @@ function mergeZcodeLimitsCacheEntries(entries, { home } = {}) {
 }
 
 /** Merge one provider partition into the disk cache; best-effort, never throws. */
-function writeZcodeLimitsCache(limits, { home, nowMs = Date.now(), providerKey, identity } = {}) {
+function writeZcodeLimitsCache(limits, { home, trackerDir, nowMs = Date.now(), providerKey, identity } = {}) {
   if (!providerKey || !identity || !limits?.configured || limits.error) return;
   if (!limits.primary_window && !limits.secondary_window && !limits.tertiary_window) return;
   mergeZcodeLimitsCacheEntries({
@@ -1272,7 +1350,7 @@ function writeZcodeLimitsCache(limits, { home, nowMs = Date.now(), providerKey, 
       tertiary_window: limits.tertiary_window || null,
       cached_at: new Date(nowMs).toISOString(),
     },
-  }, { home });
+  }, { home, trackerDir });
 }
 
 // Issue #959: ZCode only queries the balance of the region currently in use,
@@ -1290,7 +1368,7 @@ function zcodeLogSnapshotCacheKey(region) {
   return `log-snapshot:${region}`;
 }
 
-function writeZcodeLogSnapshotCache(byRegion, { home, nowMs = Date.now() } = {}) {
+function writeZcodeLogSnapshotCache(byRegion, { home, trackerDir, nowMs = Date.now() } = {}) {
   if (!(byRegion instanceof Map) || byRegion.size === 0) return;
   const entries = {};
   for (const [region, record] of byRegion) {
@@ -1310,7 +1388,7 @@ function writeZcodeLogSnapshotCache(byRegion, { home, nowMs = Date.now() } = {})
       cached_at: new Date(nowMs).toISOString(),
     };
   }
-  if (Object.keys(entries).length > 0) mergeZcodeLimitsCacheEntries(entries, { home });
+  if (Object.keys(entries).length > 0) mergeZcodeLimitsCacheEntries(entries, { home, trackerDir });
 }
 
 /**
@@ -1319,11 +1397,11 @@ function writeZcodeLogSnapshotCache(byRegion, { home, nowMs = Date.now() } = {})
  * expiry: clipping aged windows would make the cached section render
  * differently from the same record served fresh inside the scan window.
  */
-function readZcodeLogSnapshotCache(region, { home, nowMs = Date.now() } = {}) {
+function readZcodeLogSnapshotCache(region, { home, trackerDir, nowMs = Date.now() } = {}) {
   if (region !== "bigmodel" && region !== "zai") return null;
   let parsed;
   try {
-    parsed = JSON.parse(fs.readFileSync(zcodeLimitsCachePath({ home }), "utf8"));
+    parsed = JSON.parse(fs.readFileSync(zcodeLimitsCachePath({ home, trackerDir }), "utf8"));
   } catch (_error) {
     return null;
   }
@@ -1357,7 +1435,7 @@ function readZcodeLogSnapshotCache(region, { home, nowMs = Date.now() } = {}) {
  * read-only and deliberately carries no reset_credits / start_plan extras —
  * those are login-scoped and must never ride along across regions.
  */
-function withZcodeOtherRegion(result, byRegion, { home, env = process.env, nowMs = Date.now() } = {}) {
+function withZcodeOtherRegion(result, byRegion, { home, trackerDir, env = process.env, nowMs = Date.now() } = {}) {
   if (!result || result.error || !result.region) return result;
   const otherRegion = result.region === "bigmodel" ? "zai" : "bigmodel";
   const record = byRegion instanceof Map ? byRegion.get(otherRegion) : null;
@@ -1376,7 +1454,7 @@ function withZcodeOtherRegion(result, byRegion, { home, env = process.env, nowMs
   // Saved snapshots are log-derived data, so the log-fallback kill switch
   // silences them along with the scan that feeds them.
   if (env?.TOKENTRACKER_ZCODE_DISABLE_LOG_FALLBACK === "1") return result;
-  const snapshot = readZcodeLogSnapshotCache(otherRegion, { home, nowMs });
+  const snapshot = readZcodeLogSnapshotCache(otherRegion, { home, trackerDir, nowMs });
   if (!snapshot) return result;
   return { ...result, other_region: snapshot };
 }
@@ -1397,6 +1475,7 @@ function withZcodeOtherRegion(result, byRegion, { home, env = process.env, nowMs
  * skipped and only the main plan quota stays.
  */
 function loadZcodeLoginScopedTokens(family, auth, { home, env } = {}) {
+  if (typeof auth?.auth_source === "string" && auth.auth_source.startsWith("manual:")) return null;
   if (loadZcodeActiveProvider({ home, env }) !== family) return null;
   const loginAccountId = loadZcodeLoginAccountId(family, { home, env });
   if (!loginAccountId) return null;
@@ -1424,12 +1503,18 @@ function loadZcodeLoginScopedTokens(family, auth, { home, env } = {}) {
  * fresh and from the disk cache once the scan window expires (issue #959).
  * Credentials and internal team routing identifiers are omitted from the result.
  */
-async function fetchZcodeLimits({ home, env, fetchImpl = fetch, nowMs = Date.now(), providerTimeoutMs } = {}) {
+async function fetchZcodeLimits({ home, trackerDir, env, fetchImpl = fetch, nowMs = Date.now(), providerTimeoutMs } = {}) {
   const startedAt = Date.now();
-  if (!isZcodeInstalled({ home, env })) {
+  const hasManualKey = Boolean(loadZcodeManualApiKey({ home, trackerDir, env }));
+  if (!hasManualKey && !isZcodeInstalled({ home, env })) {
     return { configured: false };
   }
-  const { auths: authCandidates, droppedUnprovenProviderKeys } = loadZcodeAuthCandidatesDetailed({ home, env });
+  const {
+    auths: authCandidates,
+    droppedUnprovenProviderKeys,
+    encryptedCredentialsDetected,
+    manualCredentialSource,
+  } = loadZcodeAuthCandidatesDetailed({ home, trackerDir, env });
   // One log pass serves both the failed-candidate fallback and the other
   // region's snapshot. selectLogFallback keeps the former gate semantics:
   // builtin: candidates only adopt per-account records carrying the same
@@ -1443,29 +1528,41 @@ async function fetchZcodeLimits({ home, env, fetchImpl = fetch, nowMs = Date.now
   // Issue #959: capture each region's freshest log record while it is still
   // inside the scan window, so the other_region section survives the window
   // expiring (ZCode stops writing rows for a region the moment it goes idle).
-  writeZcodeLogSnapshotCache(logScan.byRegion, { home, nowMs });
+  writeZcodeLogSnapshotCache(logScan.byRegion, { home, trackerDir, nowMs });
   const requireProviderMatch = authCandidates.some((auth) => auth.planKind === "coding-plan");
   const selectLogFallback = (errors) => {
     const record = logScan.preferred
       || (requireProviderMatch && authCandidates.length > 0 ? null : logScan.fallback);
-    return withZcodeOtherRegion(zcodeLogFallbackResult(record, errors), logScan.byRegion, { home, env, nowMs });
+    return withZcodeOtherRegion(zcodeLogFallbackResult(record, errors), logScan.byRegion, { home, trackerDir, env, nowMs });
   };
   if (!authCandidates.length) {
     // Every candidate was an unproven legacy config key dropped by the fork
     // ownership gate: the previous login's quota must not resurface through
-    // the log fallback either. Surface the account switch instead — the fix
-    // is a re-login in ZCode, which writes a fresh per-account key.
+    // the log fallback either. Surface the account switch / encrypted-keychain
+    // state instead — on ZCode 4.x the user can paste a Coding Plan API key.
     if (droppedUnprovenProviderKeys.length > 0) {
       return {
         configured: true,
-        error: "ZCode was switched to a different account and the current login's key cannot be proven. Re-login in ZCode, then refresh limits.",
+        error: encryptedCredentialsDetected
+          ? "ZCode was switched to a different account and ZCode 4.x encrypts local credentials in the OS keychain. Paste a Coding Plan API key below to track quota."
+          : "ZCode was switched to a different account and the current login's key cannot be proven. Re-login in ZCode or paste a Coding Plan API key below.",
         provider_errors: droppedUnprovenProviderKeys.map(
           (providerKey) => `${providerKey}: unproven legacy config key skipped (possible pre-switch login)`,
         ),
         auth_error: true,
       };
     }
-    return selectLogFallback([]) || { configured: false };
+    const logFallback = selectLogFallback([]);
+    if (logFallback) return logFallback;
+    if (encryptedCredentialsDetected) {
+      return {
+        configured: true,
+        error: "ZCode 4.x encrypts credentials in the OS keychain and cannot be read automatically. Paste a Coding Plan API key below to track quota.",
+        provider_errors: ["zcode: credentials.json entries are OS-encrypted (enc:v2:os) and unreadable without a manual API key"],
+        auth_error: true,
+      };
+    }
+    return { configured: false };
   }
   const errors = [];
   const partitionFailures = [];
@@ -1478,6 +1575,12 @@ async function fetchZcodeLimits({ home, env, fetchImpl = fetch, nowMs = Date.now
       loginIdByFamily.set(family, loadZcodeLoginAccountId(family, { home, env }));
     }
     return loginIdByFamily.get(family);
+  };
+  const cacheIdentityForAuth = (auth) => {
+    if (typeof auth.auth_source === "string" && auth.auth_source.startsWith("manual:") && auth.accountId) {
+      return zcodeCacheIdentity(auth.accountId, auth.teamContext);
+    }
+    return zcodeCacheIdentity(loginIdFor(zcodeProviderFamily(auth.providerKey)), auth.teamContext);
   };
   for (const auth of authCandidates) {
     try {
@@ -1507,19 +1610,22 @@ async function fetchZcodeLimits({ home, env, fetchImpl = fetch, nowMs = Date.now
         error: null,
         provider_key: auth.providerKey,
         region: zcodeProviderFamily(auth.providerKey),
+        ...(auth.credential_source ? { credential_source: auth.credential_source } : null),
         ...normalized,
       };
       // Last-good disk cache (house pattern: codex / ark / qoder): persist the
       // windows so a later network failure serves stale bars instead of a
       // vanished card. Login-scoped extras stay live-only.
-      const cacheIdentity = zcodeCacheIdentity(loginIdFor(zcodeProviderFamily(auth.providerKey)), auth.teamContext);
+      const cacheIdentity = cacheIdentityForAuth(auth);
       // Fork hardening: an unreadable login collapses to "unknown", and in the
       // enc:v2 era every login is "unknown" — caching under that identity would
       // let a switched account inherit the previous login's bars after any
-      // live failure. Only provable logins may persist windows.
+      // live failure. Only provable logins (or manual API key fingerprints) may
+      // persist windows.
       if (!cacheIdentity.startsWith("unknown")) {
         writeZcodeLimitsCache(result, {
           home,
+          trackerDir,
           nowMs,
           providerKey: auth.providerKey,
           identity: cacheIdentity,
@@ -1588,13 +1694,17 @@ async function fetchZcodeLimits({ home, env, fetchImpl = fetch, nowMs = Date.now
           }
         }
       }
-      return withZcodeOtherRegion(result, logScan.byRegion, { home, env, nowMs });
+      return withZcodeOtherRegion(result, logScan.byRegion, { home, trackerDir, env, nowMs });
     } catch (error) {
-      errors.push(`${auth.providerKey}: ${error?.message || "Unknown error"}`);
+      const isManualAuthError = Boolean(auth.credential_source && error?.authError === true);
+      const message = isManualAuthError
+        ? "Invalid or expired ZCode Coding Plan API key. Update the API key below."
+        : (error?.message || "Unknown error");
+      errors.push(`${auth.providerKey}: ${message}`);
       partitionFailures.push({ providerKey: auth.providerKey, authError: error?.authError === true });
     }
   }
-  if (emptySuccess) return withZcodeOtherRegion(emptySuccess, logScan.byRegion, { home, env, nowMs });
+  if (emptySuccess) return withZcodeOtherRegion(emptySuccess, logScan.byRegion, { home, trackerDir, env, nowMs });
   // Rank fallback partitions in live candidate priority order, and withhold
   // any partition whose attempts all ended in auth errors: re-login is
   // actionable, so neither a stale log record nor stale cache bars may mask
@@ -1613,7 +1723,7 @@ async function fetchZcodeLimits({ home, env, fetchImpl = fetch, nowMs = Date.now
   // A log record for a provider with no live candidate is untouched by this
   // gate: nothing was attempted for it, so no error is being masked.
   if (logRecord && !authErrorOnlyProviders.has(logRecord.providerKey)) {
-    return withZcodeOtherRegion(zcodeLogFallbackResult(logRecord, errors), logScan.byRegion, { home, env, nowMs });
+    return withZcodeOtherRegion(zcodeLogFallbackResult(logRecord, errors), logScan.byRegion, { home, trackerDir, env, nowMs });
   }
   // Last stop before the error result: serve the disk cache in live candidate
   // priority order, scoped to the login that produced the windows so an
@@ -1621,17 +1731,23 @@ async function fetchZcodeLimits({ home, env, fetchImpl = fetch, nowMs = Date.now
   const identityByKey = new Map();
   for (const auth of authCandidates) {
     if (!cacheEligible.includes(auth.providerKey)) continue;
-    const cacheIdentity = zcodeCacheIdentity(loginIdFor(zcodeProviderFamily(auth.providerKey)), auth.teamContext);
+    const cacheIdentity = cacheIdentityForAuth(auth);
     if (cacheIdentity.startsWith("unknown")) continue;
     if (!identityByKey.has(auth.providerKey)) identityByKey.set(auth.providerKey, new Set());
     identityByKey.get(auth.providerKey).add(cacheIdentity);
   }
-  const cached = readZcodeLimitsCache({ home, nowMs, providerKeys: cacheEligible, identityByKey });
-  if (cached) return withZcodeOtherRegion(cached, logScan.byRegion, { home, env, nowMs });
+  const cached = readZcodeLimitsCache({ home, trackerDir, nowMs, providerKeys: cacheEligible, identityByKey });
+  if (cached) {
+    const hydrated = manualCredentialSource ? { ...cached, credential_source: manualCredentialSource } : cached;
+    return withZcodeOtherRegion(hydrated, logScan.byRegion, { home, trackerDir, env, nowMs });
+  }
+  const allAuthErrors = partitionFailures.length > 0 && partitionFailures.every((failure) => failure.authError);
   return {
     configured: true,
     error: errors[0] || "Unknown error",
     provider_errors: errors,
+    ...(allAuthErrors ? { auth_error: true } : null),
+    ...(manualCredentialSource ? { credential_source: manualCredentialSource } : null),
   };
 }
 
@@ -1640,6 +1756,9 @@ module.exports = {
   resolveZcodeBillingBaseUrl,
   resolveZcodeAppVersion,
   isZcodeInstalled,
+  isUnsupportedEncryptedCredential,
+  hasEncryptedZcodeCredentials,
+  loadZcodeManualApiKey,
   loadZcodeProviderAvailability,
   loadZcodeSelectedPlanProviderKeys,
   loadZcodeCredential,
@@ -1662,6 +1781,7 @@ module.exports = {
   fetchZcodeBilling,
   fetchZcodeCodingPlanQuota,
   fetchZcodeStartPlanGrants,
+  zcodeLimitsCachePath,
   readZcodeLimitsCache,
   writeZcodeLimitsCache,
   writeZcodeLogSnapshotCache,

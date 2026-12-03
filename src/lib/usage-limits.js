@@ -3176,6 +3176,7 @@ function normalizeZcodeCachedLimits(
     buckets: buckets,
     reset_credits: raw?.reset_credits ?? null,
     start_plan: raw?.start_plan ?? null,
+    ...(typeof raw?.credential_source === "string" ? { credential_source: raw.credential_source } : null),
     stale: true,
     cached_at: raw.cached_at,
   };
@@ -3211,6 +3212,7 @@ function writeZcodeLimitsCache(limits, { trackerDir, home, nowMs = Date.now(), s
       buckets: Array.isArray(limits.buckets) ? limits.buckets : null,
       reset_credits: limits.reset_credits || null,
       start_plan: limits.start_plan || null,
+      ...(typeof limits.credential_source === "string" ? { credential_source: limits.credential_source } : null),
       cached_at: new Date(nowMs).toISOString(),
     },
   };
@@ -5041,7 +5043,7 @@ async function fetchUsageLimitsUncached({
       .catch((reason) => ({ configured: true, error: reason?.message || "Unknown error" })),
     hiddenSet.has("grok") ? hiddenSentinel : withProviderTimeout(fetchGrokLimits({ home, env, fetchImpl: providerFetch, timeoutMs: providerTimeoutMs }), "Grok Build", providerTimeoutMs)
       .catch((reason) => ({ configured: true, error: reason?.message || "Unknown error" })),
-    hiddenSet.has("zcode") ? hiddenSentinel : withProviderTimeout(fetchZcodeLimits({ home, env, fetchImpl: providerFetch, providerTimeoutMs }), "ZCode", providerTimeoutMs)
+    hiddenSet.has("zcode") ? hiddenSentinel : withProviderTimeout(fetchZcodeLimits({ home, trackerDir, env, fetchImpl: providerFetch, providerTimeoutMs }), "ZCode", providerTimeoutMs)
       .catch((reason) => ({ configured: true, error: reason?.message || "Unknown error" })),
     // OpenCode Go: authoritative subscription windows come from the dashboard
     // scrape; local opencode.db cost is available only as an explicit estimate.
@@ -5352,7 +5354,7 @@ async function fetchUsageLimitsUncached({
   // fetchZcodeLimits (main line) already refuses keys it cannot prove belong to
   // the current login, so only current-login windows ever reach this cache.
   let zcodeObj;
-  const zcodeScope = require("./fork-zcode-cache-scope").zcodeCacheScope({ home, env });
+  const zcodeScope = require("./fork-zcode-cache-scope").zcodeCacheScope({ home, trackerDir, env });
   if (zcode && zcode.configured === false) {
     zcodeObj = zcode;
   } else if (zcode && !zcode.error && hasZcodeLimitWindow(zcode)) {
@@ -5364,6 +5366,8 @@ async function fetchUsageLimitsUncached({
     if (cacheGeneration === usageLimitsCacheGeneration) {
       writeZcodeLimitsCache(zcodeObj, { trackerDir, home, nowMs, scope: zcodeScope });
     }
+  } else if (zcode && zcode.auth_error) {
+    zcodeObj = zcode;
   } else {
     const cached = readZcodeLimitsCache({ trackerDir, home, nowMs, scope: zcodeScope });
     if (cached) {
@@ -5790,6 +5794,7 @@ module.exports = {
   USAGE_LIMITS_PROVIDER_IDS,
   OPENCODE_GO_LIMITS_CACHE_FILE,
   resolveOpencodeGoLimitsCachePath,
+  resolveZcodeLimitsCachePath,
   cacheExpiresAtMs,
   runCommand,
   extractGeminiOauthClientCredentials,

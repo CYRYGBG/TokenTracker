@@ -1045,5 +1045,12 @@
   "fork.personal.3651670662": "同步与设备",
   "fork.personal.54ddee95eb": "TokenTracker 个人版",
   "fork.devices.updated": "同步于 {{time}}",
-  "limits.zcode.reset_bank.unavailable": "暂时无法查询重置权益，刷新后重试。"
+  "limits.zcode.reset_bank.unavailable": "暂时无法查询重置权益，刷新后重试。",
+  "limits.zcode.setupHint.title": "连接 ZCode Coding Plan",
+  "limits.zcode.setupHint.subtitle": "ZCode 4.x 已将本地凭据加密存入系统钥匙串，TokenTracker 无法自动读取。可在此使用智谱开放平台（或海外版 Z.ai）的 API Key 查询 5 小时与每周套餐额度。",
+  "limits.zcode.setupHint.step1": "在当前 Coding Plan 所属账号的开放平台 API Keys 页面新建一个专用 API Key。",
+  "limits.zcode.setupHint.cta": "打开 bigmodel.cn API Keys",
+  "limits.zcode.setupHint.step2": "粘贴 API Key。TokenTracker 仅以只读 GET 查询套餐额度，且密钥仅存于本机、不进入 WebDAV 同步。",
+  "limits.zcode.apiKey.replace": "更换 API Key",
+  "limits.zcode.apiKey.cancel": "取消"
 }

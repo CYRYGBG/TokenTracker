@@ -656,5 +656,12 @@
   "fork.personal.3d7e8f9a0b": "편집",
   "fork.personal.8c9d0e1f2a": "마지막 동기화 실패",
   "fork.devices.updated": "동기화: {{time}}",
-  "limits.zcode.reset_bank.unavailable": "초기화 권한을 확인할 수 없습니다. 새로고침해 다시 시도하세요."
+  "limits.zcode.reset_bank.unavailable": "초기화 권한을 확인할 수 없습니다. 새로고침해 다시 시도하세요.",
+  "limits.zcode.setupHint.title": "ZCode Coding Plan 연결",
+  "limits.zcode.setupHint.subtitle": "ZCode 4.x는 로컬 자격 증명을 OS 키체인에 암호화해 자동 읽기가 불가능합니다. BigModel / Z.ai API Key로 5시간 및 주간 한도를 추적할 수 있습니다.",
+  "limits.zcode.setupHint.step1": "현재 Coding Plan 계정의 BigModel(또는 Z.ai) API Keys 페이지에서 전용 API Key를 생성하세요.",
+  "limits.zcode.setupHint.cta": "bigmodel.cn API Keys 열기",
+  "limits.zcode.setupHint.step2": "API Key를 붙여넣으세요. 읽기 전용 한도 조회에만 사용되며 로컬에만 저장되고 WebDAV로 동기화되지 않습니다.",
+  "limits.zcode.apiKey.replace": "API Key 변경",
+  "limits.zcode.apiKey.cancel": "취소"
 }
