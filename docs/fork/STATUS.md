@@ -2,8 +2,27 @@
 
 > 每次任务结束时更新。区分"设计完成 / 代码完成 / 测试通过 / 平台构建通过 / 真实网盘与双机实测通过"。
 
-**更新时间**：2026-12-01（personal-v1.5.13 发布会话末）
-**当前阶段**：**personal-v1.5.13 已发布**（release 464587328，latest）。出货线 = `codex/personal-release-20261027`，已整体合并 main（上游 2febc51c 统计层 + zcode 账号切换修复）。
+**更新时间**：2026-12-03（personal-v1.5.15 发布完成）
+**当前阶段**：**personal-v1.5.15 已发布**（release 467189263，latest，tag/源码 `b335066a`）。出货线 = `codex/personal-release-20261027`。
+
+## 本轮：personal-v1.5.15 — ZCode 4.x 额度修复与手动 API Key 支持（2026-12-03）
+
+- **本轮授权**：2026-12-03 用户明确授权按确认方案修复 ZCode 额度并发布双系统新版本；不发布 npm、不写上游、不改 Actions 开关、不覆盖安装本机应用。另授权本机代理限速时可临时切换节点并在完成后恢复原节点（本轮临时切 `🔰 选择节点` → `🇯🇵 日本S05 | 下载专用 | x0.01`，发布后已恢复为 `🇯🇵 日本S10 | IEPL` 并核实）。
+- **根因（本机实测确诊）**：
+  1. ZCode 4.1.2 启用了系统钥匙串加密（`~/.zcode/v2/credential-source = os`），`credentials.json` 全部 12 条目为 `enc:v2:os:` 密文，且个人版 Coding Plan 不再更新旧 `config.json`（停在 2026-09-17），此前“ZCode 重登即恢复”的预期在 ZCode 4.x 上不成立；上游截至 `v1.5.38`（`cdc1ebb2`）亦尚未适配。
+  2. `zcode-limits.js` 的 `decryptZcodeCredentialValue()` 对非 `enc:v1:` 原样返回，且 `loadZcodeAccountProviderAuths()` 漏过滤 `enc:v2:os:`，导致一条 team key 密文被直接放进 `authorization` 请求头发给智谱接口，稳定报 `Not authenticated`。
+  3. fork 早期裁剪云端点时误删了 `src/lib/local-api.js` 的 `/functions/tokentracker-provider-key` 路由，且 `usage-limits.js` 未向 `fetchZcodeLimits` / `zcodeCacheScope` 透传个人版 `trackerDir`。
+- **修复（`b335066a`）**：
+  1. `decryptZcodeCredentialValue` 拒收非 `enc:v1:` 的 `enc:vN:` 密文，绝不再发送密文到外部接口；无可用凭证时返回清晰的 ZCode 4.x OS 钥匙串加密提示（`auth_error: true`，不被外层缓存遮盖）。
+  2. 复用 `provider-api-key-store.js` 新增 `zcode`（本机 `0600` 文件 `zcode-api-key.json` / 环境变量 `ZCODE_API_KEY`，绝不进入 WebDAV），恢复 `/functions/tokentracker-provider-key`（带本地鉴权与 ZCode 内外层缓存清理）。
+  3. `zcode-limits.js` 支持手动 Coding Plan API Key 优先通道：按 `~/.zcode/v2/setting.json` 的 `providerFamilyDomain` 自动选择 `bigmodel.cn` 或 `api.z.ai`，以 `scrypt` 指纹隔离独立缓存文件（`zcode-provider-limits-cache.json`），跳过仅限登录态的重置卡/Start Plan 附加接口；支持未安装 `~/.zcode` 场景。
+  4. Limits 面板新增官方风格 `ZcodeSetupHint`（未连接/报错态展示，可粘贴专用 Key 保存并立即刷新）与展开态防误触 `ZcodeStoredKeyEditor`（折叠态零占位，展开点击“更换 API Key”才显示输入框），补齐 `copy.csv` 与 6 语言 i18n。
+- **验证与发布**：
+  - 定向后端测试 135/135 通过（含新增 `local-api-provider-key.test.js`、`zcode-limits` `enc:v2:os:` + 手动 Key 回归）、`usage-limits` ZCode 手动 Key 端到端回归通过、`UsageLimitsPanel` ZCode 3/3 通过；`validate:copy/locale(2449/2449 100%)/ui-hardcode/guardrails/versions/bot-frames`、`architecture-guardrails`、`agent-docs-alignment`、`dashboard typecheck/lint/build` 全绿。（全量基线中既有 2 条 Node 与 7 条 Dashboard 测试为 1.5.13 合并遗留偏差，与本次改动无关。）
+  - **macOS arm64 DMG**（`64,885,864` bytes，`sha256: ba0b7ab3...`）：`hdiutil verify` VALID、`codesign --verify --deep --strict` OK、包内 `src` 与 `dashboard/dist` diff=0、隔离 HOME `:17896` 冒烟实测 `serverVersion=1.5.15` 及新接口全通。
+  - **Windows x64 Setup**（`385,223,499` bytes，`sha256: da979635...`）：`verify-windows-package` 353 文件字节一致（`sourceSha=b335066a`）、CrossOver wine ISCC 6.7.3 编译通过、Wine `tt-smoke64` 打包内 win-x64 `node.exe` 跑通 ZCode 与 provider-key 测试 126/126。Windows 实机安装/GUI 仍未验收。
+  - **远端发布校验**：`personal-v1.5.15`（release 467189263）已公开并设为 `latest`；3 项资产 GitHub 服务端 digest 与本地 SHA-256 逐字节一致，匿名 HEAD 均返回 HTTP 302。证据见 `docs/fork/evidence/release-1.5.15.json`。
+
 ## 补充：personal-v1.5.14 hotfix（2026-12-01 晚）
 
 用户报告 1.5.13 仪表盘卡 "Loading Dashboard…"。**根因**（确诊）：占位层移除依赖双 requestAnimationFrame 绘制信号，窗口被其他 Space 全屏应用遮挡时 macOS 暂停 rAF，回调永不执行；webview 实际已渲染完整 dashboard（AX 树可见主导航、菜单栏数据正常）。诊断中排除项：serve/API/HTML 全正常、浏览器直开正常、WebKit XPC 由 launchd 重父化（"无子进程"是误判）。**修复**（d237607e）：绘制信号 race 1.5s 超时 + didChangeOcclusionState 窗口重新可见时强制 dismiss（随窗口 teardown 清理观察者）。双平台 1.5.14 重建（verify 353 文件一致，双端冒烟 serverVersion=1.5.14），发布 release 464875044。1.5.13 已被 latest 取代。
@@ -20,21 +39,22 @@
 
 | 日期 | 范围 | 结果 |
 |---|---|---|
+| 2026-12-03 | `1.5.15` 定向回归 + 全部校验 + dashboard typecheck/lint/build + 双端冒烟 | 后端定向 135/135 + usage-limits 手动 Key + UI ZCode 3/3 全绿；copy/locale(2449/2449)/ui-hardcode/guardrails/versions/bot-frames/typecheck/lint/build 全绿；macOS `:17896` 冒烟 `1.5.15` + Wine win-x64 `node.exe` 126/126 通过 |
 | 2026-12-01 | 出货线合并后 `npm run ci:local` | **4326 tests / 4309 pass / 0 fail** + 全部校验 + eslint + vite build 全绿 |
 | 2026-12-01 | 真实数据双次 sync（合并树） | 剔除当前半小时窗口后历史桶 keys 3657→3657 全等 ✓ 零漂移 |
 | 2026-12-01 | 双平台冒烟 | macOS 17891 / Windows(wine) 17892 均 serverVersion=1.5.13 HTTP 200 |
 
 ## 下一步（按优先级）
 
-1. **本机应用更新到 1.5.13**：用户在 Mac 应用内"检查更新"（旧版 1.5.12 → 1.5.13）；Windows 实机同走应用内更新。ZCode 重新登录后限额卡片恢复正确显示；Antigravity 卡片直接恢复真实窗口。
-2. **Windows 实机安装/GUI 验收**（历史未验证项，本轮仅构建级 + wine 冒烟）。
+1. **两台机器应用内更新到 `1.5.15` 并配置 ZCode 专用 API Key**：在 Mac 与 Windows 应用内点击“检查更新”升至 `1.5.15`，随后在 Limits 页面 ZCode 卡片里粘贴智谱开放平台（`bigmodel.cn`）新建的 Coding Plan API Key 即可恢复 5h / Weekly / Tools 额度追踪。
+2. **Windows 实机安装/GUI 验收**（历史未验证项，本轮仅交叉构建 + Wine 打包内 `node.exe` 回归）。
 3. dashboard/原生端按 M2c/M2d 清单切除残留云 UI（本轮 dashboard 暂取上游终态，云端点 fail-closed）。
 4. M3/M4 剩余（device 过滤、pricing reload 入口已在出货线以 reloadPricing 形式存在，需对齐检查）。
 
 ## 阻塞与依赖用户事项
 
-- 用户操作：两台机器应用内更新到 1.5.13；ZCode 重新登录。
+- 用户操作：Mac / Windows 应用内更新到 `1.5.15`，并在 Limits 的 ZCode 卡片粘贴智谱 Coding Plan API Key。
 - 坚果云实测仍待用户在应用设置填应用密码。
-- 未授权项不变：npm、上游写入、覆盖安装本机应用。
+- 未授权项不变：npm、上游写入、Actions 开关、覆盖安装本机应用。
 
 

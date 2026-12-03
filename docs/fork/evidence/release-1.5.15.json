@@ -1,0 +1,57 @@
+{
+  "version": "1.5.15",
+  "releasedAt": "2026-12-03T11:52:20+08:00",
+  "sourceCommit": "b335066aad86861befcf4869ebe4cbd719b7dc67",
+  "releaseId": 467189263,
+  "branch": "codex/personal-release-20261027",
+  "tag": "personal-v1.5.15",
+  "htmlUrl": "https://github.com/CYRYGBG/TokenTracker/releases/tag/personal-v1.5.15",
+  "authorization": "2026-12-03 用户明确授权：修复 ZCode 4.x 额度跟踪问题（密文过滤 + 手动 Coding Plan API Key 支持）并发布双平台新版本（不写上游/npm/Actions、不覆盖安装本机应用）。",
+  "rootCause": "ZCode 4.1.2 启用 OS 钥匙串加密（credential-source=os），credentials.json 全部条目为 enc:v2:os: 密文且个人版不再更新旧 config.json；同时 zcode-limits.js 的 decryptZcodeCredentialValue 对非 enc:v1: 原样返回，loadZcodeAccountProviderAuths 漏过滤 enc:v2:os: 导致密文本身被当成 API Key 发往智谱接口，稳定报 401/403；另 fork 早期裁剪时误删了 /functions/tokentracker-provider-key 路由。",
+  "fix": [
+    "decryptZcodeCredentialValue 拒收所有非 enc:v1: 的 enc:vN: 密文，loadZcodeAccountProviderAuths 不再把 enc:v2:os: 当作可用 key",
+    "provider-api-key-store 新增 zcode（zcode-api-key.json / ZCODE_API_KEY），恢复 /functions/tokentracker-provider-key（带本地认证与 ZCode 内外层磁盘缓存清理）",
+    "zcode-limits 支持手动 Coding Plan API Key 优先通道（按 setting.json providerFamilyDomain 自动路由 bigmodel.cn / api.z.ai，scrypt 指纹隔离缓存，仅本机 0600 存储、绝不进 WebDAV）",
+    "usage-limits 与 fork-zcode-cache-scope 透传个人版 trackerDir，auth_error 不被陈旧缓存遮盖",
+    "UsageLimitsPanel 新增 ZcodeSetupHint 与展开态防误触 ZcodeStoredKeyEditor（更换 API Key），补齐 copy.csv 与 6 语言 i18n"
+  ],
+  "verification": {
+    "unitAndValidators": "定向后端测试 135/135 通过（zcode-limits / provider-api-key-store / local-api-provider-key / local-api-security），usage-limits ZCode 手动 Key 回归通过，UsageLimitsPanel ZCode 3/3 通过；validate:copy/locale(2449/2449 100%)/ui-hardcode/guardrails/versions/bot-frames、architecture-guardrails、agent-docs-alignment、dashboard typecheck/lint/build 全绿。全量基线中既有 2 条 Node（1.5.13 回退 SilentStart.cs/20s 超时）与 7 条 Dashboard（Cloudflare/SilentStart/Qoder 固定用例）历史偏差与本次无关。",
+    "build": "macOS arm64 DMG 1.5.15（hdiutil verify VALID，codesign --verify --deep --strict OK，embedded src & dashboard/dist diff=0）；Windows x64 Setup 1.5.15（verify-windows-package 353 文件字节一致 sourceSha=b335066a，CrossOver wine ISCC 6.7.3 编译成功）",
+    "smoke": "macOS DMG 隔离 HOME :17896 实测 serverVersion=1.5.15、HTTP 200、enc:v2:os: 清晰报 OS keychain 提示、provider-key GET/POST 生效；Windows 打包内 win-x64 node.exe（Wine tt-smoke64）实跑 ZCode + provider-key 测试 126/126 通过",
+    "windowsRealDevice": "未实机验收（仅本机交叉构建 + Wine 打包内 node.exe 回归）"
+  },
+  "assets": {
+    "sha256sums": {
+      "assetId": 825291664,
+      "sha256": "d2918090eac7b3b1f64f2d9b1b61b2caae2eccbf9e23c3bda917c8b046db7af1",
+      "size": 212
+    },
+    "macOS": {
+      "assetId": 825354787,
+      "name": "TokenTrackerPersonal-macOS-arm64.dmg",
+      "sha256": "ba0b7ab3dcf32106bb720707907761f19c3c0fc6c0df4c30e181bb9829a0e8a1",
+      "size": 64885864
+    },
+    "windows": {
+      "assetId": 825361145,
+      "name": "TokenTrackerPersonal-Windows-x64-Setup.exe",
+      "sha256": "da979635958d0f3ecb6954b0876cc48a6347493cacdc416bb7349b9040e880e4",
+      "size": 385223499
+    }
+  },
+  "remoteVerification": {
+    "digests": {
+      "SHA256SUMS": "sha256:d2918090eac7b3b1f64f2d9b1b61b2caae2eccbf9e23c3bda917c8b046db7af1 (matched)",
+      "DMG": "sha256:ba0b7ab3dcf32106bb720707907761f19c3c0fc6c0df4c30e181bb9829a0e8a1 (matched)",
+      "Setup": "sha256:da979635958d0f3ecb6954b0876cc48a6347493cacdc416bb7349b9040e880e4 (matched)"
+    },
+    "anonymousHead": {
+      "SHA256SUMS.txt": 302,
+      "TokenTrackerPersonal-macOS-arm64.dmg": 302,
+      "TokenTrackerPersonal-Windows-x64-Setup.exe": 302
+    },
+    "releasesLatest": "personal-v1.5.15",
+    "verifiedAt": "2026-12-03T11:52:26+08:00"
+  }
+}
