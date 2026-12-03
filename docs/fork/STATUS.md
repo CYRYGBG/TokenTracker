@@ -2,10 +2,27 @@
 
 > 每次任务结束时更新。区分"设计完成 / 代码完成 / 测试通过 / 平台构建通过 / 真实网盘与双机实测通过"。
 
-**更新时间**：2026-12-03（personal-v1.5.15 发布完成）
-**当前阶段**：**personal-v1.5.15 已发布**（release 467189263，latest，tag/源码 `b335066a`）。出货线 = `codex/personal-release-20261027`。
+**更新时间**：2026-12-03（personal-v1.5.16 发布完成）
+**当前阶段**：**personal-v1.5.16 已发布**（release 467510792，latest，tag/源码 `25e6dc79`）。出货线 = `codex/personal-release-20261027`。
 
-## 本轮：personal-v1.5.15 — ZCode 4.x 额度修复与手动 API Key 支持（2026-12-03）
+## 本轮：personal-v1.5.16 — Antigravity 额度实时化（2026-12-03）
+
+- **本轮授权**：2026-12-03 用户截图反馈 Antigravity 额度不实时（Cl 7d/Cl 5h 恒 100%）并授权修复后发布双平台新版本；不发布 npm、不写上游、不动 Actions、不覆盖安装本机应用。
+- **根因（同一账号双路径实测对照确诊）**：Google 远端 `retrieveUserQuotaSummary` 对付费账号只返回 Claude/GPT 组（两桶 `remainingFraction=1` 且无 `resetTime`），**整个 Gemini Models 分组缺失**；而 `fetchAntigravityLimits` 远端优先且拿到 2 个窗口即早退，从不询问正在运行的本地 Antigravity 2.37.0 `language_server`（后者毫秒级返回完整 4 桶实时数据）。次因：macOS 菜单栏手动刷新按钮未带 `refresh=1`，命中后端 2 分钟内存缓存。
+- **修复（`25e6dc79`）**：
+  1. Antigravity 改为**本地运行中 IDE 优先**：一次共享的进程/端口扫描后先探测本地 `language_server`（`RetrieveUserQuotaSummary → GetUserStatus → GetCommandModelConfigs` 链复用提取为 `probeAntigravityQuota`，预算只花一次），远端 OAuth 读取降级为 `agy` CLI 且无 IDE 运行时的回退。
+  2. 本地 quota summary 无套餐信息：新增 `finalizeLocalQuotaSummary` 按 `GetUserStatus`（同端口）→ 远端 tier → 上次好值缓存 的顺序补全 `account_plan`（直接读 `planStatus.planInfo`，规避 `normalizeAntigravityResponse` 在空 configs 时抛错）。
+  3. macOS 菜单栏 Antigravity 行序改为每模型组内 **5h 在 7d 上**（对齐 Claude/Codex；dashboard 侧已是此序）。
+  4. `APIClient.fetchUsageLimits` 新增 `forceRefresh`（`refresh=1`），菜单栏弹窗手动同步按钮透传，穿透服务器 2 分钟额度缓存；定时轮询保持缓存路径。
+- **验证与发布**：
+  - `usage-limits.test.js` 194/194 通过（新增 2 项：本地 IDE 优先于成功的远端读取、本地结果补全套餐名）；macOS 契约测试 3/3 更新后通过；全部校验器（copy/locale 2449 100%/ui-hardcode/guardrails/versions/bot-frames）、dashboard typecheck/lint/build 全绿；全量 `npm test` 4336 项 4317 过、2 失败（1.5.13 合并遗留 Windows 源码契约历史偏差，与本轮无关）。
+  - 真机端到端实测（Mac，Antigravity 2.37.0 运行中）：antigravity 返回实时 4 窗口 + `plan_label`（来自运行中 IDE 的 GetUserStatus），菜单栏与 Limits 面板数据源一致。
+  - **macOS arm64 DMG**（`66,274,533` bytes，`sha256: a6a473c8...`）：hdiutil verify VALID、codesign OK、包内 src/dashboard/dist 零差异、隔离 HOME `:17897` 冒烟 `serverVersion=1.5.16`。
+  - **Windows x64 Setup**（`385,219,049` bytes，`sha256: f2df2154...`）：verify-windows-package 353 文件一致（sourceSha=`25e6dc79`）、ISCC 6.7.3 编译通过、Wine tt-smoke64 打包内 win-x64 node.exe 跑 usage-limits + 契约测试 194/197（1 项失败为仅真实 Windows 可测的 native 端口枚举探针，已知 Wine 局限）。Windows 实机仍未验收。
+  - **远端发布校验**：`personal-v1.5.16`（release 467510792）已公开并设为 `latest`；3 项资产 GitHub 服务端 digest 与本地 SHA-256 逐字节一致，匿名 HEAD 均 HTTP 302。证据见 `docs/fork/evidence/release-1.5.16.json`。
+  - **代理操作记录**：本轮发布期 `🔰 选择节点` 曾临时切 `🇯🇵 日本S05 | 下载专用 | x0.01` 与 `🇺🇲 美国S01`（原节点对 GitHub TLS 抖动），发布完成后已恢复原节点 `🇯🇵 日本S10 | IEPL` 并核实。
+
+## 补充：personal-v1.5.15 — ZCode 4.x 额度修复与手动 API Key（2026-12-03 早）
 
 - **本轮授权**：2026-12-03 用户明确授权按确认方案修复 ZCode 额度并发布双系统新版本；不发布 npm、不写上游、不改 Actions 开关、不覆盖安装本机应用。另授权本机代理限速时可临时切换节点并在完成后恢复原节点（本轮临时切 `🔰 选择节点` → `🇯🇵 日本S05 | 下载专用 | x0.01`，发布后已恢复为 `🇯🇵 日本S10 | IEPL` 并核实）。
 - **根因（本机实测确诊）**：
@@ -39,6 +56,7 @@
 
 | 日期 | 范围 | 结果 |
 |---|---|---|
+| 2026-12-03 | `1.5.16` Antigravity 本地优先回归 + 全部校验 + 双端冒烟 | usage-limits 194/194（新增本地优先 + 套餐名补全 2 项）+ macOS 契约 3/3；copy/locale/ui-hardcode/guardrails/versions/bot-frames/typecheck/lint/build 全绿；真机端到端返回实时 4 窗口；macOS `:17897` 冒烟 `1.5.16` + Wine win-x64 `node.exe` 194/197（1 项为仅真实 Windows 可测探针） |
 | 2026-12-03 | `1.5.15` 定向回归 + 全部校验 + dashboard typecheck/lint/build + 双端冒烟 | 后端定向 135/135 + usage-limits 手动 Key + UI ZCode 3/3 全绿；copy/locale(2449/2449)/ui-hardcode/guardrails/versions/bot-frames/typecheck/lint/build 全绿；macOS `:17896` 冒烟 `1.5.15` + Wine win-x64 `node.exe` 126/126 通过 |
 | 2026-12-01 | 出货线合并后 `npm run ci:local` | **4326 tests / 4309 pass / 0 fail** + 全部校验 + eslint + vite build 全绿 |
 | 2026-12-01 | 真实数据双次 sync（合并树） | 剔除当前半小时窗口后历史桶 keys 3657→3657 全等 ✓ 零漂移 |
@@ -46,7 +64,7 @@
 
 ## 下一步（按优先级）
 
-1. **两台机器应用内更新到 `1.5.15` 并配置 ZCode 专用 API Key**：在 Mac 与 Windows 应用内点击“检查更新”升至 `1.5.15`，随后在 Limits 页面 ZCode 卡片里粘贴智谱开放平台（`bigmodel.cn`）新建的 Coding Plan API Key 即可恢复 5h / Weekly / Tools 额度追踪。
+1. **两台机器应用内更新到 `1.5.16`**：在 Mac 与 Windows 应用内点击”检查更新”——本次更新同时带上 1.5.15 的 ZCode 手动 API Key 能力与 1.5.16 的 Antigravity 实时额度。ZCode 仍需在 Limits 页面粘贴智谱 Coding Plan API Key；Antigravity 无需任何配置，IDE 运行时菜单栏即显示实时 Cl/Gm 四窗口。
 2. **Windows 实机安装/GUI 验收**（历史未验证项，本轮仅交叉构建 + Wine 打包内 `node.exe` 回归）。
 3. dashboard/原生端按 M2c/M2d 清单切除残留云 UI（本轮 dashboard 暂取上游终态，云端点 fail-closed）。
 4. M3/M4 剩余（device 过滤、pricing reload 入口已在出货线以 reloadPricing 形式存在，需对齐检查）。

@@ -1,0 +1,56 @@
+{
+  "version": "1.5.16",
+  "releasedAt": "2026-12-03T17:45:57+08:00",
+  "sourceCommit": "25e6dc79de5c849e72a97163bf6f9407ca9fd9f3",
+  "tagCommit": "919d26c7ef3304172e6f4674ba2ef8f29b231cd5",
+  "releaseId": 467510792,
+  "branch": "codex/personal-release-20261027",
+  "tag": "personal-v1.5.16",
+  "htmlUrl": "https://github.com/CYRYGBG/TokenTracker/releases/tag/personal-v1.5.16",
+  "authorization": "2026-12-03 用户明确授权：修复 Antigravity 额度不实时问题（截图证据：Cl 7d/Cl 5h 恒 100%）并发布双平台新版本；沿用既定发布模式（不写上游/npm/Actions、不覆盖安装本机应用）。",
+  "rootCause": "本机实测（同一 Google AI Pro 账号双路径对照）：Google 远端 retrieveUserQuotaSummary 只返回 Claude/GPT 组（3p-weekly/3p-5h 均 remainingFraction=1 且无 resetTime），整个 Gemini Models 分组缺失；fetchAntigravityLimits 远端优先且已有 2 窗口即早退，从不询问正在运行的 Antigravity 2.37.0 本地 language_server（http://127.0.0.1:49496 的 RetrieveUserQuotaSummary 毫秒级返回完整 4 桶：Gm 5h 97% 剩/4h37m 重置、Gm 7d 63% 剩/4d23h 重置、Cl 5h/7d 100%）。次因：macOS 菜单栏手动刷新未带 refresh=1，命中后端 2 分钟内存缓存。",
+  "fix": [
+    "fetchAntigravityLimits 改为本地 IDE 优先：一次共享的进程/端口扫描后先探测本地 language_server（RetrieveUserQuotaSummary → GetUserStatus → GetCommandModelConfigs），remoteTimeoutMs 在本地尝试之后计算避免预算双花；远端 OAuth 路径降级为 agy CLI 无 IDE 时的回退",
+    "本地 quota summary 无套餐信息：finalizeLocalQuotaSummary 按 GetUserStatus(同端口) → 远端 tier → 上次好值缓存 顺序补全 account_plan（直接读 planStatus.planInfo，避免 normalizeAntigravityResponse 在空 configs 时抛错）",
+    "macOS 菜单栏 antigravitySpecs 行序改为每模型组内 5h 在 7d 上（对齐 Claude/Codex，dashboard 已是此序）",
+    "APIClient.fetchUsageLimits 新增 forceRefresh 参数（refresh=1），DashboardViewModel 的手动同步按钮（performManualSync→loadAll(forceRefreshLimits:true)）透传，穿透服务器 2 分钟额度缓存；定时轮询保持缓存路径"
+  ],
+  "verification": {
+    "unitTests": "usage-limits.test.js 194/194 通过（新增 2 项：本地 IDE 优先于成功的远端 OAuth 读取、本地结果从 GetUserStatus 补全套餐名）；macOS 契约测试 3/3 更新后通过；全量 npm test 4336 项 4317 过 2 失败（均为 1.5.13 合并遗留的 Windows 源码契约历史偏差，与本轮无关）",
+    "liveProbe": "真机端到端 getUsageLimits（Mac，Antigravity 2.37.0 运行中）：antigravity 返回实时 4 窗口（primary 0% / secondary 0% / tertiary 38% reset 12-08 / quaternary 5% reset 当日 19:58）+ account_plan 'Pro'（来自运行中 IDE 的 GetUserStatus），plan_label 正确",
+    "build": "macOS arm64 DMG 1.5.16（hdiutil verify VALID，codesign --verify --deep --strict OK，embedded src & dashboard/dist diff=0，隔离 HOME :17897 冒烟 serverVersion=1.5.16 + HTTP 200）；Windows x64 Setup 1.5.16（verify-windows-package 353 文件字节一致 sourceSha=25e6dc79，CrossOver wine ISCC 6.7.3 编译成功，Wine tt-smoke64 打包内 win-x64 node.exe 跑 usage-limits + macOS 契约测试 194/197 通过——1 项失败为仅真实 Windows 可测的 native 端口枚举探针，属已知 Wine 局限）",
+    "windowsRealDevice": "未实机验收（仅本机交叉构建 + Wine 打包内 node.exe 回归）"
+  },
+  "assets": {
+    "sha256sums": {
+      "sha256": "9e720c00c872bb0bf5d333d2b06605853142b5e45065ef40faddda25cf84fdb4",
+      "size": 212
+    },
+    "macOS": {
+      "assetId": 826510288,
+      "name": "TokenTrackerPersonal-macOS-arm64.dmg",
+      "sha256": "a6a473c86cd34c83da9a9e3729b83eb2249065cef3bb499f25007acb16adbae4",
+      "size": 66274533
+    },
+    "windows": {
+      "assetId": 826515458,
+      "name": "TokenTrackerPersonal-Windows-x64-Setup.exe",
+      "sha256": "f2df215491069e8bdf41e2d4b0e2166c8b41a9621686d387c2137e4b9c82b310",
+      "size": 385219049
+    }
+  },
+  "remoteVerification": {
+    "digests": {
+      "SHA256SUMS": "sha256:9e720c00c872bb0bf5d333d2b06605853142b5e45065ef40faddda25cf84fdb4 (matched)",
+      "DMG": "sha256:a6a473c86cd34c83da9a9e3729b83eb2249065cef3bb499f25007acb16adbae4 (matched)",
+      "Setup": "sha256:f2df215491069e8bdf41e2d4b0e2166c8b41a9621686d387c2137e4b9c82b310 (matched)"
+    },
+    "anonymousHead": {
+      "SHA256SUMS.txt": 302,
+      "TokenTrackerPersonal-macOS-arm64.dmg": 302,
+      "TokenTrackerPersonal-Windows-x64-Setup.exe": 302
+    },
+    "releasesLatest": "personal-v1.5.16",
+    "verifiedAt": "2026-12-03T17:46:14+08:00"
+  }
+}
