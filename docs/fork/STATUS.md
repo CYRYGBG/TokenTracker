@@ -2,10 +2,17 @@
 
 > 每次任务结束时更新。区分"设计完成 / 代码完成 / 测试通过 / 平台构建通过 / 真实网盘与双机实测通过"。
 
-**更新时间**：2026-12-03（personal-v1.5.16 发布完成）
+**更新时间**：2026-12-05（上游更新评估完成，未集成）
 **当前阶段**：**personal-v1.5.16 已发布**（release 467510792，latest，tag/源码 `25e6dc79`）。出货线 = `codex/personal-release-20261027`。
 
-## 本轮：personal-v1.5.16 — Antigravity 额度实时化（2026-12-03）
+## 本轮：官方更新评估（2026-12-05，未集成、未改代码）
+
+- **本轮范围**：用户要求查看官方有哪些更新值得跟进。`git fetch upstream` 到 `5ffa474f`（官方 v1.5.42），相对出货线已带入的 `2febc51c` 新增 27 个提交（7 个发布提交）。只做评估与文档记录，逐项结论与证据见 `UPSTREAM.md` 同日条目。
+- **需要用户决定——Antigravity 额度读取路径**：上游已把 OAuth 远端直连与本地私有 RPC 两条路径整体删除，改走官方 CLI `agy usage --json`（动机 issue #1181；Antigravity 附加条款第 6 条禁止在官方运行时之外的第三方软件里直接使用其凭证，违规可致 Antigravity 访问被暂停）。个人版 1.5.16 恰好以本地私有 RPC 为主、OAuth 远端为回退，按代码路径 IDE 未运行时会走被点名的那条。本机当前仍可用（116 ms 返回实时 4 窗口），但未安装官方 CLI，跟进上游需先安装 `agy` 并登录。
+- **其余结论**：建议第一批纳入 `e84abc32`（Antigravity 用量找回，本机当前无丢失，纳入会重述历史约 −0.9%）、`37f982bf`（Claude SDK 去重）、`ca47ab44`（Grok 历史恢复期间继续入库）、`95a3a4df`（仪表盘提示位置）与 undici 8.14.0；Cursor 诊断与 pi 计价可选；Qoder、自定义网关额度、小组件、官方云迁移不纳入或不优先。
+- **顺带发现**：本机 Claude 走自定义后端（设置了 `ANTHROPIC_BASE_URL`），而 fork 的 notify 处理器没有上游 #1033 的后端来源捕获，Claude 行不带 `backend_usage`；对费用与额度显示的实际影响未核实，需另立设计轮。
+
+## 上一轮：personal-v1.5.16 — Antigravity 额度实时化（2026-12-03）
 
 - **本轮授权**：2026-12-03 用户截图反馈 Antigravity 额度不实时（Cl 7d/Cl 5h 恒 100%）并授权修复后发布双平台新版本；不发布 npm、不写上游、不动 Actions、不覆盖安装本机应用。
 - **根因（同一账号双路径实测对照确诊）**：Google 远端 `retrieveUserQuotaSummary` 对付费账号只返回 Claude/GPT 组（两桶 `remainingFraction=1` 且无 `resetTime`），**整个 Gemini Models 分组缺失**；而 `fetchAntigravityLimits` 远端优先且拿到 2 个窗口即早退，从不询问正在运行的本地 Antigravity 2.37.0 `language_server`（后者毫秒级返回完整 4 桶实时数据）。次因：macOS 菜单栏手动刷新按钮未带 `refresh=1`，命中后端 2 分钟内存缓存。
@@ -64,6 +71,7 @@
 
 ## 下一步（按优先级）
 
+0. **等用户决定 Antigravity 额度读取路径**（跟进上游改走官方 CLI，或保留现状）；决定后才能确定下一轮集成范围。未获授权前不集成、不构建、不发布。
 1. **两台机器应用内更新到 `1.5.16`**：在 Mac 与 Windows 应用内点击”检查更新”——本次更新同时带上 1.5.15 的 ZCode 手动 API Key 能力与 1.5.16 的 Antigravity 实时额度。ZCode 仍需在 Limits 页面粘贴智谱 Coding Plan API Key；Antigravity 无需任何配置，IDE 运行时菜单栏即显示实时 Cl/Gm 四窗口。
 2. **Windows 实机安装/GUI 验收**（历史未验证项，本轮仅交叉构建 + Wine 打包内 `node.exe` 回归）。
 3. dashboard/原生端按 M2c/M2d 清单切除残留云 UI（本轮 dashboard 暂取上游终态，云端点 fail-closed）。
@@ -71,7 +79,8 @@
 
 ## 阻塞与依赖用户事项
 
-- 用户操作：Mac / Windows 应用内更新到 `1.5.15`，并在 Limits 的 ZCode 卡片粘贴智谱 Coding Plan API Key。
+- 用户决定：Antigravity 额度读取路径是否跟进上游（官方 CLI）。
+- 用户操作：Mac / Windows 应用内更新到 `1.5.16`，并在 Limits 的 ZCode 卡片粘贴智谱 Coding Plan API Key。
 - 坚果云实测仍待用户在应用设置填应用密码。
 - 未授权项不变：npm、上游写入、Actions 开关、覆盖安装本机应用。
 

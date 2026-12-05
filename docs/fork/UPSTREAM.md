@@ -1,5 +1,42 @@
 # UPSTREAM 跟踪与 Fork 改动地图
 
+## 2026-12-05 官方近期更新评估（未集成）
+
+已读 REQUIREMENTS/UPSTREAM/STATUS，经仓库代理成功 `git fetch upstream`。上次评估基准是 2026-12-01 的 `9a8c9297`；其间出货线已于 2026-12-01 以内容合并方式带入 `2febc51c` 的统计层（合并提交 `036e75e6`）。上一轮评估的第一批里抽样核对的 #1177 `mustContain`、#1167 `claude_dedup_version`、#1172 `gemini:antigravity`、#1159 `resolveAntigravityHubDiscovery`、#1179 定价键、#1170 `react-router-dom ^7.18.6` 均已在位；#1175、#1130 未逐项复核。本轮评估区间 `2febc51c..upstream/main`，upstream/main 到 `5ffa474fcf4b91455a5fa0d4364e2ade6af79311`（官方 v1.5.42），新增 27 个提交（无 merge），其中 7 个为发布提交（v1.5.36–v1.5.42；GitHub Release API 显示 v1.5.37、v1.5.39 没有对应发布），其余 20 个见下表。区间内无撤回。GitHub latest 为 [v1.5.42](https://github.com/xiufengsun/TokenTracker/releases/tag/v1.5.42)。当前个人版 1.5.16，HEAD `fa1c169a`，开始与结束时工作区干净。
+
+### 需要用户决定的一项：Antigravity 额度读取路径
+
+上游在 `8b03d1b7`（v1.5.37 发布提交之后入库）把 Antigravity 额度的 OAuth 远端直连与本地私有 RPC 两条读取路径整体删除（`usage-limits.js` 净减约 2000 行，连带删除 keyring、Windows 凭据共三份测试），`e3bec749` 再把官方 CLI 设为默认。现状是：① 默认执行官方 CLI `agy usage --json`（新模块 `antigravity-cli-limits.js`，先用 `usage --help` 确认命令存在，12 秒超时，找不到 CLI 时仪表盘给出安装命令）；② 官方 CLI 状态栏快照文件兜底（新模块 `antigravity-statusline.js`，快照 30 分钟过期）；③ `4929b0f1` / #1223 给窗口补 `limit_window_seconds` 以显示进度标记。动机是 issue #1181：复用 OAuth 凭证加伪装 UA 直连 `v1internal` 有封号风险，本地私有 RPC 被报告者称为灰色地带。已核对 [Antigravity 附加条款](https://antigravity.google/terms) 第 6 条原文：禁止 "using entitlements or credentials (such as OAuth tokens) provided by the Antigravity service directly within third-party software, tools, or services outside the official Antigravity runtime" 与 "modifying or bypassing the Antigravity runtime"，违规可致 Antigravity 访问被暂停（有申诉通道，不影响 Google 账号其余部分）；通过官方支持的界面运行未改动的 harness（含 CLI headless）是允许的。
+
+个人版 1.5.16（`25e6dc79`）的架构正好相反：本地私有 RPC 为主（`src/lib/usage-limits.js:4533`–`4865`），OAuth 远端为回退（`:4193`–`4531`）。每次额度刷新都会先读一次钥匙串里的 Antigravity 凭证（`:4563`，本机读取，不发网络请求）；按代码路径，IDE 未运行时会改走 refresh token → `daily-cloudcode-pa…/v1internal` 并带 `ANTIGRAVITY_USER_AGENT`，即 issue 点名的那条。2026-12-05 真机只读探针：116 ms 返回实时 4 窗口与套餐 `Pro`。fork 没有 `antigravity-statusline.js`、`antigravity-cli-limits.js`；上游补丁对 fork 的 `usage-limits.js` 不适用（该文件相对上游基准 +376/−134），`usage-limits-provider-specs.js` 可干净套用，`UsageLimitsView.swift` 冲突（1.5.16 手工调过行序，4 行手工移植）。本机未安装官方 CLI（`~/.local/bin/agy` 不存在），Antigravity.app 为 2.38.0。未合入 main 的分支 `fix/1232-antigravity-windows-agy-exe-help`（`a1339b2d`，2026-12-05）只放宽 Windows `agy.exe usage` 帮助文本的识别（1 行正则加测试），跟进时一并带上。读取本地 transcript 与会话数据库的**用量采集**不涉及凭证，不受此项影响。
+
+### 其余提交
+
+| 提交 / PR | 价值与结论 | 当前 fork 证据 / 接入边界 |
+|---|---|---|
+| `e84abc32` fix(antigravity): recover recorded token usage | **建议纳入（统计正确性，干净套用）**：新版 Antigravity 可能不再导出 transcript，用量只记录在会话数据库 `steps` 表。上游改为读取其中逐步记录的 token（`step_type=15 AND status=3`）与 transcript 自带的 token 字段，发现只有数据库的会话，识别 `transcript_full.jsonl`，数据库步骤与 transcript 行互相去重；`ANTIGRAVITY_EXTRACTOR_REVISION` 1→2，升级后重建一次 Antigravity 会话状态。 | 补丁对 fork `rollout.js` 可干净套用；`findAntigravityTranscript`、`extractAntigravityStepInfo`、`hasNativeSteps` 等新符号均不存在；上游新增测试在 fork 上失败（`Cannot read properties of undefined (reading 'totals')`）。本机结构探针（只取文件名、条数、键名）：31 个会话都有 `transcript.jsonl`，每个 `PLANNER_RESPONSE` 都带 token 字段（3145/3145），没有"只有数据库"的会话，34 个会话的 transcript 步数均不少于数据库步数——**当前没有用量丢失**。在隔离目录对真实数据各做一次全量扫描（队列写在临时目录）：fork 解析器合计 782.33M token（输入 110.58M／输出 1.79M／推理 2.46M），上游解析器 775.37M（105.24M／2.46M／1.78M），即总量 −0.9%、输入 −4.8%，输出与推理两项近乎互换。纳入会重述 2026-11-16 起的 Antigravity 历史（现队列 187 个有效桶、约 238M token）；两种口径哪个更贴近厂商账单未核实。接入须验证连续两次采集不重复、源日志删除后历史保留，并确认重述经 fork 历史存储与 WebDAV 的传播方式。 |
+| `37f982bf` fix(claude): count SDK usage unless matched to an OmO response | **建议同批（去重语义，干净套用）**：fork 目前一刀切跳过所有 `entrypoint=sdk-ts & userType=external` 的 Claude 行（#788）。上游改为除非同一条响应已被 OmO 记过才跳过（按响应 ID 双向匹配，OmO 先于 Claude 采集）；历史 SDK 行只在"此前没有任何记账"的半小时窗口里补回一次，游标记 `claudeSdkRecoveryDone`。 | `rollout.js`、`sync.js` 补丁均可干净套用（含把 OmO 段挪到 Claude 之前）；上游 3 项新测试在 fork 上失败。本机 216 份 Claude transcript、18,881 条 usage 行里 `sdk-ts\|external` 为 0 行，且无 `~/.omo`——对本机当前数据无影响，属保持采集器正确的例行跟进。 |
+| `ca47ab44` fix(grok): keep ingesting new sessions during history recovery | **建议同批（干净套用）**：Grok 历史日志缺失期间新会话仍然入库、旧总量保留，日志回来后再重建。 | `rollout.js`、`sync.js` 可干净套用。上游改写后的 2 个 Grok 用例在 fork 上失败（`Grok usage rebuild deferred: previously counted sessions are unavailable`；fork 自有的旧版用例通过）。本机无 `~/.grok`，队列无 grok 行。 |
+| `95a3a4df` / #1218 fix(dashboard): request-only notice | **建议同批（纯界面）**："仅请求数"提示固定在厂商卡片网格正下方并加信息图标。 | `UsageOverview.jsx` 可干净套用；上游 dashboard 测试未运行。 |
+| `4e3ed9b9` / #1222 fix(cursor): 保留自动同步的用量导出诊断 | **可选小修**：Cursor 用量导出读不到或缺列时给出明确诊断（原来静默当空），自动同步也写入日志。 | `cursor-config.js`、`init.js`、`serve.js` 可干净套用，`sync.js` 冲突需手工移植；上游 4 项用例在 fork 上失败。本机 `~/.cursor` 存在但未装 Cursor.app、队列无 cursor 行，当前不受益。 |
+| `10c6cb88` fix(sessions): price pi usage by its routed backend | **可选（手工移植）**：pi 会话按实际路由的后端计价，保留按分钟的归属；sidecar 版本 32→33。 | `claude-backend.js`、`pi-session.js`、`pricing/index.js`、`rollout.js` 可干净套用；`session-analytics.js` 冲突（fork 已分叉）。上游 `session-analytics-pi` 32 项中 10 项、`pricing` 1 项、`claude-backend` 1 项、`session-analytics-dsh` 1 项在 fork 上失败。本机无 `~/.pi`。 |
+| `b6b3e7c0` / #1216、`6052e6bc` / #1208（Qoder） | **不优先（用户不用 Qoder，移植面大）**：Qoder 国际版 Teams 额度改读组织配额包与 CLI 登录态，缓存／身份／套餐边界收紧，Windows 残留锁恢复；共享额度不再把套餐到期时间当作重置时间。 | fork 缺 `qoder-cli-limits.js`、`qoder-lock-liveness.js`；`qoder-limits.js`、`qoder-cn-cli-limits.js`、`limits-cache.js`、`dashboard/vite.config.js` 可干净套用，`usage-limits.js`、`local-api.js` 冲突；还引入 `publicUsageLimitsSnapshot`（公开报表投影，fork 已移除公开报表），需适配。上游 `qoder-limits` 57 项中 9 项失败、1 项取消，`qoder-cn-cli-limits` 因缺模块无法加载。测试提交 `ba8ef3bb`、`00ccdac3`、`f10177dd`、`6cb11c73` 随本组一起取。本机无 `~/.qoder`。 |
+| `21cec82e` / #1224 fix(limits): retain valid custom credit readings | **不相关（按需）**：自定义网关额度在网关故障期间保留最近 12 小时内的有效读数并标记为缓存。 | fork 有该功能的基础版（`src/lib/custom-credits.js` 355 行），没有故障保留；`custom-credits.js` 可干净套用，其余 6 个文件冲突。上游 `custom-credits` 27 项中 16 项、`usage-limits-singleflight` 1 项在 fork 上失败，另有 1 项对 fork 的 local-api 挂起约 305 秒后失败（未分析）。本机未配置自定义网关（数据目录无相关文件）。 |
+| `03e4c3e3` / #1219（依赖） | **例行，无安全动机**：`undici` 8.13.1→8.14.0，发布说明均为缺陷修复（带请求体的请求不去重、SOCKS5 IPv6 字面量、HTTP/1 出错时销毁套接字、HTTP/2 取消流等）；`@sentry/node` 不适用。 | fork 为 8.13.1。下次集成轮顺带升级并跑网络／代理／WebDAV 回归。 |
+| `29cfeca9` / #1184、`e33fc305` / #1204、`329e9bdd` | **不纳入** | 依次为：桌面小组件按模型组显示 Antigravity 5h/7d（fork 构建已排除 WidgetKit target，改动只是 `AntigravityLimits.widgetLimitProviders`，三个文件虽可干净套用但无收益）；官方云 InsForge→Cloudflare 迁移时保留上传游标（fork 不上传官方云，`drainQueueToCloud` 已断开）；改 CI 工作流（fork 保持 Actions 禁用）。 |
+
+### 顺带发现（不在本区间）：Claude 自定义后端来源
+
+上游自 #1033 起在 Claude hook 的 notify 处理器里捕获 `ANTHROPIC_BASE_URL`（上游 `src/commands/init.js:1469` 引入 `captureClaudeBackend`），走自定义后端的行带上 `backend_usage`，费用按未知处理，也不再查询 Anthropic 官方额度。fork 的 `buildNotifyHandler`（`src/commands/init.js:1394`）没有这段接线，上游用例 "generated notify captures before throttle…" 在 fork 上失败（得到 `backend: 'unknown'`）。本机 `~/.claude/settings.json` 设置了 `ANTHROPIC_BASE_URL` 与 `ANTHROPIC_AUTH_TOKEN`（只核对了键是否存在），队列 888 行 Claude 记录中带 `backend_usage` 的为 0。对 Claude 费用与额度卡的实际影响未核实；按 2026-11-06 评估的结论，纳入前仍需先为 WebDAV 白名单与冻结费用做设计。
+
+### 验证边界
+
+本轮只做评估与文档记录，没有集成、构建、发布，也没有改应用源码、版本或依赖。上游测试在系统临时目录隔离执行（`src`、`node_modules` 等以符号链接指向当前仓库，`git archive upstream/main test` 取上游测试树，隔离 HOME，工作目录在仓库之外）：`rollout-parser` 315 项 311 过 4 败、`grok-parser` 20 项 18 过 2 败、`claude-backend` 32 项 30 过 2 败、`pricing` 81 项 80 过 1 败、`session-analytics-pi` 32 项 22 过 10 败、`session-analytics-dsh` 18 项 17 过 1 败、`qoder-limits` 57 项 47 过 9 败 1 取消、`cursor-config` 59 项 55 过 4 败、`localization-regressions` 11 项 10 过 1 败、`custom-credits` 27 项 11 过 16 败、`usage-limits-singleflight` 7 项 6 过 1 败，`qoder-cn-cli-limits` 无法加载。fork 自有的同名 9 个测试文件 564 项全部通过。失败用于确认当前缺口，不是集成后的回归失败。`git apply --check` 只做干跑。真实数据探针只输出文件名、条数、键名与汇总 token 数，不输出对话内容；两次解析对比的队列写在临时目录。
+
+未核实：本地私有 RPC 是否违反第 6 条（条款原文没有点名这种情形）；官方 Antigravity CLI 在本机的安装与登录流程；两种 Antigravity 解析口径哪个更贴近厂商账单；Claude 自定义后端对当前费用与额度显示的实际影响；Windows 实机。
+
+下一步建议：Antigravity 额度读取路径先由用户决定（见 STATUS）。代码侧第一批建议 `e84abc32`、`37f982bf`、`ca47ab44`、`95a3a4df`，连同 undici 升级，按规则做定向回归并验证连续两次采集不重复、源日志删除后历史保留；`4e3ed9b9`、`10c6cb88` 可选；Qoder 与自定义网关额度留到有对应工具时再取。以上均未获授权，等待用户确认范围。
+
 ## 2026-12-01 官方近期更新评估（未集成）
 
 已读 REQUIREMENTS/UPSTREAM/STATUS，经仓库代理成功 `git fetch upstream`。相对上次已检查/摘取基准 `5c9f575bdfc9f267362b97f2f2ad169b85235680`（官方 v1.5.25），upstream/main 到 `9a8c929762745f88e51c74e24a72058a65af1bd1`（2026-12-01 10:19:28 +0800）新增 39 提交（38 个非 merge 提交），区间内无撤回。GitHub Release API 确认最新稳定版 [v1.5.35](https://github.com/xiufengsun/TokenTracker/releases/tag/v1.5.35)，2026-11-29T02:20:00Z 发布，标签提交 `a7236702af99cd4e77aafb9bed86acade96073b8`；main 在该标签之后还有 8 个未发布提交（7 个非 merge）。当前个人版 1.5.12，HEAD `91b4e4ae`。
