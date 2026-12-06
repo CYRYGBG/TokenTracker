@@ -1,0 +1,62 @@
+{
+  "version": "1.5.17",
+  "releasedAt": "2026-12-06T15:23:59+08:00",
+  "sourceCommit": "2a0536d3aa4e8fa845b079ca6b3db71b748454db",
+  "tagCommit": "03ec03274f23f5267943a9de504667ac318bc393",
+  "releaseId": 470981583,
+  "branch": "codex/personal-release-20261027",
+  "tag": "personal-v1.5.17",
+  "htmlUrl": "https://github.com/CYRYGBG/TokenTracker/releases/tag/personal-v1.5.17",
+  "authorization": "2026-12-06 用户明确授权：修复应用内仪表盘与状态栏“今日用量”不一致（截图证据：仪表盘 13.7M / ¥37.03，状态栏弹窗 31.8M / ¥78.63）并发布双系统新版本；沿用既定发布模式（不写上游/npm/Actions、不覆盖安装本机应用）。",
+  "rootCause": "服务端对同一时刻的各用量读取结果一致（150 秒探针全部 HTTP 200，各种参数组合结果相同）。不一致来自三个界面各自持有独立快照：仪表盘标题与厂商卡片由两个 hook 各自读取并把响应缓存进 localStorage，读取失败时静默回退旧缓存；焦点/可见性事件会重启标题读取而卡片读取没有对应处理，在途的标题响应被丢弃（WKWebView 缓存时间戳：卡片 11:09:18、标题 11:10:34，合计同为 36,916,766）；交互式刷新空闲后退避到 2–10 分钟；用量以每分钟 +5–13M 的突发方式增长。",
+  "fix": [
+    "fork-view.js：对桶读取路径消费的文件（queue.jsonl、local-usage.json、fork-history/wire-buckets.json(.journal)、webdav/imports/<设备>/buckets.json(.jsonl/.journal)）的 stat（大小 + mtimeNs）求 SHA-1，前 20 位为数据版本号 data_revision；个人版每个用量读取（summary / daily / model-breakdown / report 聚合 / 离线快照视图）都带 data_revision，且在读取之前取值",
+    "新增 stat-only 端点 /functions/tokentracker-usage-revision → {revision}；非个人版且无远端导入时为 null，兼容读取路径不打版本号",
+    "仪表盘：窗口可见时每 4 秒轮询版本号，与已应用的不同即整体重读（已知版本号最小间隔 5 秒、未知 15 秒，隐藏即暂停，旧服务端或 404 保持原定时节奏）；useUsageData 的刷新加入同一标识的在途读取而不是重启它；useUsageModelBreakdown 暴露 dataRevision，标题与卡片版本号不一致时按未知处理并一起重读",
+    "Windows 托盘 UsagePoller：在 60 秒等待内每 4 秒比对版本号，不同则提前重读（两次指纹触发的重读至少间隔 10 秒），并记录已应用的 data_revision",
+    "macOS 无原生改动：弹窗已随 queue.jsonl 写入即时刷新（QueueActivityMonitor → refreshAfterQueueChange）",
+    "修复 TokenTrackerWin.Tests 自 1.5.13 合并后无法编译的问题（移除孤儿 SilentStart Include 与 SilentStartTests.cs）"
+  ],
+  "verification": {
+    "newTests": "test/fork-usage-revision.test.js 5 项；dashboard local-usage-auto-refresh.revision.test.ts 7 项、use-usage-data.revision.test.ts 5 项；C# UsagePollerRevisionTests 4 项（真实 UsagePoller 对回环假服务端）",
+    "unitTests": "全量 npm test 4340 项：4320 过、2 失败（1.5.13 合并遗留的两条 Windows 源码契约：windows-launch-activation、windows-server-manager-lifecycle）、1 取消（init-local-runtime-reinstall 的 npm 安装用例在全量运行里 300 秒超时，该文件单独重跑前后均 3/3）。dashboard vitest 1414 项：1406 过、8 失败 = 7 条既有基线（api.account-cache 4、SettingsPage、MenuBarSection、UsageLimitsPanel 各 1，与 HEAD 基线逐条相同）+ 1 条超时抖动（use-proxy-settings，单独重跑 7/7）。validate:copy/locale/ui-hardcode/guardrails/versions/bot-frames、agent-docs-alignment、dashboard lint/typecheck/build 全绿；dotnet test 186/186；dotnet build 0 警告 0 错误",
+    "liveProbe": "隔离 HOME + :17897 + 无头 Chrome（日页）：空闲 12 秒只发 3 次版本号轮询；两次追加写入后分别在 2.9 秒、2.0 秒自动重读，标题 3.1M → 13.1M → 23.1M 与同一时刻服务端合计一致，summary / daily / model-breakdown 的 data_revision 与版本端点相同",
+    "build": "macOS arm64 DMG 1.5.17（hdiutil verify VALID，codesign --verify --deep --strict OK，embedded src/dashboard/dist/bin/package.json 与工作区零差异，原生二进制与 1.5.16 逐字节相同，隔离 HOME :17897 冒烟 serverVersion=1.5.17 + 新端点可用；与已发布的 1.5.16 DMG 对照各组件体积与文件数一致）；Windows x64 Setup 1.5.17（verify-windows-package 353 文件一致 sourceSha=2a0536d3、包内 6207 文件，CrossOver wine ISCC 6.7.3 编译成功，Wine tt-smoke64 打包内 win-x64 node.exe 22.22.2 跑版本号测试与 Windows 契约测试 13/13，打包内服务端隔离 HOME 冒烟 serverVersion=1.5.17）",
+    "windowsRealDevice": "未实机验收（仅本机交叉构建 + Wine 打包内 node.exe 回归）"
+  },
+  "assets": {
+    "sha256sums": {
+      "assetId": 839917354,
+      "sha256": "47bdb421881a1bc55a5c3d6aad429f94ef9d07378f9dc9af10c96022f60186ec",
+      "size": 212
+    },
+    "macOS": {
+      "assetId": 839917398,
+      "name": "TokenTrackerPersonal-macOS-arm64.dmg",
+      "sha256": "aad710dbe742bad0ec6fcb7e3d5fc64b9fc7453faf4f7f2a647e251a1abf72b7",
+      "size": 65175730
+    },
+    "windows": {
+      "assetId": 839919912,
+      "name": "TokenTrackerPersonal-Windows-x64-Setup.exe",
+      "sha256": "6e02bf215815e3e668a9e829f3bf2ad19107721dde2582000f8edea5e9071eb5",
+      "size": 385221492
+    }
+  },
+  "remoteVerification": {
+    "digests": {
+      "SHA256SUMS": "sha256:47bdb421881a1bc55a5c3d6aad429f94ef9d07378f9dc9af10c96022f60186ec (matched)",
+      "DMG": "sha256:aad710dbe742bad0ec6fcb7e3d5fc64b9fc7453faf4f7f2a647e251a1abf72b7 (matched)",
+      "Setup": "sha256:6e02bf215815e3e668a9e829f3bf2ad19107721dde2582000f8edea5e9071eb5 (matched)"
+    },
+    "anonymousHead": {
+      "SHA256SUMS.txt": 302,
+      "TokenTrackerPersonal-macOS-arm64.dmg": 302,
+      "TokenTrackerPersonal-Windows-x64-Setup.exe": 302
+    },
+    "anonymousChecksumFile": "匿名下载已发布的 SHA256SUMS.txt（212 bytes）与本地逐字节相同",
+    "releasesLatest": "personal-v1.5.17",
+    "proxyNodeSwitched": false,
+    "verifiedAt": "2026-12-06T15:24:16+08:00"
+  }
+}

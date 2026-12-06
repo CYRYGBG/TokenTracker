@@ -1,5 +1,16 @@
 # UPSTREAM 跟踪与 Fork 改动地图
 
+## 2026-12-06 发布前复核（personal-v1.5.17，未集成）
+
+开发 1.5.17 前按规范 `git fetch upstream`：upstream/main 由 2026-12-05 评估时的 `5ffa474f` 前移到 `c8ec37c7`，新增 2 个提交；另出现未入 main 的分支 `fix/pricing-minimax-m4-m3.1-flash-20261205`（MiniMax 定价，未评估）。两个提交都与本轮"今日用量一致性"修复无关，未集成：
+
+| 提交 / PR | 内容 | 结论 |
+|---|---|---|
+| `c8ec37c7` fix(macos): honor Used/Remaining limits display mode in desktop widget (#1231) | 小组件快照同步限额"已用/剩余"显示模式：`WidgetSnapshot.swift`、`WidgetSnapshotWriter.swift`、`UsageLimitsWidget.swift`，`DashboardViewModel.swift` 在启动与设置变更时调用 `WidgetSnapshotWriter.syncDisplayMode`。 | **不纳入**：fork 构建已排除 WidgetKit target，没有 `WidgetSnapshotWriter`；对 `DashboardViewModel.swift` 的 16 行改动只是给小组件同步显示模式，不涉及统计或弹窗刷新。 |
+| `3a7e8fd3` fix(i18n): localize Antigravity menu bar metric labels (#1234) | `copy.csv` 与 6 个 locale 各 +4 键，`WidgetsPage.jsx` 的 Antigravity 指标标签本地化，配 `WidgetsPage.test.jsx`。 | **暂不纳入**：标签属于小组件配置页；等 Antigravity 额度读取路径（见 2026-12-05 条目）定下后一并处理。 |
+
+2026-12-05 条目的其余结论与两项待用户决定的事项（Antigravity 额度读取路径、第一批是否集成）不变，均未带入 1.5.17。
+
 ## 2026-12-05 官方近期更新评估（未集成）
 
 已读 REQUIREMENTS/UPSTREAM/STATUS，经仓库代理成功 `git fetch upstream`。上次评估基准是 2026-12-01 的 `9a8c9297`；其间出货线已于 2026-12-01 以内容合并方式带入 `2febc51c` 的统计层（合并提交 `036e75e6`）。上一轮评估的第一批里抽样核对的 #1177 `mustContain`、#1167 `claude_dedup_version`、#1172 `gemini:antigravity`、#1159 `resolveAntigravityHubDiscovery`、#1179 定价键、#1170 `react-router-dom ^7.18.6` 均已在位；#1175、#1130 未逐项复核。本轮评估区间 `2febc51c..upstream/main`，upstream/main 到 `5ffa474fcf4b91455a5fa0d4364e2ade6af79311`（官方 v1.5.42），新增 27 个提交（无 merge），其中 7 个为发布提交（v1.5.36–v1.5.42；GitHub Release API 显示 v1.5.37、v1.5.39 没有对应发布），其余 20 个见下表。区间内无撤回。GitHub latest 为 [v1.5.42](https://github.com/xiufengsun/TokenTracker/releases/tag/v1.5.42)。当前个人版 1.5.16，HEAD `fa1c169a`，开始与结束时工作区干净。
