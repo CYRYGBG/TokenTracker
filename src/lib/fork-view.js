@@ -1,5 +1,6 @@
 const fs = require("node:fs/promises");
 const path = require("node:path");
+const crypto = require("node:crypto");
 const durable = require("./fork-store");
 const exporter = require("./sync-store/exporter");
 const privacy = require("./sync-store/privacy");
@@ -113,6 +114,53 @@ async function scope(trackerDir, url) {
   }
   return saved.device || "all";
 }
+// Fingerprint of every file the bucket read path consumes (stats only, no
+// content). Clients poll it to learn that a sync published new rows instead of
+// re-reading the aggregates on a timer, so surfaces that show the same figure
+// — the dashboard headline, its provider cards, the native tray/popover —
+// catch up within seconds of the write rather than at their own cadence.
+const IMPORT_BUCKET_FILES = ["buckets.json", "buckets.jsonl", "buckets.json.journal"];
+async function revisionFiles(trackerDir) {
+  const files = [
+    path.join(trackerDir, "queue.jsonl"),
+    path.join(trackerDir, "local-usage.json"),
+    path.join(trackerDir, "fork-history", "wire-buckets.json"),
+    path.join(trackerDir, "fork-history", "wire-buckets.json.journal"),
+  ];
+  let devices = [];
+  try {
+    devices = (await fs.readdir(path.join(trackerDir, "webdav", "imports"), {
+      withFileTypes: true,
+    }))
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name);
+  } catch (e) {
+    if (e.code !== "ENOENT") throw e;
+  }
+  for (const device of devices.sort())
+    for (const name of IMPORT_BUCKET_FILES)
+      files.push(path.join(trackerDir, "webdav", "imports", device, name));
+  return files;
+}
+// A missing file contributes an empty stamp, so appearing and disappearing
+// change the value like any edit does.
+async function fileRevision(files) {
+  const stamps = await Promise.all(
+    files.map(async (file) => {
+      try {
+        const s = await fs.stat(file, { bigint: true });
+        return `${file}:${s.size}:${s.mtimeNs}`;
+      } catch (e) {
+        if (e.code === "ENOENT") return "";
+        throw e;
+      }
+    }),
+  );
+  return crypto.createHash("sha1").update(stamps.join("\n")).digest("hex").slice(0, 20);
+}
+async function revision(trackerDir) {
+  return fileRevision(await revisionFiles(trackerDir));
+}
 // One read+merge pass over the local bucket data and every remote import.
 // Report rendering, device usage and scoped queue reads all need the same
 // rows, so the snapshot can be computed once and shared; concurrent callers
@@ -122,6 +170,10 @@ async function bucketSnapshot(trackerDir, url) {
   const pending = bucketSnapshots.get(trackerDir);
   if (pending) return pending;
   const task = (async () => {
+    // Fingerprint before reading: a write that lands mid-read leaves the stamp
+    // behind the rows, so a client comparing against a later poll asks for one
+    // more read instead of keeping a mixture of two syncs.
+    const dataRevision = await revision(trackerDir);
     const device = await scope(trackerDir, url);
     const machineId = getOrCreateMachineId(path.join(trackerDir, "queue.jsonl"));
     const rawRows = await require("./fork-costs").capture(
@@ -138,7 +190,7 @@ async function bucketSnapshot(trackerDir, url) {
       exporter.bucketRowKey,
     );
     const devices = await remote(trackerDir);
-    return { device, machineId, localRows, devices };
+    return { device, machineId, localRows, devices, revision: dataRevision };
   })();
   bucketSnapshots.set(trackerDir, task);
   try {
@@ -169,6 +221,11 @@ async function mergedBucketsFor(snapshot, device) {
 async function buckets(trackerDir, url, { snapshot } = {}) {
   const snap = snapshot || (await bucketSnapshot(trackerDir, url));
   return mergedBucketsFor(snap, snap.device);
+}
+// The rows together with the fingerprint of the files they were read from.
+async function bucketsWithRevision(trackerDir, url, { snapshot } = {}) {
+  const snap = snapshot || (await bucketSnapshot(trackerDir, url));
+  return { rows: await mergedBucketsFor(snap, snap.device), revision: snap.revision };
 }
 async function projects(trackerDir, url) {
   const device = await scope(trackerDir, url);
@@ -421,6 +478,9 @@ module.exports = {
   scope,
   bucketSnapshot,
   buckets,
+  bucketsWithRevision,
+  fileRevision,
+  revision,
   projects,
   collectSessions,
   sessions,

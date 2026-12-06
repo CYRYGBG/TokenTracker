@@ -1157,7 +1157,7 @@ function buildProxyHeaders(headers) {
 // Shared by the individual usage endpoints and the /api/fork/report
 // aggregate: one implementation so a single report request produces exactly
 // the payloads the six separate endpoints would have produced.
-function buildUsageSummaryPayload({ allDaily, from, to, scope, excludedSources, timeZoneContext }) {
+function buildUsageSummaryPayload({ allDaily, from, to, scope, excludedSources, timeZoneContext, dataRevision = null }) {
   const daily = allDaily.filter((d) => d.day >= from && d.day <= to);
   const totals = daily.reduce(
     (acc, r) => {
@@ -1209,6 +1209,7 @@ function buildUsageSummaryPayload({ allDaily, from, to, scope, excludedSources, 
 
   return {
     from, to, days: daily.length, scope, excluded_sources: excludedSources,
+    ...(dataRevision ? { data_revision: dataRevision } : {}),
     totals: { ...totals, total_cost_usd: totalCost.toFixed(6) },
     rolling: {
       last_7d: { from: l7fromStr, to: todayStr, active_days: l7.length, totals: l7t },
@@ -1217,7 +1218,7 @@ function buildUsageSummaryPayload({ allDaily, from, to, scope, excludedSources, 
   };
 }
 
-async function buildModelBreakdownPayload({ rows, from, to, timeZoneContext, scope, excludedSources }) {
+async function buildModelBreakdownPayload({ rows, from, to, timeZoneContext, scope, excludedSources, dataRevision = null }) {
   const pricingRevision = getPricingRevision();
   const bySource = new Map();
   let processed = 0;
@@ -1280,7 +1281,9 @@ async function buildModelBreakdownPayload({ rows, from, to, timeZoneContext, sco
   });
 
   return {
-    from, to, days: 0, scope, excluded_sources: excludedSources, sources,
+    from, to, days: 0, scope, excluded_sources: excludedSources,
+    ...(dataRevision ? { data_revision: dataRevision } : {}),
+    sources,
     pricing: { model: "per-model", pricing_mode: "per_token_type", source: "litellm", effective_from: new Date().toISOString().slice(0, 10) },
   };
 }
@@ -1307,15 +1310,30 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     const personal = process.env.TOKENTRACKER_PERSONAL === "1";
     const useForkView = !device && (personal || remotes.length || !['all','local',getOrCreateMachineId(qp)].includes(requested));
     let allRows;
+    // Personal fork: every read carries the fingerprint of the files it was
+    // read from, so a client can tell which responses describe the same sync
+    // and re-read as soon as a later sync publishes new rows. Taken before the
+    // read so the stamp never names files newer than the rows.
+    let dataRevision = null;
     if (useForkView) {
-      allRows = await view.buckets(trackerDataDir,url);
+      const scoped = await view.bucketsWithRevision(trackerDataDir,url);
+      allRows = scoped.rows;
+      dataRevision = scoped.revision;
     } else {
+      if (personal) dataRevision = await view.revision(trackerDataDir);
       const ownRows = await readQueueData(queuePath);
       allRows = device ? await localUsage.view(ownRows, device) :
         requested === 'all' ? await localUsage.view(ownRows, '') : ownRows;
     }
     if (personal) allRows = await require("./fork-costs").capture(trackerDataDir,allRows);
-    return { scope, allRows, rows: filterRowsByUsageScope(allRows, scope), excludedSources: listExcludedSources(allRows, scope) };
+    return { scope, allRows, rows: filterRowsByUsageScope(allRows, scope), excludedSources: listExcludedSources(allRows, scope), dataRevision };
+  }
+  // Personal fork only. Outside it no read is stamped and this publishes
+  // nothing, so a client that polls it keeps its own timer cadence there.
+  async function currentUsageRevision() {
+    const view = require('./fork-view');
+    if (process.env.TOKENTRACKER_PERSONAL !== "1" && !(await view.remote(trackerDataDir)).length) return null;
+    return view.revision(trackerDataDir);
   }
   const normalizedServerVersion = typeof serverVersion === "string" ? serverVersion.trim() : "";
 
@@ -1443,9 +1461,10 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
           const timeZoneContext=getTimeZoneContext(url);
           const view=require('./fork-view');
           const personal=process.env.TOKENTRACKER_PERSONAL==='1';
-          let summaryRows, scope, excludedSources, devicePayload;
+          let summaryRows, scope, excludedSources, devicePayload, dataRevision=null;
           if(personal){
             const snapshot=await view.bucketSnapshot(trackerDataDir,url);
+            dataRevision=snapshot.revision;
             const merged=await view.buckets(trackerDataDir,url,{snapshot});
             const allRows=await require('./fork-costs').capture(trackerDataDir,merged);
             scope=getRequestedUsageScope(url);
@@ -1458,7 +1477,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
             devicePayload=await view.deviceUsage(trackerDataDir,inRange,{snapshot});
           } else {
             const scoped=await scopedQueueRows(qp,url);
-            summaryRows=scoped.rows; scope=scoped.scope; excludedSources=scoped.excludedSources;
+            summaryRows=scoped.rows; scope=scoped.scope; excludedSources=scoped.excludedSources; dataRevision=scoped.dataRevision;
             const inRange=(row)=>{
               const day=rowDayKey(row,timeZoneContext);
               return day&&(!from||day>=from)&&(!to||day<=to);
@@ -1466,9 +1485,9 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
             devicePayload=await view.deviceUsage(trackerDataDir,inRange);
           }
           const allDaily=await aggregateByDay(summaryRows,timeZoneContext);
-          const summary=buildUsageSummaryPayload({allDaily,from,to,scope,excludedSources,timeZoneContext});
-          const previous=buildUsageSummaryPayload({allDaily,from:prevFrom,to:prevTo,scope,excludedSources,timeZoneContext});
-          const breakdown=await buildModelBreakdownPayload({rows:summaryRows,from,to,timeZoneContext,scope,excludedSources});
+          const summary=buildUsageSummaryPayload({allDaily,from,to,scope,excludedSources,timeZoneContext,dataRevision});
+          const previous=buildUsageSummaryPayload({allDaily,from:prevFrom,to:prevTo,scope,excludedSources,timeZoneContext,dataRevision});
+          const breakdown=await buildModelBreakdownPayload({rows:summaryRows,from,to,timeZoneContext,scope,excludedSources,dataRevision});
           if(!breakdown) return handleLocalApi(req,res,url);
           const limitParam=Number(url.searchParams.get('limit'));
           const limit=Number.isFinite(limitParam)&&limitParam>0?Math.min(Math.floor(limitParam),PROJECT_USAGE_MAX_ENTRIES):PROJECT_USAGE_MAX_ENTRIES;
@@ -1481,7 +1500,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
           const forkMeta={machine_id:getOrCreateMachineId(qp),device:await view.scope(trackerDataDir,url),partial:Boolean(state.last_failure||state.partial),failed_devices:Object.entries(state.imported||{}).filter(([,v])=>!v.ok).map(([k])=>k)};
           res.forkMeta=forkMeta;
           const withMeta=(payload)=>({...payload,...forkMeta});
-          json(res,{scope,excluded_sources:excludedSources,summary:withMeta(summary),previous:withMeta(previous),daily:withMeta({from,to,scope,excluded_sources:excludedSources,data:allDaily.filter((d)=>d.day>=from&&d.day<=to)}),breakdown:withMeta(breakdown),projects:withMeta(projects),devices:devicePayload});
+          json(res,{scope,excluded_sources:excludedSources,summary:withMeta(summary),previous:withMeta(previous),daily:withMeta({from,to,scope,excluded_sources:excludedSources,data:allDaily.filter((d)=>d.day>=from&&d.day<=to),...(dataRevision?{data_revision:dataRevision}:{})}),breakdown:withMeta(breakdown),projects:withMeta(projects),devices:devicePayload});
           return true;
         } else if(p==='/api/fork/device-usage' && req.method==='GET') {
           const from=url.searchParams.get('from')||'';
@@ -1903,14 +1922,23 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       return true;
     }
 
+    // --- usage-revision (personal fork) ---
+    // Stat-only fingerprint of the usage files. Dashboard and tray poll it to
+    // re-read the aggregates right after a sync publishes rows, instead of each
+    // showing "today" as of its own last refresh.
+    if (p === "/functions/tokentracker-usage-revision") {
+      json(res, { revision: await currentUsageRevision() });
+      return true;
+    }
+
     // --- usage-summary ---
     if (p === "/functions/tokentracker-usage-summary") {
       const from = url.searchParams.get("from") || "";
       const to = url.searchParams.get("to") || "";
       const timeZoneContext = getTimeZoneContext(url);
-      const { rows, scope, excludedSources } = await scopedQueueRows(qp, url);
+      const { rows, scope, excludedSources, dataRevision } = await scopedQueueRows(qp, url);
       const allDaily = await aggregateByDay(rows, timeZoneContext);
-      json(res, buildUsageSummaryPayload({ allDaily, from, to, scope, excludedSources, timeZoneContext }));
+      json(res, buildUsageSummaryPayload({ allDaily, from, to, scope, excludedSources, timeZoneContext, dataRevision }));
       return true;
     }
 
@@ -1919,9 +1947,9 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       const from = url.searchParams.get("from") || "";
       const to = url.searchParams.get("to") || "";
       const timeZoneContext = getTimeZoneContext(url);
-      const { rows, scope, excludedSources } = await scopedQueueRows(qp, url);
+      const { rows, scope, excludedSources, dataRevision } = await scopedQueueRows(qp, url);
       const daily = (await aggregateByDay(rows, timeZoneContext)).filter((d) => d.day >= from && d.day <= to);
-      json(res, { from, to, scope, excluded_sources: excludedSources, data: daily });
+      json(res, { from, to, scope, excluded_sources: excludedSources, data: daily, ...(dataRevision ? { data_revision: dataRevision } : {}) });
       return true;
     }
 
@@ -2127,8 +2155,8 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       const from = url.searchParams.get("from") || "";
       const to = url.searchParams.get("to") || "";
       const timeZoneContext = getTimeZoneContext(url);
-      const { rows: scopedRows, scope, excludedSources } = await scopedQueueRows(qp, url);
-      const payload = await buildModelBreakdownPayload({ rows: scopedRows, from, to, timeZoneContext, scope, excludedSources });
+      const { rows: scopedRows, scope, excludedSources, dataRevision } = await scopedQueueRows(qp, url);
+      const payload = await buildModelBreakdownPayload({ rows: scopedRows, from, to, timeZoneContext, scope, excludedSources, dataRevision });
       if (!payload) return handleLocalApi(req, res, url);
       json(res, payload);
       return true;

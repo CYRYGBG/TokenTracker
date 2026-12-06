@@ -48,6 +48,23 @@ internal sealed class UsagePoller : IDisposable
     private int _refreshInFlight;
     private int _refreshRequested;
     private int _forceRefreshRequested;
+
+    // The figures move whenever a sync publishes rows, which the one-minute
+    // cadence can trail for most of a minute while the dashboard — polling the
+    // same server fingerprint — has already moved on. Inside the wait, check
+    // the stat-only fingerprint this often, and leave at least this long
+    // between two fingerprint-triggered reads so a sync writing in bursts
+    // cannot turn the tray into a tight loop.
+    private static readonly TimeSpan DefaultPollInterval = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan DefaultRevisionPollInterval = TimeSpan.FromSeconds(4);
+    private static readonly TimeSpan DefaultRevisionMinGap = TimeSpan.FromSeconds(10);
+    private readonly TimeSpan _pollInterval;
+    private readonly TimeSpan _revisionPollInterval;
+    private readonly TimeSpan _revisionMinGap;
+    // Fingerprint the published figures were read under ("data_revision", the
+    // personal fork server stamps it on every usage read). null until a summary
+    // that carries one has been published.
+    private volatile string? _appliedRevision;
     /// <summary>
     /// Whether the figures currently on the tray/pet came from the cross-device
     /// account aggregate. Guards against a temporary cloud failure replacing them
@@ -80,7 +97,20 @@ internal sealed class UsagePoller : IDisposable
     public event Action<string>? LimitsUpdated;
     public event Action? LimitsFailed;
 
-    public UsagePoller(Func<string> baseUrl) => _baseUrl = baseUrl;
+    public UsagePoller(Func<string> baseUrl)
+        : this(baseUrl, DefaultPollInterval, DefaultRevisionPollInterval, DefaultRevisionMinGap) { }
+
+    internal UsagePoller(
+        Func<string> baseUrl,
+        TimeSpan pollInterval,
+        TimeSpan revisionPollInterval,
+        TimeSpan revisionMinGap)
+    {
+        _baseUrl = baseUrl;
+        _pollInterval = pollInterval;
+        _revisionPollInterval = revisionPollInterval;
+        _revisionMinGap = revisionMinGap;
+    }
 
     public void Start()
     {
@@ -106,10 +136,65 @@ internal sealed class UsagePoller : IDisposable
                     // can still recover and publish fresh usage.
                     Log($"refresh loop failed: {ex}");
                 }
-                try { await Task.Delay(TimeSpan.FromSeconds(60), token); }
+                try { await WaitForNextPollAsync(token); }
                 catch (TaskCanceledException) { break; }
             }
         }, token);
+    }
+
+    /// <summary>
+    /// Waits out the cadence, but returns early once the server's usage
+    /// fingerprint differs from the one the published figures were read under.
+    /// A server that publishes none (older, or not the personal fork) gets the
+    /// full wait, exactly as before.
+    /// </summary>
+    private async Task WaitForNextPollAsync(CancellationToken token)
+    {
+        var started = DateTime.UtcNow;
+        var deadline = started.Add(_pollInterval);
+        var notBefore = started.Add(_revisionMinGap);
+        while (true)
+        {
+            var remaining = deadline - DateTime.UtcNow;
+            if (remaining <= TimeSpan.Zero) return;
+            var slice = remaining < _revisionPollInterval ? remaining : _revisionPollInterval;
+            await Task.Delay(slice, token);
+            // The last slice ended the wait; no request is needed.
+            if (slice == remaining || DateTime.UtcNow < notBefore) continue;
+            if (await UsageRevisionMovedAsync(token)) return;
+        }
+    }
+
+    /// <summary>
+    /// Whether the server's current fingerprint differs from the one the
+    /// published figures were read under. False when either is unknown.
+    /// </summary>
+    private async Task<bool> UsageRevisionMovedAsync(CancellationToken token)
+    {
+        var applied = _appliedRevision;
+        if (string.IsNullOrEmpty(applied)) return false;
+        try
+        {
+            using var resp = await Http.GetAsync(
+                _baseUrl() + "/functions/tokentracker-usage-revision", token);
+            if (!resp.IsSuccessStatusCode) return false;
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(token));
+            return RevisionMoved(applied, doc.RootElement);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>The comparison on its own: two known, different fingerprints.</summary>
+    internal static bool RevisionMoved(string? applied, JsonElement revisionPayload)
+    {
+        if (string.IsNullOrEmpty(applied) || revisionPayload.ValueKind != JsonValueKind.Object) return false;
+        if (!revisionPayload.TryGetProperty("revision", out var current)
+            || current.ValueKind != JsonValueKind.String) return false;
+        var value = current.GetString();
+        return !string.IsNullOrEmpty(value) && value != applied;
     }
 
     public void RefreshNow(bool forceAccount = true)
@@ -297,6 +382,12 @@ internal sealed class UsagePoller : IDisposable
                 models = topModels;
             }
 
+            // Remember the sync these figures describe so the wait before the
+            // next read can tell when the server has published a newer one.
+            _appliedRevision = root.TryGetProperty("data_revision", out var stamp)
+                               && stamp.ValueKind == JsonValueKind.String
+                ? stamp.GetString()
+                : null;
             _showingAccountData = summarySource == AccountSource.Account;
             return new UsageStats(
                 tokens, cost, convos,

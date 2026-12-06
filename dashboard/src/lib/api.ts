@@ -139,6 +139,7 @@ export function invalidateSessionInsightsCache() {
 }
 
 const PATHS = {
+  usageRevision: "tokentracker-usage-revision",
   usageSummary: "tokentracker-usage-summary",
   usageDaily: "tokentracker-usage-daily",
   usageHourly: "tokentracker-usage-hourly",
@@ -281,6 +282,22 @@ export async function getUsageSummary({
   const filterParams = buildFilterParams({ source, model, device });
   const rollingParams = rolling ? { rolling: "1" } : {};
   return fetchLocalJson(PATHS.usageSummary, { from, to, ...filterParams, ...tzParams, ...rollingParams }, { accessToken });
+}
+
+// Fingerprint of the usage files behind the aggregates (personal fork server).
+// Responses carry the fingerprint they were computed from as
+// `data_revision`; comparing it with this tells a caller that its figures are
+// behind a sync without re-reading the aggregates. `null` means the server
+// does not publish one (older or non-fork server, or a transient failure), and
+// callers keep their own timer cadence.
+export async function getUsageRevision(): Promise<string | null> {
+  if (isMockEnabled()) return null;
+  try {
+    const value: any = await fetchLocalJson(PATHS.usageRevision, {});
+    return typeof value?.revision === "string" && value.revision ? value.revision : null;
+  } catch (_error) {
+    return null;
+  }
 }
 
 export async function getProjectUsageSummary({

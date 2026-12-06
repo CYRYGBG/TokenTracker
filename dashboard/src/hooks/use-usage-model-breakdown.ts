@@ -24,6 +24,9 @@ export function useUsageModelBreakdown({
   const scopeKey = useCloud ? "cloud" : "local";
   const [breakdown, setBreakdown] = useState<any | null>(null);
   const [source, setSource] = useState<string>("edge");
+  // `data_revision` the personal fork server stamped this read with; null when
+  // unknown (server without stamps, or a cache written without one).
+  const [dataRevision, setDataRevision] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const mockEnabled = isMockEnabled();
@@ -103,6 +106,7 @@ export function useUsageModelBreakdown({
     lastScopeRef.current = scopeKey;
     setBreakdown(null);
     setSource("edge");
+    setDataRevision(null);
     setError(null);
     setLoading(true);
   }, [scopeKey]);
@@ -135,8 +139,12 @@ export function useUsageModelBreakdown({
       if (!isCurrent()) return;
       setBreakdown(res || null);
       setSource("edge");
+      // The personal fork server stamps the read with the fingerprint of the
+      // files it was computed from; the dashboard compares it with the
+      // summary's so the headline and the provider cards never show two syncs.
+      setDataRevision(stampOf(res));
       if (res && cacheAllowed) {
-        writeCache({ breakdown: res, fetchedAt: new Date().toISOString() });
+        writeCache({ breakdown: res, dataRevision: stampOf(res), fetchedAt: new Date().toISOString() });
       } else if (!cacheAllowed) {
         clearCache();
       }
@@ -148,17 +156,20 @@ export function useUsageModelBreakdown({
           setBreakdown(cached.breakdown);
           setSource("cache");
           setError(null);
+          setDataRevision(cachedStampOf(cached));
         } else {
           setBreakdown(null);
           setSource("edge");
           const err = e as any;
           setError(err?.message || String(err));
+          setDataRevision(null);
         }
       } else {
         setBreakdown(null);
         setSource("edge");
         const err = e as any;
         setError(err?.message || String(err));
+        setDataRevision(null);
       }
     } finally {
       if (isCurrent()) setLoading(false);
@@ -193,6 +204,7 @@ export function useUsageModelBreakdown({
     if (!tokenReady && !guestAllowed && !mockEnabled && !isLocalMode && !useCloud) {
       setBreakdown(null);
       setSource("edge");
+      setDataRevision(null);
       setError(null);
       setLoading(false);
       return;
@@ -201,17 +213,20 @@ export function useUsageModelBreakdown({
       clearCache();
       setBreakdown(null);
       setSource("edge");
+      setDataRevision(null);
       setError(null);
     } else {
       const cached = readCache();
       if (cached?.breakdown) {
         setBreakdown(cached.breakdown);
         setSource("cache");
+        setDataRevision(cachedStampOf(cached));
         setError(null);
       } else {
         // Provider cards must never keep the previous range's breakdown.
         setBreakdown(null);
         setSource("edge");
+        setDataRevision(null);
         setError(null);
       }
     }
@@ -234,11 +249,23 @@ export function useUsageModelBreakdown({
 
   return {
     breakdown,
+    dataRevision,
     source: normalizedSource,
     loading,
     error,
     refresh,
   };
+}
+
+// `data_revision` as the personal fork server stamps it on usage reads.
+function stampOf(value: any): string | null {
+  const revision = value?.data_revision;
+  return typeof revision === "string" && revision ? revision : null;
+}
+
+function cachedStampOf(cached: any): string | null {
+  const revision = cached?.dataRevision ?? stampOf(cached?.breakdown);
+  return typeof revision === "string" && revision ? revision : null;
 }
 
 function safeHost(baseUrl: any) {

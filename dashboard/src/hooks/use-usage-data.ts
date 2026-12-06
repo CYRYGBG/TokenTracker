@@ -41,6 +41,10 @@ export function useUsageData({
   const [summary, setSummary] = useState<any | null>(null);
   const [rolling, setRolling] = useState<any | null>(null);
   const [source, setSource] = useState<string>("edge");
+  // The fingerprint of the usage files these figures were computed from
+  // (`data_revision`, personal fork server). null means unknown: a server that
+  // publishes none, or figures restored from a cache written without one.
+  const [dataRevision, setDataRevision] = useState<string | null>(null);
   const [fetchedAt, setFetchedAt] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -70,6 +74,7 @@ export function useUsageData({
     setSummary(null);
     setRolling(null);
     setSource("edge");
+    setDataRevision(null);
     setFetchedAt(null);
     setError(null);
     setLoading(true);
@@ -141,7 +146,7 @@ export function useUsageData({
     isLocalMode,
   ]);
 
-  const refresh = useCallback(async () => {
+  const runRefresh = useCallback(async () => {
     const isCurrent = beginRequest();
     const resolvedToken = await resolveAuthAccessToken(accessToken);
     const cloudToken = useCloud ? await resolveAuthAccessToken(accountAccessToken) : null;
@@ -228,6 +233,9 @@ export function useUsageData({
       let nextRolling = includeSummary
         ? summaryRes?.rolling || dailyRes?.summary?.rolling || null
         : null;
+      // The personal fork server stamps every usage read with the fingerprint
+      // of the files it was computed from.
+      let nextDataRevision = stampOf(summaryRes) ?? stampOf(dailyRes);
       if (includeSummary && includeDaily && !nextSummary && !summaryRes) {
         try {
           const fallback = await summaryFetcher({
@@ -242,6 +250,7 @@ export function useUsageData({
           });
           nextSummary = fallback?.totals || null;
           nextRolling = fallback?.rolling || nextRolling;
+          nextDataRevision = stampOf(fallback) ?? stampOf(dailyRes);
         } catch (_e) {
           // Ignore summary fallback errors when daily data is available.
         }
@@ -255,6 +264,7 @@ export function useUsageData({
       setRolling(nextRolling);
       setSource("edge");
       setFetchedAt(nowIso);
+      setDataRevision(nextDataRevision);
 
       if ((nextSummary || (!includeSummary && includeDaily)) && cacheAllowed) {
         writeCache({
@@ -265,6 +275,7 @@ export function useUsageData({
           to,
           includeDaily,
           includeSummary,
+          dataRevision: nextDataRevision,
           fetchedAt: nowIso,
         });
       } else if (!cacheAllowed) {
@@ -288,6 +299,10 @@ export function useUsageData({
           setDaily(filledDaily);
           setSource("cache");
           setFetchedAt(cached.fetchedAt || null);
+          // The cached figures keep the fingerprint they were computed under:
+          // if the server has not published rows since, they are still the
+          // current ones and the revision watch need not re-read.
+          setDataRevision(cachedStampOf(cached));
           setError(null);
         } else {
           const err = e as any;
@@ -297,6 +312,7 @@ export function useUsageData({
           setRolling(null);
           setSource("edge");
           setFetchedAt(null);
+          setDataRevision(null);
         }
       } else {
         const err = e as any;
@@ -306,6 +322,7 @@ export function useUsageData({
         setRolling(null);
         setSource("edge");
         setFetchedAt(null);
+        setDataRevision(null);
       }
     } finally {
       if (isCurrent()) setLoading(false);
@@ -335,6 +352,39 @@ export function useUsageData({
     beginRequest,
   ]);
 
+  // A refresh that arrives while the same read is already running joins it
+  // instead of restarting. Restarting discards the in-flight response, and
+  // under a slow server (a sync publishing rows while many reads queue) each
+  // window focus restarted the headline read while the provider cards — which
+  // have no focus handler — kept whatever landed: a headline from minutes
+  // earlier next to fresh cards. A read for another range or device still
+  // starts its own request.
+  const inFlightRef = useRef<{ identity: string; promise: Promise<void> } | null>(null);
+  const refresh = useCallback((): Promise<void> => {
+    const identity = JSON.stringify([
+      baseUrl, from, to, includeDaily, includeSummary, scopeKey,
+      deviceId, timeZone, tzOffsetMinutes,
+    ]);
+    const running = inFlightRef.current;
+    if (running && running.identity === identity) return running.promise;
+    const promise: Promise<void> = runRefresh().finally(() => {
+      if (inFlightRef.current?.promise === promise) inFlightRef.current = null;
+    });
+    inFlightRef.current = { identity, promise };
+    return promise;
+  }, [
+    runRefresh,
+    baseUrl,
+    from,
+    to,
+    includeDaily,
+    includeSummary,
+    scopeKey,
+    deviceId,
+    timeZone,
+    tzOffsetMinutes,
+  ]);
+
   useEffect(() => {
     if (accountViewResolving) {
       // Scope not yet resolved (auth loading, cloud likely). Hold a loading
@@ -355,6 +405,7 @@ export function useUsageData({
       setLoading(false);
       setSource("edge");
       setFetchedAt(null);
+      setDataRevision(null);
       return;
     }
     if (!cacheAllowed) {
@@ -365,6 +416,7 @@ export function useUsageData({
       setError(null);
       setSource("edge");
       setFetchedAt(null);
+      setDataRevision(null);
     } else {
       const cached = readCache();
       if (cached?.summary || (!includeSummary && Array.isArray(cached?.daily))) {
@@ -381,6 +433,7 @@ export function useUsageData({
         setDaily(filledDaily);
         setSource("cache");
         setFetchedAt(cached.fetchedAt || null);
+        setDataRevision(cachedStampOf(cached));
         setError(null);
       } else {
         // The selected range has no matching cache. Remove the previous
@@ -390,6 +443,7 @@ export function useUsageData({
         setRolling(null);
         setSource("edge");
         setFetchedAt(null);
+        setDataRevision(null);
         setError(null);
       }
     }
@@ -441,12 +495,24 @@ export function useUsageData({
     daily,
     summary,
     rolling,
+    dataRevision,
     source: normalizedSource,
     fetchedAt,
     loading,
     error,
     refresh,
   };
+}
+
+// `data_revision` as the personal fork server stamps it on usage reads.
+function stampOf(value: any): string | null {
+  const revision = value?.data_revision;
+  return typeof revision === "string" && revision ? revision : null;
+}
+
+function cachedStampOf(cached: any): string | null {
+  const revision = cached?.dataRevision;
+  return typeof revision === "string" && revision ? revision : null;
 }
 
 function safeHost(baseUrl: any) {

@@ -45,6 +45,7 @@ import {
 } from "../lib/timezone";
 import {
   getUserStatus,
+  getUsageRevision,
   invalidateAccountResponseCache,
   invalidateSessionInsightsCache,
   triggerLocalSync,
@@ -535,6 +536,7 @@ export function DashboardPage({
     daily,
     summary,
     rolling,
+    dataRevision: summaryDataRevision,
     source: usageSource,
     loading: usageLoading,
     error: usageError,
@@ -586,6 +588,7 @@ export function DashboardPage({
 
   const {
     breakdown: modelBreakdown,
+    dataRevision: breakdownDataRevision,
     loading: modelBreakdownLoading,
     refresh: refreshModelBreakdown,
   } = useUsageModelBreakdown({
@@ -1024,6 +1027,18 @@ export function DashboardPage({
     refreshUsageStatsRef.current = refreshUsageStats;
   }, [refreshUsageStats]);
 
+  // The fingerprints the headline and the provider cards were last read under
+  // (see data_revision in lib/api). Held in refs for the revision watch below,
+  // which reads them between renders.
+  const summaryDataRevisionRef = useRef(null);
+  useEffect(() => {
+    summaryDataRevisionRef.current = summaryDataRevision;
+  }, [summaryDataRevision]);
+  const breakdownDataRevisionRef = useRef(null);
+  useEffect(() => {
+    breakdownDataRevisionRef.current = breakdownDataRevision;
+  }, [breakdownDataRevision]);
+
   // The DMG starts its embedded server with --no-sync, so a page reload used
   // to fetch the same stale queue again. Refresh all local log/database sources
   // (Claude, Gemini, OpenCode, Codex, etc.) without doing cloud upload, Cursor
@@ -1064,6 +1079,22 @@ export function DashboardPage({
       refresh: () => refreshUsageStatsRef.current(),
       onError: (error) =>
         console.warn("[DashboardPage] Automatic usage refresh failed:", error),
+      // The timer above backs off to minutes on a dashboard nobody is
+      // clicking. A sync publishing rows moves the server's fingerprint, and
+      // that alone re-reads every figure together, so the headline and the
+      // provider cards stay on one sync and keep up with the native popover.
+      watchRevision: {
+        fetchRevision: getUsageRevision,
+        getAppliedRevision: () => {
+          const summaryStamp = summaryDataRevisionRef.current;
+          const breakdownStamp = breakdownDataRevisionRef.current;
+          // Two known stamps that disagree mean the headline and the cards
+          // were read from two syncs; report "unknown" so the next poll
+          // re-reads both.
+          if (summaryStamp && breakdownStamp && summaryStamp !== breakdownStamp) return null;
+          return summaryStamp || breakdownStamp || null;
+        },
+      },
     });
     return () => autoRefresh.stop();
   }, [isLocalMode, mockEnabled, accountView]);

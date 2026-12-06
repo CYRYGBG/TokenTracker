@@ -71,6 +71,7 @@ vi.mock("../lib/api", () => ({
   invalidateSessionInsightsCache: vi.fn(),
   triggerLocalSync: vi.fn(async () => null),
   renameAccountDevice: vi.fn(),
+  getUsageRevision: vi.fn(async () => null),
 }));
 vi.mock("../lib/local-usage-auto-refresh", () => ({
   startLocalUsageAutoRefresh: vi.fn(() => ({ stop: vi.fn() })),
