@@ -2,10 +2,39 @@
 
 > 每次任务结束时更新。区分"设计完成 / 代码完成 / 测试通过 / 平台构建通过 / 真实网盘与双机实测通过"。
 
-**更新时间**：2026-12-06（personal-v1.5.17 已发布）
-**当前阶段**：**personal-v1.5.17 已发布**（release 470981583，latest，tag/源码 `2a0536d3`）。出货线 = `codex/personal-release-20261027`。
+**更新时间**：2026-12-10（personal-v1.5.18 已发布，Windows 本机已升级）
+**当前阶段**：**personal-v1.5.18 已发布**（release 476578154，latest，tag/源码 `e2ecc656`）。出货线 = `codex/personal-release-20261027`。
 
-## 本轮：personal-v1.5.17 — 仪表盘与状态栏"今日用量"一致化（2026-12-06）
+## 本轮：personal-v1.5.18 — ZCode 手动 API Key 入口在"已连接"卡片上可达（2026-12-10，Windows 侧）
+
+- **本轮授权**：2026-12-10 用户反馈 MacBook 上已有"输入 GLM（智谱）套餐 API Key 查询额度"的功能，而这台 Windows 电脑的 ZCode 额度里找不到同样的入口；要求调查原因，功能未更新就更新，只有 macOS 有就补到 Windows，并发布新版本、更新本机版本。本轮在 Windows 开发机上完成：推送源码与 tag、发布双平台安装包到个人 fork、用应用自身的更新器升级本机。不发布 npm、不写上游、不改 Actions 开关（个人 macOS 工作流是既有的唯一 active 工作流，其余保持禁用）。
+- **调查结论（只读核实，未改用户数据）**：
+  1. 用户说的功能是 1.5.15（`b335066a`）的 ZCode 手动 Coding Plan API Key 通道。后端（`zcode-limits.js`、`provider-api-key-store.js`、`/functions/tokentracker-provider-key`）与仪表盘（`UsageLimitsPanel.jsx`）都是两平台共享的代码，并非 macOS 独有。
+  2. 本机仓库停在 1.5.12（`91b4e4ae`），远端出货线已到 1.5.17（`fe34c9c9`），中间五个版本的提交没有同步到本机。本机仓库已快进。
+  3. 本机安装的个人版已是 **1.5.17**（`D:\01.软件\TokenTracker Personal\`），其生效的前端 bundle 含 "Connect ZCode Coding Plan" / "Replace API key"，后端含手动 Key 通道：功能早已随 1.5.17 装在本机。
+  4. 看不到入口的原因是显示条件：Key 输入框只在 ZCode 卡片"未连接"（`configured:false`）或"报错"（`data.error`）时随 `ZcodeSetupHint` 出现，或已有本机保存的 Key（`credential_source === "stored"`）时显示"更换 API Key"。本机 ZCode 在 `~/.zcode/v2/config.json`（2026-09-18 之后未再更新）里留有明文 `builtin:bigmodel-coding-plan` Key，`credentials.json` 的 10 条都是 `enc:v2:os` 密文；候选排序后 `provider:config` 的明文 Key 被采用，额度实时读取成功，卡片处于"已连接"且不带 `credential_source`，于是没有任何 Key 入口。用运行中 1.5.17 的本地 API 只读核实：`zcode` = configured、套餐 Lite、5h / Weekly 实时（`stale:false`）；诊断脚本确认唯一候选 `auth_source=provider:config`，没有 `zcode-api-key.json`，也没有 `ZCODE_API_KEY`。
+  5. 两台电脑的差别不在平台，而在 ZCode 本地凭证的布局：Mac 的 ZCode 4.x 把凭证放进了系统钥匙串（卡片报错 → 显示输入框），本机是 3.x 遗留的明文 config（卡片已连接 → 输入框被隐藏）。
+- **修复（`09cf2c97`，仅仪表盘）**：`ZcodeStoredKeyEditor` 改为 `ZcodeKeyEditor({ stored })`。ZCode 卡片展开时始终渲染折叠入口（不占位，点击才出现输入框）：已保存 Key → "更换 API Key"；否则 → "使用 API Key"，并带一行说明"当前额度使用 ZCode 保存在本机的密钥读取。在此粘贴 API Key 后将改为使用该密钥。"；来自环境变量的 Key（`credential_source === "env"`）保持只显示 `EnvCredentialNotice`，因为环境变量优先于面板保存的 Key，入口不应承诺做不到的切换。新增 `limits.zcode.apiKey.use` / `limits.zcode.apiKey.switchNote` 及 zh / zh-TW / ja / ko / de 文案。后端未改。
+  - 行为提醒：手动 Key 是独占通道，保存后只用手动 Key 读额度，本机"读 ZCode 遗留明文 Key"的自动通道不再使用。重置卡 / Start Plan 这类登录态附加项在本机两种通道下都不可用（`credentials.json` 为 `enc:v2:os` 密文），切换不会少显示内容。本机自动读取目前可用，是否填写专用 Key 由用户决定。
+- **顺带**：`UsageLimitsPanel.test.jsx` 的 Qoder 用例改为上游同名用例的原文（"drops an empty Plan Credits row and keeps Ultimate Free Calls"）。1.5.13 合并带入了上游"全零 Plan Credits 行不显示"的行为，fork 的旧断言没跟着改，自 12-01 起一直失败。
+- **验证**：
+  - 新增仪表盘测试 2 项：读 ZCode 自存 Key 的已连接卡片上，折叠时无入口 → 展开出现"使用 API Key" → 点开显示说明 → 保存后调用 `saveProviderApiKey("zcode", …)`；环境变量 Key 时只显示环境提示、不出现两个 Key 入口。`UsageLimitsPanel` 69/69。
+  - 后端定向（`zcode-limits` / `usage-limits` / `local-api-provider-key` / `provider-api-key-store`）320 项：318 过、2 既有平台跳过、0 失败。最终提交上 Node 全量 4342：4291 过、2 失败（1.5.13 合并遗留的两条 Windows 源码契约）、0 取消、49 跳过。
+  - dashboard vitest 1416：1410 过、6 失败，全部是既有基线（`api.account-cache` 4、`SettingsPage`、`MenuBarSection` 各 1）；原第 7 条 `UsageLimitsPanel` 已随本轮修复消失。`validate:copy`（2451 条）、`locale`（2451/2451）、`ui-hardcode`、`guardrails`、`versions`、`bot-frames`、architecture-guardrails、dashboard typecheck / lint / build 全绿；`dotnet test` 185 过 / 1 跳过。
+  - 真实接口（隔离目录，源码与打包内运行时各一次）：把本机 ZCode 遗留 Key 写入**隔离的** tracker 目录后走手动通道请求智谱真实接口，返回 Lite 套餐 5h / Weekly 实时窗口与 `credential_source: stored`；错误 Key 返回可操作的 `auth_error`。没有写入真实数据目录。
+  - 隔离服务 + 应用内浏览器（隔离 HOME、`:17899`，只读指向本机 ZCode 配置以复现"已连接"状态）：展开 "ZCode Lite" 出现"使用 API Key"；点开显示说明与密码输入框；填入测试 Key 保存后，Key 落盘到隔离目录，`provider-key` 报 `source: stored`，卡片自动刷新为手动 Key 状态。
+- **构建**：
+  - **Windows x64（本机）**：dashboard build → `bundle-node.ps1`（Node 22.22.2，官方 SHASUMS 校验）→ 全新 self-contained publish → 新鲜重拷 `EmbeddedServer` → `verify-windows-package`（353 个内嵌输入逐字节一致、包内 2608 个文件、`sourceSha=e2ecc656`、单一 main bundle）→ Inno Setup 6.7.3 编译。`TokenTrackerPersonal-Windows-x64-Setup.exe`，299,823,705 字节，sha256 `a7d41b20…6c83`。包内冒烟：打包内 `node.exe` 跑后端定向 324 项（322 过 / 2 跳过）；打包内服务端在隔离 HOME 握手 `serverVersion=1.5.18`，首页与额度接口 200；打包内运行时走手动 Key 通道请求真实接口通过。
+  - **macOS arm64**：个人 macOS 工作流（仅 dispatch）首轮 run 48533791158 排队约 15 分钟后被 GitHub 取消（`cancelled`、无 runner、steps=0，注解 "not acquired by Runner of type hosted … capacity constraints"，同 1.5.3 / 1.5.6 的签名）；重派 run 48536657758 一次通过（12 步全过，`headSha=e2ecc656`）。DMG 73,029,747 字节，sha256 `4f440e0e…6d0e`，与 `macos-build.json` 的 `dmgSha256` 一致；清单里 87 个原生源文件的哈希与本机 tag 提交逐个吻合。未在 macOS 实机上挂载或运行这个 DMG。
+- **发布**：2026-12-10 19:45:38（Asia/Shanghai）[personal-v1.5.18](https://github.com/CYRYGBG/TokenTracker/releases/tag/personal-v1.5.18) 已公开并设为 latest（release 476578154，draft=false / prerelease=false）。先建草稿上传三资产（草稿对更新器不可见），核对大小与服务端 digest 后再发布。标签与双平台构建源码固定 `e2ecc656`。匿名核验：`releases/latest` 解析为 personal-v1.5.18（发布后一分钟内曾命中 GitHub API 的 60 秒公共缓存、仍显示 1.5.17；缓存过期后直连、代理、带鉴权三条路径一致）；三资产的大小与 digest 与本地 SHA-256 一致；`SHA256SUMS.txt` 匿名下载与本地逐字节相同；DMG 全量匿名下载哈希一致；两个安装包首 / 中 / 尾各 1 MiB 匿名取样与本地相同。资产上传与下载走 127.0.0.1:7897。证据 `docs/fork/evidence/release-1.5.18.json`。
+- **本机更新（Windows 实机，应用自身的更新器）**：本机已开启自动更新。结束正在运行的 1.5.17 实例后以 `--startup` 重新启动，其余全部由应用完成：19:49:57 `update available current=1.5.17 latest=1.5.18` → 19:51:18 下载完成（299,823,705 字节）→ 19:51:19 `sha256 verified a7d41b20…` → 启动静默安装 → 19:51:31 自动重启 → `up to date current=1.5.18`。更新后核对：主程序 `1.5.18+e2ecc656`、注册表 DisplayVersion 1.5.18、握手 `serverVersion=1.5.18`；安装目录里生效的前端 bundle 与本轮构建产物逐字节相同，`src` 与构建树一致；数据目录、WebDAV 配置与原生设置（含自动更新开关）未变，没有产生手动 Key 文件。在已安装应用上打开限额页（只读）：ZCode Lite 卡片折叠时无入口，展开后出现"使用 API Key"，输入框保持折叠（截图 `evidence/windows-personal-1.5.18-zcode-key-entry.png`）。这是 Windows 实机应用内升级的首次完整留证。升级后第一次 WebDAV 同步正常：20:07:09 发起 → 20:07:22 成功，无失败记录、非部分成功、无退避。
+- **边界与观察**：
+  - 本机安装目录留有历次原地升级不会清理的死文件：嵌套的 `EmbeddedServer\EmbeddedServer`（2312 个文件、131.5 MB，来自此前的交叉构建）与 21 个历史 `main-*.js`。它们不被引用，本轮构建产物本身只有 2608 个文件和单一 main bundle。未手动清理。
+  - 仓库里还留着早期草稿 release `personal-v1.4.17`（id 426496369，含旧附件），本轮未动。
+  - macOS 侧本轮没有 Swift 改动；DMG 未做实机挂载 / 运行验证，依据是工作流内的版本、签名与载荷断言。MacBook 需在应用内"检查更新"才会拿到 1.5.18。
+  - 两条 Node 既有失败（`windows-launch-activation`、`windows-server-manager-lifecycle`）与 6 条 dashboard 既有失败未在本轮处理。
+
+## 上一轮：personal-v1.5.17 — 仪表盘与状态栏"今日用量"一致化（2026-12-06）
 
 - **本轮授权**：2026-12-06 用户截图反馈应用内仪表盘"今日用量"与状态栏弹窗不一致，要求修复并据此发布双系统新版本；沿用既定发布模式（不发布 npm、不写上游、不动 Actions、不覆盖安装本机应用）。官方更新评估里的两项待决（Antigravity 额度读取路径、第一批是否集成）未带入本版。
 - **现象（用户截图，约 11:10，日页、全部设备）**：仪表盘 TOKEN 总数 13.7M / ¥37.03（模型列表四行合计约 36.9M），状态栏弹窗"今日 31.8M / ¥78.63"。
@@ -88,6 +117,7 @@
 
 | 日期 | 范围 | 结果 |
 |---|---|---|
+| 2026-12-10 | `1.5.18` ZCode 手动 Key 入口：全量 `npm test` + dashboard 全量 vitest + 全部校验 + 双端冒烟 + Windows 实机应用内升级 | Node 4342：4291 过 / 2 既有遗留 / 0 取消 / 49 跳过；dashboard 1416：1410 过 / 6 既有基线；校验器与 lint/typecheck/build 全绿；`dotnet test` 185 过 / 1 跳过；打包内 win-x64 `node.exe` 后端定向 324（322 过 / 2 跳过）+ 服务端隔离冒烟 `1.5.18`；macOS run 48536657758 成功；Windows 实机：更新器下载 → SHA256 校验 → 静默安装 → 自动重启到 1.5.18 |
 | 2026-12-06 | `1.5.17` 今日用量一致化：全量 `npm test` + dashboard 全量 vitest + 全部校验 + 隔离端到端 + 双端冒烟 | Node 4340：4320 过 / 2 既有遗留 / 1 超时取消（单独重跑 3/3）；dashboard 1414：1406 过 / 7 既有基线 + 1 超时抖动（单独重跑 7/7）；校验器与 lint/typecheck/build 全绿；`dotnet test` 186/186；隔离端到端写入后 2–3 秒自动重读；macOS `:17897` 冒烟 `1.5.17` + Wine win-x64 `node.exe` 13/13 |
 | 2026-12-03 | `1.5.16` Antigravity 本地优先回归 + 全部校验 + 双端冒烟 | usage-limits 194/194（新增本地优先 + 套餐名补全 2 项）+ macOS 契约 3/3；copy/locale/ui-hardcode/guardrails/versions/bot-frames/typecheck/lint/build 全绿；真机端到端返回实时 4 窗口；macOS `:17897` 冒烟 `1.5.16` + Wine win-x64 `node.exe` 194/197（1 项为仅真实 Windows 可测探针） |
 | 2026-12-03 | `1.5.15` 定向回归 + 全部校验 + dashboard typecheck/lint/build + 双端冒烟 | 后端定向 135/135 + usage-limits 手动 Key + UI ZCode 3/3 全绿；copy/locale(2449/2449)/ui-hardcode/guardrails/versions/bot-frames/typecheck/lint/build 全绿；macOS `:17896` 冒烟 `1.5.15` + Wine win-x64 `node.exe` 126/126 通过 |
@@ -98,16 +128,18 @@
 ## 下一步（按优先级）
 
 0. **等用户决定 Antigravity 额度读取路径**（跟进上游改走官方 CLI，或保留现状）；决定后才能确定下一轮集成范围。未获授权前不集成、不构建、不发布。
-1. **两台机器应用内更新到 `1.5.17`**：在 Mac 与 Windows 应用内点击“检查更新”——本次更新带上仪表盘/托盘与状态栏“今日用量”一致化，并累积 1.5.15 的 ZCode 手动 API Key 与 1.5.16 的 Antigravity 实时额度。ZCode 仍需在 Limits 页面粘贴智谱 Coding Plan API Key；Antigravity 无需任何配置，IDE 运行时菜单栏即显示实时 Cl/Gm 四窗口。
-2. **Windows 实机安装/GUI 验收**（历史未验证项，本轮仅交叉构建 + Wine 打包内 `node.exe` 回归）。
+1. **MacBook 应用内更新到 `1.5.18`**：Windows 本机已于 2026-12-10 由应用自身的更新器升到 1.5.18；Mac 在应用内点击“检查更新”即可，累积 1.5.15 的 ZCode 手动 API Key、1.5.16 的 Antigravity 实时额度、1.5.17 的今日用量一致化与 1.5.18 的 ZCode Key 入口。Mac 上 ZCode 4.x 的凭证在系统钥匙串里，ZCode 卡片的报错态会直接显示“连接 ZCode Coding Plan”和 Key 输入框；Antigravity 无需任何配置，IDE 运行时菜单栏即显示实时 Cl/Gm 四窗口。
+2. **Windows 实机 GUI 验收**：应用内升级（1.5.17 → 1.5.18）与限额页 ZCode 卡片已于 2026-12-10 留证；托盘菜单、升级时的通知气泡等其余界面交互仍未系统验收。
 3. dashboard/原生端按 M2c/M2d 清单切除残留云 UI（本轮 dashboard 暂取上游终态，云端点 fail-closed）。
 4. M3/M4 剩余（device 过滤、pricing reload 入口已在出货线以 reloadPricing 形式存在，需对齐检查）。
+5. 可选清理（需用户确认后再删）：Windows 本机安装目录里的死文件（嵌套 `EmbeddedServer\EmbeddedServer` 2312 个文件 / 131.5 MB、历史 `main-*.js`），以及仓库里的旧草稿 release `personal-v1.4.17`。两者都不被引用。
+6. 既有测试失败单独处理：Node 两条（`windows-launch-activation`、`windows-server-manager-lifecycle`）与 dashboard 六条，均为 1.5.13 合并遗留。
 
 ## 阻塞与依赖用户事项
 
 - 用户决定：Antigravity 额度读取路径是否跟进上游（官方 CLI）。
-- 用户操作：Mac / Windows 应用内更新到 `1.5.17`，并在 Limits 的 ZCode 卡片粘贴智谱 Coding Plan API Key。
-- 坚果云实测仍待用户在应用设置填应用密码。
-- 未授权项不变：npm、上游写入、Actions 开关、覆盖安装本机应用。
+- 用户操作：Mac 应用内更新到 `1.5.18`。Windows 本机已是 1.5.18：ZCode 卡片展开后有“使用 API Key”；本机自动读取 ZCode 遗留 Key 目前可用，是否改填专用 Key 由用户决定。
+- 坚果云：Windows 本机的同步正常（升级后首次同步 2026-12-10 20:07 成功）；Mac 端 WebDAV 是否已配置本轮未核实（原记录为待填应用密码）。
+- 未授权项不变：npm、上游写入、Actions 开关（本轮按既有状态派发了个人 macOS 工作流，没有改动任何开关）、手动覆盖安装本机应用（本轮按用户授权，经应用自身的更新器升级）。
 
 

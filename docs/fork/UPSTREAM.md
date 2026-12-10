@@ -1,5 +1,24 @@
 # UPSTREAM 跟踪与 Fork 改动地图
 
+## 2026-12-10 发布前核对（personal-v1.5.18，未集成）
+
+本轮在 Windows 开发机上按规范 `git fetch upstream`：upstream/main 由 2026-12-06 复核时的 `c8ec37c7` 前移到 `9e863dde`（提交信息为 v1.5.45；本地拉到的最新 tag 为 v1.5.44），新增 14 个提交（无 merge），共 101 个文件。区间内没有任何提交涉及 ZCode 额度、`provider-api-key-store.js`、`UsageLimitsPanel.jsx` 或 `usage-limits-provider-specs.js`（已用 `git diff --name-only c8ec37c7 upstream/main` 核对），与本轮"ZCode 手动 API Key 入口在已连接卡片上可达"的修复无关，全部未集成：
+
+| 提交 | 内容 | 结论 |
+|---|---|---|
+| `50cd630f` fix(kiro): find kiro-cli in ~/.local/bin for GUI-launched macOS app (#1252) | Finder / 登录项启动的 macOS 应用 PATH 很短，`which kiro-cli` 找不到 `~/.local/bin` 下的安装；非 win32 增加对公共 bin 目录的可执行文件探测（`usage-limits.js` +33 行）。 | **未纳入**：与 ZCode 无关；下次额度相关集成轮一并评估。 |
+| `a3494756` fix(local-api): handle read errors on the pet spritesheet stream (#1240) | 宠物贴图流的读错误未处理会让进程崩溃（`local-api.js`）。 | **不纳入**：fork 已移除宠物运行路径。 |
+| `7dae1b2b` feat(pet): live Claude Code activity in the pet (#1214) | 宠物的 Claude Code 实时活动状态（新增 `/functions/tokentracker-agent-activity`）。 | **不纳入**：宠物功能已移除。 |
+| `467814c3` fix(antigravity): accept Windows agy.exe usage help (#1235) | 放宽对 Windows `agy.exe usage` 帮助文本的识别。 | **暂不纳入**：属于官方 CLI 读取路径，等 Antigravity 额度读取路径的决定（见 2026-12-05 条目）。 |
+| `d0ff085b` feat(local-models): count Ollama and MLX-LM tokens (#1215) | 新增本地模型采集面。 | **未评估**：新采集器，按需另立评估轮。 |
+| `4ed7acc9` feat(i18n): add French locale (#1213) | 新增法语 locale。 | **暂不纳入**：fork 当前维护 en + zh / zh-TW / ja / ko / de。 |
+| `d4373890` (#1236)、`4a7f4a91` (#1237) | 定价：Antigravity `-control` / `-tiered` / parity 变体；MiniMax-M4 与 MiniMax-M3.1-Flash 官方价格（即 2026-12-06 条目提到的 MiniMax 分支，现已入 main）。 | **未纳入**：本轮不涉及定价；下次定价集成轮带上。 |
+| `9aec1084` perf(linux) (#1239) | Linux 上保持 WebKit 加速渲染（NVIDIA / Wayland 除外）。 | **不纳入**：Linux 非目标平台。 |
+| `55075692` (#1248)、`5ef6f2fe` (#1247) | 测试稳定性：Windows 临时目录 EBUSY 重试；notify 链测试预置 `sync.throttle`。 | **暂不纳入**：测试提交，随相关集成轮一起取。 |
+| `9e863dde`、`a5b6c3af`、`39f7361c` | 发布提交 v1.5.45 / v1.5.44 / v1.5.43。 | **不纳入**：fork 版本独立。 |
+
+2026-12-05 条目的两项待用户决定事项（Antigravity 额度读取路径、第一批是否集成）不变，未带入 1.5.18。
+
 ## 2026-12-06 发布前复核（personal-v1.5.17，未集成）
 
 开发 1.5.17 前按规范 `git fetch upstream`：upstream/main 由 2026-12-05 评估时的 `5ffa474f` 前移到 `c8ec37c7`，新增 2 个提交；另出现未入 main 的分支 `fix/pricing-minimax-m4-m3.1-flash-20261205`（MiniMax 定价，未评估）。两个提交都与本轮"今日用量一致性"修复无关，未集成：

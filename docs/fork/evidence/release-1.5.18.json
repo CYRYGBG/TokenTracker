@@ -1,0 +1,121 @@
+{
+  "version": "1.5.18",
+  "releasedAt": "2026-12-10T19:45:38+08:00",
+  "sourceCommit": "e2ecc65688bf21a36652afdcb13fdf0e0f442f47",
+  "featureCommit": "09cf2c97",
+  "tagCommit": "733146662ad5aa45f31fd5ad953703e3bb2b6f33",
+  "releaseId": 476578154,
+  "branch": "codex/personal-release-20261027",
+  "tag": "personal-v1.5.18",
+  "htmlUrl": "https://github.com/CYRYGBG/TokenTracker/releases/tag/personal-v1.5.18",
+  "authorization": "2026-12-10 用户明确授权（Windows 开发机）：调查本机 ZCode 额度里找不到“输入 GLM（智谱）套餐 API Key”入口的原因；功能未更新就更新，只有 macOS 有就补到 Windows，并发布新版本、更新本机版本。不发布 npm、不写上游、不改 Actions 开关；macOS 产物经既有的个人 macOS 工作流（仅 dispatch）构建。",
+  "investigation": [
+    "“输入 GLM 套餐 Key”即 1.5.15（b335066a）的 ZCode 手动 Coding Plan API Key 通道，后端与仪表盘都是两平台共享代码，并非 macOS 独有。",
+    "本机仓库停在 1.5.12（91b4e4ae），远端出货线已到 1.5.17（fe34c9c9）；已快进。",
+    "本机安装的 1.5.17（1.5.17+2a0536d3）已含该功能：生效的前端 bundle 含 “Connect ZCode Coding Plan” / “Replace API key”，后端含手动 Key 通道。",
+    "入口不可达的原因是显示条件：Key 输入框只在 ZCode 卡片“未连接”（configured:false）或“报错”（data.error）时随 ZcodeSetupHint 出现，或 credential_source === \"stored\" 时显示“更换 API Key”。",
+    "本机 ZCode 在 ~/.zcode/v2/config.json（2026-09-18 之后未再更新）留有明文 builtin:bigmodel-coding-plan Key，credentials.json 的 10 条均为 enc:v2:os 密文；唯一候选 auth_source=provider:config，额度实时读取成功（Lite，stale:false），卡片“已连接”且不带 credential_source，因此没有任何 Key 入口。",
+    "Mac 与 Windows 的差别在 ZCode 本地凭证布局（Mac 的 ZCode 4.x 凭证在系统钥匙串 → 卡片报错 → 显示输入框），不在平台。"
+  ],
+  "fix": [
+    "UsageLimitsPanel.jsx：ZcodeStoredKeyEditor 改为 ZcodeKeyEditor({ stored })，ZCode 卡片展开时始终渲染折叠入口：stored → “更换 API Key”；否则 → “使用 API Key” + 说明“当前额度使用 ZCode 保存在本机的密钥读取。在此粘贴 API Key 后将改为使用该密钥。”；credential_source === \"env\" 时保持只显示 EnvCredentialNotice。",
+    "copy.csv 新增 limits.zcode.apiKey.use / limits.zcode.apiKey.switchNote，zh / zh-TW / ja / ko / de 五个 locale 同步。",
+    "后端未改。手动 Key 仍为独占优先通道（保存后只用手动 Key 读额度）。",
+    "UsageLimitsPanel.test.jsx 的 Qoder 用例改为上游同名用例原文（drops an empty Plan Credits row and keeps Ultimate Free Calls），消除自 1.5.13 合并起失败的陈旧断言。"
+  ],
+  "verification": {
+    "newTests": "UsageLimitsPanel.test.jsx +2：已连接且读 ZCode 自存 Key 的卡片（折叠无入口 → 展开“使用 API Key” → 说明 → 保存调用 saveProviderApiKey(\"zcode\", …)）；环境变量 Key 时只有环境提示",
+    "unitTests": "最终提交 e2ecc656 上：Node 全量 4342（4291 过、2 失败 = 1.5.13 合并遗留的 windows-launch-activation 与 windows-server-manager-lifecycle、0 取消、49 跳过）；后端定向 320（318 过、2 平台跳过）；dashboard vitest 1416（1410 过、6 失败 = 既有基线 api.account-cache 4、SettingsPage、MenuBarSection）；validate:copy（2451）/locale（2451/2451）/ui-hardcode/guardrails/versions/bot-frames、architecture-guardrails、dashboard typecheck/lint/build 全绿；dotnet test 185 过 / 1 跳过",
+    "liveApi": "隔离目录（源码与打包内运行时各一次）：把本机 ZCode 遗留 Key 写入隔离的 tracker 目录后走手动通道请求智谱真实接口，返回 Lite 套餐 5h / Weekly 实时窗口、credential_source: stored；错误 Key 返回 auth_error 与可操作提示。未写入真实数据目录",
+    "isolatedUi": "隔离 HOME + :17899（只读指向本机 ZCode 配置以复现“已连接”状态）+ 应用内浏览器：展开 “ZCode Lite” 出现“使用 API Key”；点开显示说明与密码输入框；填入测试 Key 保存后 Key 落盘到隔离目录、provider-key 报 source: stored、卡片自动刷新为手动 Key 状态",
+    "installedApp": "Windows 实机已安装的 1.5.18：限额页 ZCode Lite 卡片折叠时无入口，展开后出现“使用 API Key”，输入框保持折叠（只读核对，未填写）。截图 evidence/windows-personal-1.5.18-zcode-key-entry.png"
+  },
+  "build": {
+    "windows": {
+      "host": "Windows x64 本机（.NET SDK 8.0.427，Inno Setup 6.7.3）",
+      "steps": "dashboard build → bundle-node.ps1（Node 22.22.2，官方 SHASUMS256 校验）→ 全新 self-contained publish → 新鲜重拷 EmbeddedServer → verify-windows-package → ISCC",
+      "package": {
+        "sourceSha": "e2ecc65688bf21a36652afdcb13fdf0e0f442f47",
+        "version": "1.5.18",
+        "matchedInputs": 353,
+        "packageFiles": 2608,
+        "bytes": 311658428
+      },
+      "smoke": "打包内 node.exe 22.22.2：后端定向 324（322 过、2 跳过）；打包内服务端隔离 HOME 握手 serverVersion=1.5.18，首页与额度接口 200；打包内运行时走手动 Key 通道请求真实接口通过",
+      "installer": "TokenTrackerPersonal-Windows-x64-Setup.exe"
+    },
+    "macOS": {
+      "workflow": ".github/workflows/release-personal-macos.yml（仅 dispatch，runs-on macos-15）",
+      "runs": [
+        {
+          "id": 48533791158,
+          "conclusion": "cancelled",
+          "note": "排队约 15 分钟后被 GitHub 取消：job cancelled、无 runner、steps=0，注解 “The job was not acquired by Runner of type hosted even after multiple attempts” / “Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.”"
+        },
+        {
+          "id": 48536657758,
+          "conclusion": "success",
+          "headSha": "e2ecc65688bf21a36652afdcb13fdf0e0f442f47",
+          "createdAt": "2026-12-10T11:33:54Z",
+          "updatedAt": "2026-12-10T11:41:36Z",
+          "steps": "12/12 通过（版本校验、构建工具、dashboard、EmbeddedServer、app + DMG、DMG 载荷版本与签名校验、artifact 上传）",
+          "artifactId": 16402101295,
+          "artifactBytes": 60193486
+        }
+      ],
+      "manifest": {
+        "version": "1.5.18",
+        "architecture": "darwin-arm64",
+        "build": "swiftc release",
+        "vortexStub": false,
+        "dmgSha256": "4f440e0e55785dbf3ce6c15ceb6b70765936144c6d7b626706ec9e36444d6d0e",
+        "nativeSources": 87,
+        "nativeSourcesMatchedAgainstTagCheckout": 87
+      },
+      "note": "未在 macOS 实机上挂载或运行该 DMG；依据为工作流内的版本、bundle ID、codesign 与载荷断言，以及 87 个原生源文件哈希与本机 tag 检出逐个吻合"
+    }
+  },
+  "localUpgrade": {
+    "machine": "Windows 实机（D:\\01.软件\\TokenTracker Personal\\，自动更新已开启）",
+    "before": "1.5.17+2a0536d3aa4e8fa845b079ca6b3db71b748454db",
+    "steps": "结束运行中的 1.5.17 实例 → 以 --startup 重新启动 → 应用自身更新器：19:49:57 update available current=1.5.17 latest=1.5.18 → 19:51:18 下载完成（299,823,705 字节）→ 19:51:19 sha256 verified a7d41b20… → 启动静默安装 → 19:51:31 自动重启（startup=True）→ up to date current=1.5.18 latest=1.5.18",
+    "after": "主程序 1.5.18+e2ecc656；注册表 DisplayVersion 1.5.18；握手 serverVersion=1.5.18；安装目录生效的前端 bundle 与本轮构建产物逐字节相同，src 与构建树一致；数据目录、WebDAV 配置、原生设置（含自动更新开关）未变；未产生手动 Key 文件",
+    "postUpgradeWebdavSync": "升级后第一次同步：2026-12-10 20:07:09 发起 → 20:07:22 成功（last_failure 为空、partial=false、无退避）"
+  },
+  "assets": {
+    "sha256sums": {
+      "assetId": 860133879,
+      "name": "SHA256SUMS.txt",
+      "sha256": "2b50222d0602d5808ed86914d597e035e5a5c0441a8be4dc4179606101b54458",
+      "size": 212
+    },
+    "macOS": {
+      "assetId": 860131093,
+      "name": "TokenTrackerPersonal-macOS-arm64.dmg",
+      "sha256": "4f440e0e55785dbf3ce6c15ceb6b70765936144c6d7b626706ec9e36444d6d0e",
+      "size": 73029747
+    },
+    "windows": {
+      "assetId": 860107199,
+      "name": "TokenTrackerPersonal-Windows-x64-Setup.exe",
+      "sha256": "a7d41b2036617df9170fa50d6a59ea0026d368942f01ab04141dc469df626c83",
+      "size": 299823705
+    }
+  },
+  "remoteVerification": {
+    "releasesLatest": "personal-v1.5.18",
+    "digestsFromAnonymousLatest": "三资产大小与 GitHub 服务端 digest 与本地 SHA-256 一致",
+    "anonymousChecksumFile": "匿名下载的 SHA256SUMS.txt（212 bytes）与本地逐字节相同",
+    "anonymousRanged": "两个安装包首 / 中 / 尾各 1 MiB 匿名取样与本地相同（HTTP 206）",
+    "anonymousDmgDownload": "DMG 全量匿名下载 73,029,747 字节，SHA-256 与本地一致",
+    "latestPointerCache": "发布后一分钟内的匿名 releases/latest 命中 GitHub API 的 60 秒公共缓存、仍返回 1.5.17；缓存过期后匿名直连、匿名代理、带鉴权三条路径均为 personal-v1.5.18",
+    "transport": "资产上传与下载经 127.0.0.1:7897；GitHub API 直连可用",
+    "verifiedAt": "2026-12-10T19:47:30+08:00"
+  },
+  "boundaries": [
+    "Windows 本机安装目录留有历次原地升级不清理的死文件：嵌套 EmbeddedServer\\EmbeddedServer（2312 个文件、131.5 MB）与 21 个历史 main-*.js；不被引用，未手动清理。",
+    "仓库里留有早期草稿 release personal-v1.4.17（id 426496369，含旧附件），本轮未动。",
+    "Node 两条与 dashboard 六条既有失败（1.5.13 合并遗留）未处理。",
+    "MacBook 仍是 1.5.17，需在应用内“检查更新”才会拿到 1.5.18；macOS DMG 未做实机验证。"
+  ]
+}

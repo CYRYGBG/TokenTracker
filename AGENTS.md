@@ -167,6 +167,8 @@ React → useNativeSettings() 订阅
 
 - GitHub 直连超时；git 与 npm（原生模块下载）都需代理 `127.0.0.1:7897`（本仓库 git 已配置 `http.proxy`；npm 用环境变量 `HTTP_PROXY/HTTPS_PROXY`）。
 - 当前会话开发机（2026-10-31）：macOS arm64，仓库 `/Users/chenyingrui/Code/Token Tracker`，可用 CLT 原生构建与 CrossOver/.NET Windows 交叉构建。2026-10-30 另一会话在 Windows x64 (`D:\04.Code\TokenTracker`) 修复并验证过远端 macOS 构建。Windows/WSL 的 Swift 不能替代 AppKit/codesign/DMG；构建通过也不等同 Windows 实机通过。仅个人 macOS Actions 曾获单独恢复授权，其他官方工作流保持禁用，本轮使用本地构建。macOS 产物为个人 ad-hoc 签名，未做开发者公证。
+- Windows 开发机（2026-12-10 核对，`D:\04.Code\TokenTracker`，Git Bash）：.NET SDK 8.0.427；Inno Setup 6.7.3 在 `%LOCALAPPDATA%\Programs\Inno Setup 6`；开发用 Node 24，包内仍固定 22.22.2（`bundle-node.ps1` 可用 `NODE_CACHE_DIR` 复用已校验的压缩包）。`gh` CLI 未登录，但 git 凭据管理器存有本仓库令牌（`repo` / `workflow` 作用域），推送与 REST API 可用。Windows 包在本机全新构建：全新 publish → 新鲜重拷 `EmbeddedServer` → `verify-windows-package` → ISCC。macOS DMG 只能经个人 macOS 工作流（仅 dispatch，`runs-on: macos-15`）构建；GitHub 的 macOS arm64 runner 常在排队约 15 分钟后以容量不足取消（`cancelled`、无 runner、steps=0），按既有做法有界重派即可，不要当成编译失败。仓库 Actions 状态：仅 `release-personal-macos.yml` active，其余 11 个上游工作流 disabled_manually。
+- Windows 实机：个人版装在 `D:\01.软件\TokenTracker Personal\`，应用内更新器（下载 → SHA256 → 静默安装 → 自动重启）已于 2026-12-10 实跑通过。应用的“正常退出”本身就是隐藏图标后直接结束后台 Node 进程树，没有额外落盘步骤；没有退出用的 IPC（命名管道只接受 activate 与深链）。
 - 版本三处同步（package.json / project.yml / csproj）规则保留，但**不触发任何发布动作**；fork 版本策略见 STATUS.md。
 
 ## 8. 上游发布流程的关系（必读）
