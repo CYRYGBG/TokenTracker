@@ -993,5 +993,7 @@
   "limits.zcode.setupHint.cta": "開啟 bigmodel.cn API Keys",
   "limits.zcode.setupHint.step2": "貼上 API Key。TokenTracker 僅以唯讀 GET 查詢套餐額度，且金鑰僅存於本機、不會進入 WebDAV 同步。",
   "limits.zcode.apiKey.replace": "更換 API Key",
-  "limits.zcode.apiKey.cancel": "取消"
+  "limits.zcode.apiKey.cancel": "取消",
+  "limits.zcode.apiKey.use": "使用 API Key",
+  "limits.zcode.apiKey.switchNote": "目前額度使用 ZCode 儲存於本機的金鑰讀取。在此貼上 API Key 後將改為使用該金鑰。"
 }

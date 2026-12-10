@@ -663,5 +663,7 @@
   "limits.zcode.setupHint.cta": "bigmodel.cn API Keys 열기",
   "limits.zcode.setupHint.step2": "API Key를 붙여넣으세요. 읽기 전용 한도 조회에만 사용되며 로컬에만 저장되고 WebDAV로 동기화되지 않습니다.",
   "limits.zcode.apiKey.replace": "API Key 변경",
-  "limits.zcode.apiKey.cancel": "취소"
+  "limits.zcode.apiKey.cancel": "취소",
+  "limits.zcode.apiKey.use": "API Key 사용",
+  "limits.zcode.apiKey.switchNote": "현재 한도는 이 컴퓨터에 저장된 ZCode 키로 읽고 있습니다. 여기에 키를 붙여넣으면 해당 키로 전환됩니다."
 }

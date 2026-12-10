@@ -2449,3 +2449,5 @@ limits.zcode.setupHint.cta,ui,LimitsPage,UsageLimitsPanel,zcode_hint_cta,"Open b
 limits.zcode.setupHint.step2,ui,LimitsPage,UsageLimitsPanel,zcode_hint_step2,"Paste the API key below. TokenTracker only sends read-only GET quota requests and keeps the key local (never synced via WebDAV).",,active
 limits.zcode.apiKey.replace,ui,LimitsPage,UsageLimitsPanel,zcode_replace_key,"Replace API key",,active
 limits.zcode.apiKey.cancel,ui,LimitsPage,UsageLimitsPanel,zcode_replace_cancel,"Cancel",,active
+limits.zcode.apiKey.use,ui,LimitsPage,UsageLimitsPanel,zcode_use_key,"Use API key",,active
+limits.zcode.apiKey.switchNote,ui,LimitsPage,UsageLimitsPanel,zcode_use_key_note,"Quota is currently read with a key ZCode saved on this computer. Pasting a key here switches to that key instead.",,active

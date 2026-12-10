@@ -1052,5 +1052,7 @@
   "limits.zcode.setupHint.cta": "打开 bigmodel.cn API Keys",
   "limits.zcode.setupHint.step2": "粘贴 API Key。TokenTracker 仅以只读 GET 查询套餐额度，且密钥仅存于本机、不进入 WebDAV 同步。",
   "limits.zcode.apiKey.replace": "更换 API Key",
-  "limits.zcode.apiKey.cancel": "取消"
+  "limits.zcode.apiKey.cancel": "取消",
+  "limits.zcode.apiKey.use": "使用 API Key",
+  "limits.zcode.apiKey.switchNote": "当前额度使用 ZCode 保存在本机的密钥读取。在此粘贴 API Key 后将改为使用该密钥。"
 }

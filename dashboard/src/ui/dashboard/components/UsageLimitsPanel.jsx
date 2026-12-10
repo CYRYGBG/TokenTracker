@@ -987,8 +987,8 @@ function renderConfiguredProvider(id, data, title, mode, expanded, onToggle, bad
       {expanded && subscription ? (
         <SubscriptionDetail subscription={subscription} now={now} />
       ) : null}
-      {id === "zcode" && expanded && data?.credential_source === "stored" ? (
-        <ZcodeStoredKeyEditor onSaved={onKeySaved} />
+      {id === "zcode" && expanded && data?.credential_source !== "env" ? (
+        <ZcodeKeyEditor onSaved={onKeySaved} stored={data?.credential_source === "stored"} />
       ) : null}
       {id === "zcode" && data.start_plan?.configured ? (
         <ZcodeStartPlanSection data={data.start_plan} mode={mode} now={now} />
@@ -1452,11 +1452,18 @@ function ZcodeSetupHint({ onSaved }) {
   );
 }
 
-// Shown only when a stored ZCode key is active and the card is expanded: stays
-// collapsed to a single action button until clicked so users can rotate keys or
-// switch accounts without an always-open input field.
-function ZcodeStoredKeyEditor({ onSaved }) {
+// Shown whenever the ZCode card is expanded: stays collapsed to a single action
+// button until clicked so users can rotate keys or switch accounts without an
+// always-open input field. `stored` marks a key saved in this panel ("Replace").
+// Otherwise the quota comes from a key ZCode itself saved on this computer — a
+// legacy layout ZCode 4.x no longer maintains — so the same entry lets the user
+// move the card onto a dedicated key ("Use"). An env key shadows the panel and
+// is handled by EnvCredentialNotice instead.
+function ZcodeKeyEditor({ onSaved, stored }) {
   const [editing, setEditing] = useState(false);
+  const actionLabel = stored
+    ? copy("limits.zcode.apiKey.replace")
+    : copy("limits.zcode.apiKey.use");
 
   const handleSaved = () => {
     setEditing(false);
@@ -1473,7 +1480,7 @@ function ZcodeStoredKeyEditor({ onSaved }) {
         <div className="space-y-1.5">
           <div className="flex items-center justify-between gap-2 text-[11px] text-oai-gray-600 dark:text-oai-gray-300">
             <span className="font-medium text-oai-gray-700 dark:text-oai-gray-200">
-              {copy("limits.zcode.apiKey.replace")}
+              {actionLabel}
             </span>
             <button
               type="button"
@@ -1483,6 +1490,11 @@ function ZcodeStoredKeyEditor({ onSaved }) {
               {copy("limits.zcode.apiKey.cancel")}
             </button>
           </div>
+          {stored ? null : (
+            <div className="text-[11px] leading-snug text-oai-gray-500 dark:text-oai-gray-400">
+              {copy("limits.zcode.apiKey.switchNote")}
+            </div>
+          )}
           <ProviderKeyInput provider="zcode" onSaved={handleSaved} />
         </div>
       ) : (
@@ -1491,7 +1503,7 @@ function ZcodeStoredKeyEditor({ onSaved }) {
           onClick={() => setEditing(true)}
           className="text-[11px] font-medium text-oai-brand hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500 rounded"
         >
-          {copy("limits.zcode.apiKey.replace")}
+          {actionLabel}
         </button>
       )}
     </div>

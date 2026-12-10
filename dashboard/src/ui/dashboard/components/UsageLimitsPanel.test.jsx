@@ -953,7 +953,7 @@ describe("UsageLimitsPanel", () => {
     expect(screen.getByRole("tooltip")).toHaveTextContent(/25.*100.*75/);
   });
 
-  it("renders Qoder Ultimate Free Calls separately from Plan Credits", () => {
+  it("drops an empty Plan Credits row and keeps Ultimate Free Calls", () => {
     render(
       <UsageLimitsPanel
         qoder={{
@@ -979,7 +979,9 @@ describe("UsageLimitsPanel", () => {
       />,
     );
 
-    expect(screen.getByText("Credits")).toBeInTheDocument();
+    // Upstream drops an all-zero Plan Credits window (dropEmptyQoderWindow);
+    // the 1.5.13 merge took the behaviour but left this fork's old assertion.
+    expect(screen.queryByText("Credits")).not.toBeInTheDocument();
     expect(screen.getByText("Ultimate Free Calls")).toBeInTheDocument();
     expect(screen.getByText("66%")).toBeInTheDocument();
     expect(screen.getAllByRole("tooltip").some((tip) => /789[\s\S]*1200[\s\S]*411/.test(tip.textContent))).toBe(true);
@@ -1550,6 +1552,72 @@ describe("UsageLimitsPanel", () => {
       expect(saveProviderApiKey).toHaveBeenCalledWith("zcode", "bigmodel-rotated-key-456");
     });
     expect(onProviderKeySaved).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers a key entry on a connected ZCode card that reads ZCode's own saved key, and saves a manual API key", async () => {
+    const onProviderKeySaved = vi.fn();
+    // No credential_source: the quota comes from a key ZCode itself left on
+    // this computer (legacy config.json), as on Windows installs upgraded
+    // from ZCode 3.x. The manual-key entry must still be reachable.
+    render(
+      <UsageLimitsPanel
+        zcode={{
+          configured: true,
+          error: null,
+          plan_kind: "coding-plan",
+          plan_label: "Lite",
+          primary_window: { used_percent: 5, reset_at: "2026-12-10T15:53:25.000Z" },
+          secondary_window: { used_percent: 9, reset_at: "2026-12-14T04:49:53.000Z" },
+        }}
+        order={["zcode"]}
+        onProviderKeySaved={onProviderKeySaved}
+      />,
+    );
+
+    expect(screen.getByText("ZCode Lite")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Use API key" })).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText("Paste API key")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("ZCode Lite"));
+    const useBtn = screen.getByRole("button", { name: "Use API key" });
+    expect(screen.queryByRole("button", { name: "Replace API key" })).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText("Paste API key")).not.toBeInTheDocument();
+
+    fireEvent.click(useBtn);
+    expect(screen.getByText("Quota is currently read with a key ZCode saved on this computer. Pasting a key here switches to that key instead.")).toBeInTheDocument();
+    const input = screen.getByPlaceholderText("Paste API key");
+    await fireEvent.change(input, { target: { value: "bigmodel-dedicated-key-789" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Save key" }));
+    });
+
+    await vi.waitFor(() => {
+      expect(saveProviderApiKey).toHaveBeenCalledWith("zcode", "bigmodel-dedicated-key-789");
+    });
+    expect(onProviderKeySaved).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps only the env notice when ZCode uses ZCODE_API_KEY", () => {
+    render(
+      <UsageLimitsPanel
+        zcode={{
+          configured: true,
+          error: null,
+          plan_kind: "coding-plan",
+          plan_label: "Pro",
+          credential_source: "env",
+          primary_window: { used_percent: 15, reset_at: "2026-12-03T18:00:00.000Z" },
+        }}
+        order={["zcode"]}
+      />,
+    );
+
+    fireEvent.click(screen.getByText("ZCode Pro"));
+    expect(screen.getByText(/Using ZCODE_API_KEY from the environment/)).toBeInTheDocument();
+    // The env value shadows any key saved in the panel, so the collapsed
+    // entry must not promise a switch it cannot deliver.
+    expect(screen.queryByRole("button", { name: "Replace API key" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Use API key" })).not.toBeInTheDocument();
   });
 
   it("shows the env credential notice when ZCode uses ZCODE_API_KEY", () => {

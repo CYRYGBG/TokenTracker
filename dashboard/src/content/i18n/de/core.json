@@ -661,5 +661,7 @@
   "limits.zcode.setupHint.cta": "bigmodel.cn API Keys öffnen",
   "limits.zcode.setupHint.step2": "API Key einfügen. TokenTracker nutzt ihn nur für Leseabfragen (GET) und synchronisiert ihn nie über WebDAV.",
   "limits.zcode.apiKey.replace": "API Key ersetzen",
-  "limits.zcode.apiKey.cancel": "Abbrechen"
+  "limits.zcode.apiKey.cancel": "Abbrechen",
+  "limits.zcode.apiKey.use": "API Key verwenden",
+  "limits.zcode.apiKey.switchNote": "Das Kontingent wird derzeit mit einem Schlüssel gelesen, den ZCode auf diesem Computer gespeichert hat. Ein hier eingefügter Schlüssel wird stattdessen verwendet."
 }
