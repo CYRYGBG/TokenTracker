@@ -13,6 +13,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 
 const { openCursorStore } = require("../../cursor-store");
+const { readSqliteJsonRowsAsync } = require("../../sqlite-reader");
 const { resolveAntigravityBrainDirs } = require("../../rollout");
 const {
   sha256,
@@ -36,6 +37,31 @@ function brainRoots(home, env) {
   return resolveAntigravityBrainDirs(geminiHome(home, env));
 }
 
+// The IDE stores the sidebar name (user renames included) in
+// <install>/conversation_summaries.db next to brain/; conversation_id is the
+// brain directory name. The db is WAL and owned by the running IDE — read
+// failures degrade to the transcript-derived title.
+function summariesDbPathFor(brainRoot) {
+  return path.join(path.dirname(brainRoot), "conversation_summaries.db");
+}
+
+async function loadConversationTitles(roots) {
+  const titles = new Map();
+  for (const root of roots) {
+    const rows = await readSqliteJsonRowsAsync(
+      summariesDbPathFor(root),
+      "SELECT conversation_id, title FROM conversation_summaries",
+      { label: "antigravity" },
+    ).catch(() => []);
+    for (const row of rows) {
+      const id = typeof row.conversation_id === "string" ? row.conversation_id : "";
+      const title = typeof row.title === "string" ? row.title.trim().slice(0, 200) : "";
+      if (id && title && !titles.has(id)) titles.set(id, title);
+    }
+  }
+  return titles;
+}
+
 // Import lands in the first brain root that exists locally; a machine with no
 // Antigravity install gets the primary path so a later install finds it.
 function targetBrainRoot(home, env) {
@@ -48,7 +74,9 @@ function targetBrainRoot(home, env) {
 
 async function listConversations({ home, env }) {
   const out = [];
-  for (const root of brainRoots(home, env)) {
+  const roots = brainRoots(home, env);
+  const titles = await loadConversationTitles(roots);
+  for (const root of roots) {
     let entries;
     try {
       entries = await fs.readdir(root, { withFileTypes: true });
@@ -71,7 +99,7 @@ async function listConversations({ home, env }) {
         relativeKey: `${entry.name}`,
         bytes: st.size,
         updatedAtMs: st.mtimeMs,
-        title: await deriveTitle(transcript).catch(() => null),
+        title: titles.get(entry.name) || await deriveTitle(transcript).catch(() => null),
         cwd: null,
         project: null,
       });
@@ -85,22 +113,59 @@ async function deriveTitle(transcriptPath) {
   const handle = await fs.open(transcriptPath, "r");
   try {
     const { size } = await handle.stat();
-    const head = Buffer.alloc(Math.min(size, 128 * 1024));
+    const head = Buffer.alloc(Math.min(size, 256 * 1024));
     await handle.read(head, 0, head.byteLength, 0);
+    let systemFallback = null;
     for (const line of head.toString("utf8").split("\n")) {
       const trimmed = line.trim();
       if (!trimmed) continue;
       try {
         const parsed = JSON.parse(trimmed);
         if (parsed?.type === "USER_INPUT" && typeof parsed.content === "string" && parsed.content.trim()) {
-          return parsed.content.trim().slice(0, 120);
+          const title = unwrapUserInput(parsed.content);
+          if (title) return title;
+        }
+        // Scheduled/remote-triggered conversations have no USER_INPUT; their
+        // first SYSTEM_MESSAGE carries the delegated task text after "content=".
+        if (!systemFallback && parsed?.type === "SYSTEM_MESSAGE" && typeof parsed.content === "string") {
+          systemFallback = systemInstructionSnippet(parsed.content);
         }
       } catch { /* tolerate partial head lines */ }
     }
-    return null;
+    return systemFallback;
   } finally {
     await handle.close();
   }
+}
+
+// USER_INPUT carries the raw prompt template:
+// "<USER_REQUEST>\n<body>\n</USER_REQUEST>\n<ADDITIONAL_METADATA>...</ADDITIONAL_METADATA>".
+// Titles show the body alone; without the wrapper anything after the metadata
+// tag is dropped, and whitespace collapses to one display line.
+function unwrapUserInput(content) {
+  let text = String(content || "");
+  const wrapped = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/.exec(text);
+  if (wrapped) {
+    text = wrapped[1];
+  } else {
+    const metadataAt = text.indexOf("<ADDITIONAL_METADATA>");
+    if (metadataAt >= 0) text = text.slice(0, metadataAt);
+  }
+  return collapseToLine(text);
+}
+
+function systemInstructionSnippet(content) {
+  let text = String(content || "");
+  const at = text.indexOf("content=");
+  if (at < 0) return null;
+  text = text.slice(at + "content=".length);
+  const closeAt = text.indexOf("</SYSTEM_MESSAGE>");
+  if (closeAt >= 0) text = text.slice(0, closeAt);
+  return collapseToLine(text);
+}
+
+function collapseToLine(text) {
+  return String(text || "").replace(/\s+/g, " ").trim().slice(0, 120).trim() || null;
 }
 
 async function findConversation(home, env, sessionId) {

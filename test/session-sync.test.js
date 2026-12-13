@@ -710,6 +710,72 @@ test("session-sync antigravity adapter: unscanned transcript refuses upload", as
   });
 });
 
+test("session-sync antigravity adapter: titles prefer summaries db, unwrap prompts, fall back to system tasks", async () => {
+  await withTempDir(async (dir) => {
+    const home = path.join(dir, "home");
+    const gemini = path.join(home, ".gemini", "antigravity");
+    const brain = path.join(gemini, "brain");
+
+    const named = "aa000000-0000-4000-8000-000000000001";
+    const wrapped = "aa000000-0000-4000-8000-000000000002";
+    const system = "aa000000-0000-4000-8000-000000000003";
+    const emptyTitle = "aa000000-0000-4000-8000-000000000004";
+
+    async function writeSession(id, entries) {
+      const logs = path.join(brain, id, ".system_generated", "logs");
+      await fs.mkdir(logs, { recursive: true });
+      await fs.writeFile(
+        path.join(logs, "transcript.jsonl"),
+        `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`,
+        "utf8",
+      );
+    }
+
+    await writeSession(named, [{ type: "USER_INPUT", content: "原始首条提问" }]);
+    await writeSession(wrapped, [{
+      type: "USER_INPUT",
+      content: "<USER_REQUEST>\n我想就当前 EEG 基础模型毕业论文的实验方案进行讨论。\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-13T10:41:00+08:00.\n</ADDITIONAL_METADATA>",
+    }]);
+    await writeSession(system, [
+      {
+        type: "SYSTEM_MESSAGE",
+        content: "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-07T07:41:09Z sender=abc priority=MESSAGE_PRIORITY_HIGH content=Open https://example.com/files/ in the browser so the user can register.\n</SYSTEM_MESSAGE>",
+      },
+      { type: "PLANNER_RESPONSE", content: "ok" },
+    ]);
+    await writeSession(emptyTitle, [{ type: "USER_INPUT", content: "没有重命名标题时用首条提问" }]);
+
+    // The IDE keeps the sidebar name (user renames included) in this SQLite db.
+    const { DatabaseSync } = require("node:sqlite");
+    const db = new DatabaseSync(path.join(gemini, "conversation_summaries.db"));
+    db.exec("CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '')");
+    for (const [id, title] of [[named, "重命名后的对话名"], [wrapped, "扩展实验"], [emptyTitle, ""]]) {
+      db.prepare("INSERT INTO conversation_summaries (conversation_id, title) VALUES (?, ?)").run(id, title);
+    }
+    db.close();
+
+    const items = await antigravityAdapter.listConversations({ home, env: {} });
+    assert.equal(items.length, 4);
+    const titleFor = (id) => items.find((item) => item.sessionId === id)?.title;
+    assert.equal(titleFor(named), "重命名后的对话名", "summaries db title wins over the transcript");
+    assert.equal(titleFor(wrapped), "扩展实验");
+    assert.equal(
+      titleFor(system),
+      "Open https://example.com/files/ in the browser so the user can register.",
+      "system task text identifies conversations without user input",
+    );
+    assert.equal(titleFor(emptyTitle), "没有重命名标题时用首条提问", "empty db title falls back to the unwrapped first user input");
+
+    // Upload meta carries the renamed title into the registry/remote listing.
+    const tracker = path.join(dir, "tracker");
+    await fs.mkdir(tracker, { recursive: true });
+    const transcriptPath = path.join(brain, named, ".system_generated", "logs", "transcript.jsonl");
+    await writeLegacyCursor(tracker, transcriptPath, agCursorFor(1));
+    const prepared = await antigravityAdapter.prepareUpload({ home, env: {}, trackerDir: tracker, sessionId: named });
+    assert.equal(prepared.meta.title, "重命名后的对话名");
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Tests: manager two-device relay
 // ---------------------------------------------------------------------------
