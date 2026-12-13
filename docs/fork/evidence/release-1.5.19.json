@@ -1,0 +1,51 @@
+{
+  "version": "1.5.19",
+  "releasedAt": "2026-12-13T11:28:00+08:00",
+  "sourceCommit": "d1a1d41401182348e4498bcb7276731d790696c8",
+  "tagCommit": "d1a1d41401182348e4498bcb7276731d790696c8",
+  "releaseId": 480055479,
+  "branch": "codex/personal-release-20261027",
+  "tag": "personal-v1.5.19",
+  "htmlUrl": "https://github.com/CYRYGBG/TokenTracker/releases/tag/personal-v1.5.19",
+  "authorization": "2026-12-13 用户明确授权：修复对话同步列表 Antigravity 会话不显示重命名名称的问题（截图证据：Codex 显示对话名，Antigravity 显示 <USER_REQUEST> 模板文本或（无标题）），排查其他 coding agent 的同类问题，修复后发布双系统新版本；沿用既定发布模式（不写上游/npm/Actions、不覆盖安装本机应用）。",
+  "rootCause": "对话同步列表的 Antigravity adapter 从不读取 IDE 存放侧边栏名称的 conversation_summaries.db（conversation_id = brain 目录名，重命名名与 IDE 一致），只从 transcript 首条 USER_INPUT 原文推导标题：<USER_REQUEST>/<ADDITIONAL_METADATA> 提示模板泄漏进列表；被重命名的会话因此显示模板文本，无用户输入的定时/远程任务会话落到（无标题）。",
+  "fix": [
+    "listConversations 按 brain root 读取 <install>/conversation_summaries.db（readSqliteJsonRowsAsync：sqlite3 CLI 优先、node:sqlite 回退、失败静默降级），conversation_id → title（trim，200 字符）优先于 transcript 推导",
+    "transcript 回退解包：优先取 <USER_REQUEST> 内文（无包裹时截掉 <ADDITIONAL_METADATA>），空白折叠为单行、120 字符",
+    "无 USER_INPUT 的系统触发会话：首条 SYSTEM_MESSAGE 的 content= 载荷（截到 </SYSTEM_MESSAGE> 前）作为最后回退",
+    "Codex（session_index.jsonl thread_name）与 ZCode（session.title）经本轮核对本就携带正确名称，未改动"
+  ],
+  "versionCollision": "本轮最初基于 1.5.17 顶点构建 personal-v1.5.18，推送时发现另一并行会话已于 2026-12-10 发布 personal-v1.5.18（release 476578154，ZCode API Key 卡片入口，09cf2c97+e2ecc656+bbf96878）。处理：删除本地撞名标签，变基到 bbf96878（对方只改 dashboard/版本文件/docs，零冲突），版本升 1.5.19，合并树全量重新验证后重建双平台。",
+  "verification": {
+    "newTests": "test/session-sync.test.js 新增「titles prefer summaries db, unwrap prompts, fall back to system tasks」1 项（四会话夹具：db 重命名标题优先、<USER_REQUEST> 解包、空 db 标题回退首条提问、无用户输入时取系统任务文本、prepareUpload meta 携带重命名标题）",
+    "unitTests": "合并树全量 npm test 4341 项：4322 过、2 失败（1.5.13 合并遗留的两条 Windows 源码契约，与历轮基线逐条相同）、0 取消；dashboard lint/typecheck/build 全绿；定向 vitest UsageLimitsPanel 69 + SessionSyncPanel 7 = 76/76；validate:copy 2451 / locale 2451 100% / ui-hardcode / guardrails / versions v1.5.19 / bot-frames、agent-docs-alignment 8/8；dotnet test 186/186",
+    "liveProbe": "真机 38 个 Antigravity 会话全部有可辨认标题：0 个（无标题）、0 处标签泄漏；重命名会话（扩展实验/新版本实验设计/交底书撰写/数学角度研究等）与 IDE 一致；对话同步仅 3 个 adapter（codex/zcode/antigravity），Codex 与 ZCode 标题链路核对无误",
+    "build": "macOS arm64 DMG 1.5.19（65,197,391 bytes：hdiutil verify VALID，codesign --verify --deep --strict OK，Info.plist 与 embedded package.json 均 1.5.19，包内 src/dashboard/dist/bin/package.json 与工作区零差异，挂载 DMG 后隔离 HOME :17897 冒烟 serverVersion=1.5.19 + 鉴权 session-sync/local + dashboard 200）；Windows x64 Setup 1.5.19（385,224,864 bytes：verify-windows-package 353 文件一致 sourceSha=d1a1d414、包内 6207 文件，CrossOver tt-inno10 ISCC 6.7.3 编译，打包内 win-x64 node.exe 22 跑 session-sync 测试 17/17，tt-smoke64 打包内服务端隔离 HOME :17898 冒烟 serverVersion=1.5.19 + dashboard 200 + 鉴权端点正常，冒烟后整树进程清理含 winedevice/svchost/explorer、Dock 无残留）",
+    "windowsRealDevice": "未实机验收（仅本机交叉构建 + Wine 打包内 node.exe 回归与服务端冒烟）"
+  },
+  "assets": {
+    "sha256sums": {
+      "assetId": 872859815,
+      "sha256": "ac188b56a96ab8e2a19d75203aa1ddfb25f7bd3b4456765571e8604e388cdb4e",
+      "size": 212
+    },
+    "macOS": {
+      "assetId": 872859884,
+      "name": "TokenTrackerPersonal-macOS-arm64.dmg",
+      "sha256": "e1cd611033bbd38f72a1ea10ab5d921556d42521c17c59d77f7e682c52524787",
+      "size": 65197391
+    },
+    "windows": {
+      "assetId": 872866395,
+      "name": "TokenTrackerPersonal-Windows-x64-Setup.exe",
+      "sha256": "8d014ed3af52fe6f3405da9438b3bd09167354a87576bc5026be1b7a9d18f73a",
+      "size": 385224864
+    }
+  },
+  "remoteChecks": {
+    "assetsState": "全部 uploaded；GitHub 服务端 digest 与本地 shasum 逐字节一致（Setup 首传落地 starter 态后同名重传顶替成功，历史配方再次有效）",
+    "anonymousHead": "三资产匿名 HEAD 均 HTTP 302",
+    "latest": "releases/latest → personal-v1.5.19 (id 480055479)"
+  },
+  "proxy": "上传与校验全程 127.0.0.1:7897"
+}

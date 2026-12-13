@@ -2,8 +2,25 @@
 
 > 每次任务结束时更新。区分"设计完成 / 代码完成 / 测试通过 / 平台构建通过 / 真实网盘与双机实测通过"。
 
-**更新时间**：2026-12-10（personal-v1.5.18 已发布，Windows 本机已升级）
-**当前阶段**：**personal-v1.5.18 已发布**（release 476578154，latest，tag/源码 `e2ecc656`）。出货线 = `codex/personal-release-20261027`。
+**更新时间**：2026-12-13（personal-v1.5.19 已发布）
+**当前阶段**：**personal-v1.5.19 已发布**（release 480055479，latest，tag/源码 `d1a1d414`）。出货线 = `codex/personal-release-20261027`。
+
+## 本轮：personal-v1.5.19 — 对话同步列表显示 Antigravity IDE 会话名（2026-12-13，Mac 侧）
+
+- **本轮授权**：2026-12-13 用户截图反馈：对话同步列表里 Codex 显示重命名后的对话名，Antigravity 显示 `<USER_REQUEST>` 原始模板文本或（无标题），无法辨认要迁移的会话；要求修复并检查其他 coding agent 的同类问题，修复后发布双系统新版本。沿用既定发布模式（不发布 npm、不写上游、不动 Actions、不覆盖安装本机应用）。
+- **排查（对话同步三个 adapter 全查）**：Codex 标题来自 `~/.codex/session_index.jsonl` 的 `thread_name`（重命名名）✓；ZCode 来自原生 db `session.title`（本机核对有真实名称）✓；**Antigravity 损坏**——`deriveTitle` 只读 transcript 首条 `USER_INPUT` 原文（泄漏 `<USER_REQUEST>`/`<ADDITIONAL_METADATA>` 模板），从不读 IDE 存放侧边栏名的 `conversation_summaries.db`；定时/远程任务会话（无用户输入）落到（无标题）。真机核对：`conversation_summaries.conversation_id` 与 brain 目录名一致，重命名标题与 IDE 显示一致。
+- **修复（`82eb1084`，仅 `src/lib/session-sync/adapters/antigravity.js` + 测试）**：
+  1. `listConversations` 先按 brain root 读 `<install>/conversation_summaries.db`（`readSqliteJsonRowsAsync`，CLI 优先、node:sqlite 回退，失败静默降级到 transcript 推导），`conversation_id` → `title`（trim，200 字符）优先。
+  2. transcript 回退解包：`<USER_REQUEST>` 内文优先（无包裹时截掉 `<ADDITIONAL_METADATA>`），空白折叠为单行（120 字符）。
+  3. 无 `USER_INPUT` 的系统触发会话：首条 `SYSTEM_MESSAGE` 的 `content=` 载荷（截到 `</SYSTEM_MESSAGE>` 前）作为最后回退。
+  4. 真机全量核对（38 会话）：0 个（无标题）、0 处标签泄漏；重命名会话（扩展实验 / 新版本实验设计 / 交底书撰写 / 数学角度研究等）与 IDE 一致。
+- **版本撞车处理**：本轮最初基于 1.5.17 顶点构建并尝试推送 `personal-v1.5.18` 时发现远端已有同名分支推进与标签——**另一并行会话已于 2026-12-10 发布了 personal-v1.5.18**（ZCode API Key 卡片入口，`09cf2c97`+`e2ecc656`+`bbf96878`，release 476578154，资产齐全）。处理：删除本地撞名标签；变基到 `bbf96878`（对方只改 dashboard/版本文件/docs，与 adapter 修复零冲突；变基后 fix 提交 `82eb1084` 只含 adapter+测试）；版本升 **1.5.19**（`d1a1d414`）；合并树全量重新验证后重建双平台。教训已录：并行会话共用 checkout 时推送前先 fetch 核对远端（既有关联记忆）。
+- **验证与发布（合并树 `d1a1d414`）**：
+  - 全量 `npm test` 4341 项：4322 过、2 失败（1.5.13 合并遗留的两条 Windows 源码契约，与历轮基线逐条相同）、0 取消；dashboard lint/typecheck/build 全绿、定向 vitest（UsageLimitsPanel 69 + SessionSyncPanel 7）76/76（对方 1.5.18 的面板用例全过）；全部校验器（copy 2451 / locale 2451 100% / ui-hardcode / guardrails / versions v1.5.19 / bot-frames）、`agent-docs-alignment` 8/8；`dotnet test` 186/186。
+  - **macOS arm64 DMG**（`65,197,391` bytes，`sha256: e1cd6110…`）：hdiutil verify VALID、codesign OK（ad-hoc）、Info.plist 与 embedded package.json 均 1.5.19、包内 src/dashboard/dist/bin/package.json 与工作区零差异、包内 adapter 哈希一致；挂载 DMG 后隔离 HOME `:17897` 冒烟 `serverVersion=1.5.19`、鉴权 session-sync/local 正常、dashboard 200。与 1.5.18 的 DMG 相比本轮含其全部 dashboard 改动。
+  - **Windows x64 Setup**（`385,224,864` bytes，`sha256: 8d014ed3…`）：`verify-windows-package` 353 文件一致（`sourceSha=d1a1d414`，包内 6207 文件）、ISCC 6.7.3 编译成功（CrossOver `tt-inno10`，`/DMyAppVersion=1.5.19`）、打包内 win-x64 `node.exe` 跑 session-sync 测试 17/17、打包内服务端（tt-smoke64、隔离 HOME、`:17898`）冒烟 `serverVersion=1.5.19` + dashboard 200 + 鉴权端点正常；冒烟后整树进程清理干净（含 winedevice/svchost/explorer，Dock 无残留）。Windows 实机仍未验收。
+  - **远端发布**：分支 + 标签 `personal-v1.5.19`（指向 `d1a1d414`）已推送；release 480055479 已公开（gh api POST 建 release，SHA256SUMS 与 DMG 经 uploads.github.com 上传，DMG 服务端 digest `sha256:e1cd6110…` 与本地逐字节一致；Setup 首传落地 starter 态后同名重传顶替——历史配方再次有效）。证据见 `docs/fork/evidence/release-1.5.19.json`。
+- **边界**：对话同步功能面不变（仍只有 codex/zcode/antigravity 三个 adapter）；远端列表标题沿用上传时快照（registry），本机改名后需重新上传才会刷新远端条目名；`conversation_summaries.db` 由运行中的 IDE 持有 WAL，读取失败时静默回退 transcript 推导（老格式下会显示解包后的首条提问而非重命名）；Wine 侧无 Antigravity 数据，标题链路未在 Wine 实测。
 
 ## 本轮：personal-v1.5.18 — ZCode 手动 API Key 入口在"已连接"卡片上可达（2026-12-10，Windows 侧）
 
@@ -117,6 +134,7 @@
 
 | 日期 | 范围 | 结果 |
 |---|---|---|
+| 2026-12-13 | `1.5.19` Antigravity 会话名：合并树全量 `npm test` + 定向 vitest + 全部校验 + 双平台重建冒烟 | Node 4341：4322 过 / 2 既有遗留 / 0 取消；UsageLimitsPanel 69 + SessionSyncPanel 7 = 76/76；校验器与 lint/typecheck/build 全绿；`dotnet test` 186/186；真机 38 个 Antigravity 会话标题全可辨认（0 无标题 / 0 泄漏）；macOS DMG 挂载冒烟 `1.5.19` + Wine win-x64 `node.exe` 17/17 + 打包内服务端隔离冒烟 `1.5.19` |
 | 2026-12-10 | `1.5.18` ZCode 手动 Key 入口：全量 `npm test` + dashboard 全量 vitest + 全部校验 + 双端冒烟 + Windows 实机应用内升级 | Node 4342：4291 过 / 2 既有遗留 / 0 取消 / 49 跳过；dashboard 1416：1410 过 / 6 既有基线；校验器与 lint/typecheck/build 全绿；`dotnet test` 185 过 / 1 跳过；打包内 win-x64 `node.exe` 后端定向 324（322 过 / 2 跳过）+ 服务端隔离冒烟 `1.5.18`；macOS run 48536657758 成功；Windows 实机：更新器下载 → SHA256 校验 → 静默安装 → 自动重启到 1.5.18 |
 | 2026-12-06 | `1.5.17` 今日用量一致化：全量 `npm test` + dashboard 全量 vitest + 全部校验 + 隔离端到端 + 双端冒烟 | Node 4340：4320 过 / 2 既有遗留 / 1 超时取消（单独重跑 3/3）；dashboard 1414：1406 过 / 7 既有基线 + 1 超时抖动（单独重跑 7/7）；校验器与 lint/typecheck/build 全绿；`dotnet test` 186/186；隔离端到端写入后 2–3 秒自动重读；macOS `:17897` 冒烟 `1.5.17` + Wine win-x64 `node.exe` 13/13 |
 | 2026-12-03 | `1.5.16` Antigravity 本地优先回归 + 全部校验 + 双端冒烟 | usage-limits 194/194（新增本地优先 + 套餐名补全 2 项）+ macOS 契约 3/3；copy/locale/ui-hardcode/guardrails/versions/bot-frames/typecheck/lint/build 全绿；真机端到端返回实时 4 窗口；macOS `:17897` 冒烟 `1.5.16` + Wine win-x64 `node.exe` 194/197（1 项为仅真实 Windows 可测探针） |
@@ -128,18 +146,19 @@
 ## 下一步（按优先级）
 
 0. **等用户决定 Antigravity 额度读取路径**（跟进上游改走官方 CLI，或保留现状）；决定后才能确定下一轮集成范围。未获授权前不集成、不构建、不发布。
-1. **MacBook 应用内更新到 `1.5.18`**：Windows 本机已于 2026-12-10 由应用自身的更新器升到 1.5.18；Mac 在应用内点击“检查更新”即可，累积 1.5.15 的 ZCode 手动 API Key、1.5.16 的 Antigravity 实时额度、1.5.17 的今日用量一致化与 1.5.18 的 ZCode Key 入口。Mac 上 ZCode 4.x 的凭证在系统钥匙串里，ZCode 卡片的报错态会直接显示“连接 ZCode Coding Plan”和 Key 输入框；Antigravity 无需任何配置，IDE 运行时菜单栏即显示实时 Cl/Gm 四窗口。
+1. **两台机器应用内更新到 `1.5.19`**：Mac 与 Windows 都在应用内点击"检查更新"——本版累积 1.5.18 的 ZCode Key 入口与本轮的对话同步 Antigravity 会话名修复（列表里能看到重命名后的对话名，跨机迁移可直接辨认）。Windows 本机 1.5.18 已由更新器升级（2026-12-10），再次检查更新即得 1.5.19。
 2. **Windows 实机 GUI 验收**：应用内升级（1.5.17 → 1.5.18）与限额页 ZCode 卡片已于 2026-12-10 留证；托盘菜单、升级时的通知气泡等其余界面交互仍未系统验收。
 3. dashboard/原生端按 M2c/M2d 清单切除残留云 UI（本轮 dashboard 暂取上游终态，云端点 fail-closed）。
 4. M3/M4 剩余（device 过滤、pricing reload 入口已在出货线以 reloadPricing 形式存在，需对齐检查）。
 5. 可选清理（需用户确认后再删）：Windows 本机安装目录里的死文件（嵌套 `EmbeddedServer\EmbeddedServer` 2312 个文件 / 131.5 MB、历史 `main-*.js`），以及仓库里的旧草稿 release `personal-v1.4.17`。两者都不被引用。
 6. 既有测试失败单独处理：Node 两条（`windows-launch-activation`、`windows-server-manager-lifecycle`）与 dashboard 六条，均为 1.5.13 合并遗留。
+7. 下游集成评估候选（2026-12-13 UPSTREAM 条目）：Orca/Antigravity 采集改进（`7a2b2ad4` 等）、UTC 以东 Codex 恢复会话（`e2d9310c`）、macOS 睡眠暂停刷新（`9dfa3c0c`）。
 
 ## 阻塞与依赖用户事项
 
 - 用户决定：Antigravity 额度读取路径是否跟进上游（官方 CLI）。
-- 用户操作：Mac 应用内更新到 `1.5.18`。Windows 本机已是 1.5.18：ZCode 卡片展开后有“使用 API Key”；本机自动读取 ZCode 遗留 Key 目前可用，是否改填专用 Key 由用户决定。
+- 用户操作：Mac / Windows 应用内更新到 `1.5.19`。Windows 本机已是 1.5.18：ZCode 卡片展开后有"使用 API Key"；本机自动读取 ZCode 遗留 Key 目前可用，是否改填专用 Key 由用户决定。
 - 坚果云：Windows 本机的同步正常（升级后首次同步 2026-12-10 20:07 成功）；Mac 端 WebDAV 是否已配置本轮未核实（原记录为待填应用密码）。
-- 未授权项不变：npm、上游写入、Actions 开关（本轮按既有状态派发了个人 macOS 工作流，没有改动任何开关）、手动覆盖安装本机应用（本轮按用户授权，经应用自身的更新器升级）。
+- 未授权项不变：npm、上游写入、Actions 开关、手动覆盖安装本机应用。
 
 

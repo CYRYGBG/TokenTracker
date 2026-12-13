@@ -1,5 +1,19 @@
 # UPSTREAM 跟踪与 Fork 改动地图
 
+## 2026-12-13 发布前复核（personal-v1.5.19，未集成）
+
+开发 1.5.19（Antigravity 对话同步标题修复）前按规范 `git fetch upstream`：upstream/main 由 2026-12-06 复核时的 `c8ec37c7` 前移到 `248d4f2e`，新增 19 个提交（含发布提交 v1.5.43–v1.5.48 与若干功能/修复；其中 v1.5.43–v1.5.45 已被 2026-12-10 条目逐项核对过）。**没有任何提交触及 `src/lib/session-sync/`**（对话同步模块零重叠），与本轮修复无冲突；本轮为聚焦修复不做集成。值得下轮评估时留意的（未评估、仅登记存在）：
+
+| 提交 | 主题 | 初步关系 |
+|---|---|---|
+| `7a2b2ad4` / #1258、`f44588ae`、`353100ad`、`62888ec6`、`f5b49906` | Antigravity/Orca：追踪 Orca 启动的会话；复制会话只计一次；数据库-only 副本继续可读；ledger/cursor 移动保护 | 触及 `rollout.js` 的 Antigravity 采集路径，**与 fork 无冲突**（session-sync 不在改动面），下一轮集成评估的重点候选 |
+| `e2d9310c` / #1256 | UTC 以东时区恢复的 Codex 会话计数 | 采集正确性，下轮评估 |
+| `d3c31e37` / #1262–#1263、`7b41c4c8` | 本地 dashboard 支持自定义回环主机名/别名 | 与 fork 无关的本地服务改进，可选 |
+| `9dfa3c0c`、`62a5d503` / #1265、`aa3ef598` | macOS 睡眠/锁屏时暂停后台刷新；隔离 reset 弹窗 | macOS 常驻能耗方向，下轮评估 |
+| `248d4f2e`、`f09a0562` 等 | 官方云（iPhone 账号、单设备用量、榜单） | fork 已移除官方云，不适用 |
+
+2026-12-05 评估的两项待用户决定事项（Antigravity 额度读取路径、第一批集成范围）仍未决定，均未带入 1.5.19。
+
 ## 2026-12-10 发布前核对（personal-v1.5.18，未集成）
 
 本轮在 Windows 开发机上按规范 `git fetch upstream`：upstream/main 由 2026-12-06 复核时的 `c8ec37c7` 前移到 `9e863dde`（提交信息为 v1.5.45；本地拉到的最新 tag 为 v1.5.44），新增 14 个提交（无 merge），共 101 个文件。区间内没有任何提交涉及 ZCode 额度、`provider-api-key-store.js`、`UsageLimitsPanel.jsx` 或 `usage-limits-provider-specs.js`（已用 `git diff --name-only c8ec37c7 upstream/main` 核对），与本轮"ZCode 手动 API Key 入口在已连接卡片上可达"的修复无关，全部未集成：
