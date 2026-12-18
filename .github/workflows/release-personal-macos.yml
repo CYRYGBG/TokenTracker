@@ -73,6 +73,9 @@ jobs:
       # build-personal-macos.py stages TokenTrackerBar/EmbeddedServer from the
       # repo working tree and then re-copies src/bin/dashboard/dist from the
       # repo, so a fresh dashboard build must land in dashboard/dist first.
+      - name: Install root dependencies
+        run: npm ci --no-audit --no-fund
+
       - name: Install dashboard dependencies
         run: npm ci --prefix dashboard --no-audit --no-fund
 
