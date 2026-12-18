@@ -232,13 +232,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let launchedWithStartupArgument = ProcessInfo.processInfo.arguments.contains("--startup")
         let launchedAfterUpdate = ProcessInfo.processInfo.arguments.contains("--updated")
-        if launchedAfterUpdate || (!silentStart && LoginLaunchPresentationPolicy.shouldOpenDashboardOnLaunch(
+        if launchedAfterUpdate || LoginLaunchPresentationPolicy.shouldOpenDashboardOnLaunch(
             launchAppleEventPresent: launchEvent != nil,
             launchedAsLoginItem: launchedAsLoginItem,
             loginItemRegistered: loginItemRegistered,
             launchedWithStartupArgument: launchedWithStartupArgument,
             launchedAfterUpdate: launchedAfterUpdate
-        )) {
+        ) {
             DashboardPresentationCoordinator.shared.showDashboard()
         }
 
@@ -257,7 +257,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let serverHealthy = await APIClient.shared.checkServerHealth()
                 let isOnline = serverManager.isServerRunning || serverHealthy
                 if isOnline, !backgroundRefreshSuspension.isPaused {
-                    dynamicIslandController.refreshLocalUsage()
                     await viewModel.syncThenLoad()
                 }
                 viewModel.startAutoRefresh()
@@ -444,7 +443,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             defer { if !Task.isCancelled { self.wakeCatchUpTask = nil } }
             await self.serverManager.ensureServerRunning()
             guard !Task.isCancelled, !self.backgroundRefreshSuspension.isPaused else { return }
-            self.dynamicIslandController.refreshLocalUsage()
             await self.viewModel.catchUpAfterWakeOrSessionActive(now: now)
             if !Task.isCancelled { self.lastWakeCatchUpAttemptAt = now }
         }

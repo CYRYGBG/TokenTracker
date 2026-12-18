@@ -178,6 +178,8 @@ final class MenuBarAnimator {
                 return botFrameProvider.frames()?.idle.first ?? idleFrame
             }
             return petFrameProvider.frames(for: PetCharacterStore.shared.character)?.idle.first ?? idleFrame
+        case .none:
+            return fallbackIcon
         }
     }
 

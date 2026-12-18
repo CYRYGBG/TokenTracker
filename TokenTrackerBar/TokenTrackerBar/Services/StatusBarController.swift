@@ -784,50 +784,6 @@ final class StatusBarController: NSObject {
         return (image, imageWidth)
     }
 
-    private func makeDisplayMenuBarImage(icon: NSImage?, textImage: NSImage, textWidth: CGFloat) -> NSImage {
-        if animator?.iconStyle == MenuBarIconStyle.none { return textImage }
-        let iconTrailingPadding: CGFloat = 6
-
-        // Respect the icon's own aspect ratio: Clawd frames are 22×22 but the
-        // runner cat is 28×18 — squeezing it into the square slot distorts it.
-        let iconSize: NSSize = {
-            guard let icon, icon.size.width > 0, icon.size.height > 0 else { return menuBarIconSize }
-            return icon.size
-        }()
-        let iconWidth = iconSize.width
-        let textOriginX = iconWidth + iconTrailingPadding
-        let totalWidth = ceil(textOriginX + textWidth)
-        let imageSize = NSSize(width: totalWidth, height: menuBarHeight)
-
-        let image = NSImage(size: imageSize, flipped: false) { [weak self] _ in
-            guard let self else { return false }
-
-            if let icon {
-                let iconRect = NSRect(
-                    origin: NSPoint(x: 0, y: floor((self.menuBarHeight - iconSize.height) / 2)),
-                    size: iconSize
-                )
-                // Pixel-art frames (cat / pet silhouettes) must not be smoothed.
-                NSGraphicsContext.current?.imageInterpolation = .none
-                // Template icons are black alpha — tint to labelColor for compositing
-                if icon.isTemplate {
-                    icon.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: 1)
-                    NSColor.labelColor.setFill()
-                    iconRect.fill(using: .sourceAtop)
-                } else {
-                    icon.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: 1)
-                }
-                NSGraphicsContext.current?.imageInterpolation = .default
-            }
-
-            textImage.draw(at: NSPoint(x: textOriginX, y: 0), from: .zero, operation: .sourceOver, fraction: 1)
-            return true
-        }
-
-        image.isTemplate = false
-        return image
-    }
-
     private func centeredRect(for string: NSAttributedString, in rect: NSRect) -> NSRect {
         let size = string.size()
         return NSRect(
