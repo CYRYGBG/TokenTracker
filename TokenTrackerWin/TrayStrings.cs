@@ -139,7 +139,6 @@ internal sealed record TrayStrings(
                 "Fermer le tableau de bord",
                 "Synchroniser maintenant",
                 "Lancer au démarrage",
-                "Démarrage silencieux",
                 "Étoile sur GitHub",
                 "Quitter",
                 "Afficher le compagnon de bureau",

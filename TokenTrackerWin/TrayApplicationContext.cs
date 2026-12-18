@@ -266,7 +266,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
             _integrityCheckFailedDuringInstall = true;
             _lastUpdateError = _updateStrings.IntegrityErrorMessage;
             _trayIcon.ShowBalloonTip(8000, _updateStrings.IntegrityErrorTitle,
-                _updateStrings.IntegrityErrorMessage, ToolTipIcon.Warning));
+                _updateStrings.IntegrityErrorMessage, ToolTipIcon.Warning);
+        });
         // Start update work off the WinForms SynchronizationContext: a continuation
         // posted to this control after QuitRequested tears the host down would throw
         // and abort the process mid-update (#1115).
@@ -749,7 +750,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 or UpdateChecker.UpdateState.Installing,
             isSyncing = _isSyncing,
             version = _updateChecker.CurrentVersion,
-            launchedAfterUpdate = _launchedAfterUpdate,
+            launchedAfterUpdate = false,
             // These capabilities are macOS-only. Omitting their controls keeps the
             // Windows settings page focused on features that are actually supported.
             dynamicIslandSupported = false,

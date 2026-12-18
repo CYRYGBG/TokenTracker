@@ -354,12 +354,12 @@ public sealed class UpdateReleaseClientTests
 
         Assert.Equal(UpdateChecker.CheckOutcome.UpdateAvailable, await checker.CheckAsync(silent: false));
         Assert.Equal(UpdateChecker.UpdateState.UpdateAvailable, checker.State);
-        Assert.Equal("1.3.9", checker.LatestVersion);
+        Assert.Equal("99.3.9", checker.LatestVersion);
 
         shouldFail = true;
         Assert.Equal(UpdateChecker.CheckOutcome.Failed, await checker.CheckAsync(silent: false));
         Assert.Equal(UpdateChecker.UpdateState.UpdateAvailable, checker.State);
-        Assert.Equal("1.3.9", checker.LatestVersion);
+        Assert.Equal("99.3.9", checker.LatestVersion);
         Assert.False(quitRequested);
     }
 
