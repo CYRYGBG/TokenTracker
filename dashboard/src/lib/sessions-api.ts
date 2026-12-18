@@ -6,7 +6,7 @@ import { getBrowserTimeZone, getBrowserTimeZoneOffsetMinutes } from "./timezone"
 
 const SLUG = "tokentracker-sessions";
 
-export type SessionSource = "claude" | "codex" | "grok" | "zcode" | "opencode" | "kimi" | "omp" | "dsh" | "pi";
+export type SessionSource = "claude" | "codex" | "grok" | "zcode" | "opencode" | "kimi" | "omp" | "dsh" | "pi" | "antigravity";
 
 export interface SessionPerformance {
   estimated_output_tokens: number;
@@ -122,7 +122,7 @@ export interface SessionRow {
   cost_usd: number;
   cost_source: "provider_reported" | "model_pricing" | "mixed" | null;
   has_allocated_cost?: boolean;
-  usage_precision: "reported" | "reported_incomplete" | "mixed" | "unavailable" | null;
+  usage_precision: "reported" | "reported_incomplete" | "mixed" | "unavailable" | "estimated" | null;
   usage_is_incomplete: boolean;
   cost_is_partial: boolean;
   usage_events: number;
@@ -158,6 +158,8 @@ export interface SessionsResponse {
   facets?: SessionFacets;
   data_health?: Record<string, unknown>;
   provenance?: Record<string, unknown>;
+  stale?: boolean;
+  refreshing?: boolean;
   error?: string;
 }
 
@@ -167,6 +169,7 @@ interface FetchOptions {
   limit?: number;
   refresh?: boolean;
   includeHidden?: boolean;
+  awaitInflight?: boolean;
   includeBuckets?: boolean;
   includeModelDetail?: boolean;
 }
@@ -178,6 +181,7 @@ export async function getSessions(options: FetchOptions = {}): Promise<SessionsR
   if (options.limit) url.searchParams.set("limit", String(options.limit));
   if (options.includeHidden) url.searchParams.set("include_hidden","1");
   if (options.refresh) url.searchParams.set("refresh", "1");
+  if (options.awaitInflight) url.searchParams.set("await_inflight", "1");
   if (options.includeBuckets === false) url.searchParams.set("include_buckets", "0");
   if (options.includeModelDetail === false) url.searchParams.set("include_model_detail", "0");
   if (options.from || options.to) {

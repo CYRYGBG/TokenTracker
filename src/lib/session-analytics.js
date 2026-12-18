@@ -1,6 +1,6 @@
 "use strict";
 const { mergeCostCoverage, normalizeCostCoverage } = require("./cost-provenance");
-const { createBackendResolver, mergeBackendUsage, claudeLines } = require("./claude-backend");
+const { createBackendResolver, mergeBackendUsage, claudeLines, routedBackendParts } = require("./claude-backend");
 
 // Metadata-only session analytics sidecar.
 //
@@ -30,12 +30,13 @@ const fsp = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
 const readline = require("node:readline");
-const { listClaudeProjectFiles, listRolloutFilesDeep, claudeMessageDedupKey, claudeMessageDedupKeys, claudeMessageAlreadySeen, rememberClaudeMessage, normalizeClaudeUsage, readZcodeDbMessages, coerceEpochMs, resolveZcodeInstallPaths, normalizeOpencodeModelFields, normalizeOpencodeTokens, deriveOpencodeMessageFingerprint, resolveDshHomes, extractGrokTurnUsageEvents } = require("./rollout");
+const { listClaudeProjectFiles, listRolloutFilesDeep, claudeMessageDedupKey, claudeMessageDedupKeys, claudeMessageAlreadySeen, rememberClaudeMessage, normalizeClaudeUsage, readZcodeDbMessages, coerceEpochMs, resolveZcodeInstallPaths, normalizeOpencodeModelFields, normalizeOpencodeTokens, deriveOpencodeMessageFingerprint, resolveDshHomes, extractGrokTurnUsageEvents, resolveAntigravityDbPath } = require("./rollout");
 const { parseCodexRolloutFile } = require("./codex-rollout-parser");
 const { computeRowCost, getModelPricingInfo, getPricingRevision } = require("./pricing");
 const { normalizePerformance, mergePerformance, createClaudePerformanceCollector, createCodexPerformanceCollector, createZcodePerformanceCollector } = require("./session-performance");
 const { readSqliteJsonRows, readSqliteJsonRowsAsync } = require("./sqlite-reader");
 const { resolveZcodeNativeDbPath, resolveInstallPaths } = require("./install-resolver");
+const { resolveOpencodeNativeRoots } = require("./opencode-discovery");
 const { readCursorStateSummary } = require("./cursor-store");
 const { USD_TICKS_PER_USD } = require("./grok-usage");
 const wsl = require("./wsl-probe");
@@ -43,6 +44,7 @@ const { discoverKimiWireFiles, kimiSessionDependencies, readKimiSessions } = req
 const { discoverOmpSessionFiles, ompSessionDependencies, readOmpSessions } = require("./omp-session");
 const { discoverPiSessionFiles, piSessionDependencies, piSessionProbe, digestIssues, readPiSessions } = require("./pi-session");
 const { discoverDshSessionFiles, readDshSessions } = require("./dsh-session");
+const { antigravityDependencyKey, antigravityDirectoryKey, antigravitySessionIdentityKey, discoverAntigravitySessions, antigravityPerSessionDependencies, antigravitySessionDependencies, readAntigravitySessions } = require("./antigravity-session");
 const {
   appendUniqueDirs,
   dedupeDirsByRealpath,
@@ -106,13 +108,30 @@ const {
 // their parent session. A new source always takes the next number: bumping the
 // version invalidates every cached row, so one must never be reused.
 // v32 preserves cost coverage and scan evidence; existing derived rows rebuild.
-const SIDECAR_VERSION = 32;
+// v33 keeps the backend each pi turn was routed through on its model row and
+// minute bucket, so a session that reaches one model through Anthropic and
+// GitHub Copilot bills each part by its own rate. Older pi rows carry no
+// backend and must be rescanned to get one.
+const SIDECAR_VERSION = 33;
+// The version before this one, whose rows this version still reads: v33 only
+// added to the row. A rescan after a bump can end incomplete — an unreadable
+// sessions directory, one unreadable transcript — and the fallbacks below
+// then serve what the last complete scan left on disk. Between the bump and
+// the first complete scan those rows are the previous version's, and they
+// are served as they are: the whole inventory at its historical prices beats
+// none, and the rescan is retried until it replaces them. Rows older than
+// that are not read.
+const PREVIOUS_SIDECAR_VERSION = 32;
+const SERVABLE_VERSIONS = new Set([SIDECAR_VERSION, PREVIOUS_SIDECAR_VERSION]);
 // Invalidate only Codex token summaries; other sources keep their cached rows.
 const CODEX_USAGE_VERSION = 1;
 // Invalidate Claude session rows after the usage-aware dedup rule change.
 const CLAUDE_DEDUP_VERSION = 1;
 // #1014: unchanged ZCode databases need one rescan for providerId legacy rows.
 const ZCODE_USAGE_VERSION = 1;
+// Refresh Antigravity without invalidating unrelated session rows.
+const ANTIGRAVITY_SESSION_VERSION = 2;
+const TIMED_SOURCES = new Set(["codex", "claude", "zcode", "dsh"]);
 const EDIT_TOOLS = new Set([
   "apply_patch",
   "edit",
@@ -316,6 +335,13 @@ function sessionModelCost(record, row) {
       return buckets.reduce((sum, bucket) => sum + computeRowCost({ ...bucket, source: "grok" }), 0);
     }
   }
+  // A scoped pi row may only contain timed, unassigned minutes of a model
+  // with routed shares outside the range.
+  if (rowHasRoutedParts(row) || (record.source === "pi" && Array.isArray(record.usage_buckets)
+    && record.usage_buckets.some((bucket) => bucket.model === row.model && bucket.hour_start))) {
+    const fromBuckets = routedSessionModelCost(record, row);
+    if (fromBuckets !== null) return fromBuckets;
+  }
   if (!/gpt-6[.-]2-(?:astra|sol)/i.test(String(row.model))) {
     return computeRowCost({ source: record.source, ...row });
   }
@@ -330,20 +356,96 @@ function sessionModelCost(record, row) {
     hour_start: row.hour_start || row.timestamp || record.started_at || record.ended_at });
 }
 
+// Whether a row carries a router agent's share: one that names a source.
+// The same test as routedBackendParts, spelled out here because this cost
+// function is lifted out of the file and run on its own by a test.
+function rowHasRoutedParts(row) {
+  return Array.isArray(row?.backend_usage) && row.backend_usage.some((part) => typeof part?.source === "string" && part.source);
+}
+
+// Use each minute's time for routed models, including minutes whose backend
+// was not recorded. Those use the session's source and still have a clock.
+function sessionBucketCost(record, bucket, useBucketTime = false) {
+  const timed = useBucketTime || (typeof bucket.source === "string" && bucket.source);
+  return computeRowCost({ source: record.source, ...bucket,
+    ...(timed ? { hour_start: bucket.hour_start || bucket.timestamp } : {}) });
+}
+
+// A routed model row's cost from its minutes, when they account for the whole
+// row; null when they do not, and the row is priced as one lump as before.
+function routedSessionModelCost(record, row) {
+  const buckets = (Array.isArray(record.usage_buckets) ? record.usage_buckets : []).filter((bucket) =>
+    bucket.model === row.model && Number.isFinite(Date.parse(bucket.hour_start || bucket.timestamp)));
+  const complete = buckets.length > 0 && MODEL_USAGE_SUM_FIELDS
+    .filter((field) => field.endsWith("_tokens"))
+    .every((field) => buckets.reduce((sum, bucket) => sum + finite(bucket[field]), 0) === finite(row[field]));
+  if (!complete) return null;
+  return buckets.reduce((sum, bucket) => sum + sessionBucketCost(record, bucket, true), 0);
+}
+
+// What makes two rate cards one card to a reader: the status, where the price
+// comes from, and the rates.
+function rateCardKey(card) {
+  return [card.status, card.source, card.input, card.output, card.cache_read, card.cache_write].join("\0");
+}
+
+// Show a rate card only when it describes every routed share and any
+// unassigned remainder. An entirely Copilot row shows its subscription rate.
+function sessionModelPricing(record, row) {
+  const at = record.started_at || record.ended_at;
+  const card = (source) => getModelPricingInfo(row.model, { ...row, backend_usage: undefined, source, at });
+  const routed = routedBackendParts(row);
+  if (routed.length === 0) {
+    // The row as a whole, gateway parts included: a custom one of those has a
+    // cost nobody knows, and the card says so.
+    return getModelPricingInfo(row.model, { ...row, source: record.source, at });
+  }
+  const carrying = routed.filter((part) => finite(part.total_tokens) > 0);
+  const cards = (carrying.length > 0 ? carrying : routed).map((part) => card(part.source));
+  const attributed = carrying.reduce((sum, part) => sum + finite(part.total_tokens), 0);
+  if (attributed < finite(row.total_tokens)) cards.push(card(record.source));
+  return cards.some((other) => rateCardKey(other) !== rateCardKey(cards[0])) ? null : cards[0];
+}
+
+// Whether tokens of a model row went unpriced. The cost is complete only if
+// every share has a price, each judged by its own source — a few tokens of an
+// unknown model on the API beside a Copilot bulk are still a gap in the
+// estimate. This follows computeRowCost: a share by its own source, what the
+// shares leave over by the record's, and a row without shares as a whole,
+// gateway parts included.
+function sessionRowHasUnpricedUsage(record, row) {
+  if (finite(row.total_tokens) <= 0) return false;
+  const routed = routedBackendParts(row);
+  if (routed.length === 0) return sessionModelPricing(record, row).status === "unpriced";
+  const at = record.started_at || record.ended_at;
+  const priced = (source) => getModelPricingInfo(row.model, { ...row, backend_usage: undefined, source, at }).status !== "unpriced";
+  const attributed = routed.reduce((sum, part) => sum + finite(part.total_tokens), 0);
+  return (attributed < finite(row.total_tokens) && !priced(record.source))
+    || routed.some((part) => finite(part.total_tokens) > 0 && !priced(part.source));
+}
+
+const repricedAtRevision = new WeakMap();
+
 function repriceSessionRecord(record) {
   if (Number.isFinite(record.fork_frozen_cost_usd)) { record.cost_usd = record.fork_frozen_cost_usd; return record; }
-  if (Array.isArray(record.usage_buckets)) {
-    record.usage_buckets = record.usage_buckets.map((bucket) => ({
-      ...bucket, cost_usd: computeRowCost({ source: record.source, ...bucket }),
-    }));
-  }
   const modelUsage = normalizeModelUsageRows(record?.model_usage);
+  const routedModels = new Set(modelUsage.filter(rowHasRoutedParts).map((row) => row.model));
+  if (Array.isArray(record.usage_buckets)) {
+    record.usage_buckets = record.usage_buckets.map((bucket) => {
+      // A date range can contain only unassigned minutes of a routed model.
+      // Carry their pricing time into the scoped model and browser rows.
+      const priced = !bucket.source && routedModels.has(bucket.model)
+        ? { ...bucket, hour_start: bucket.hour_start || bucket.timestamp }
+        : bucket;
+      return { ...priced, cost_usd: sessionBucketCost(record, priced) };
+    });
+  }
   if (modelUsage.length > 0) {
     let hasUnpricedUsage = false;
     for (const row of modelUsage) {
       row.cost_usd = sessionModelCost(record, row);
-      row.pricing = getModelPricingInfo(row.model, { ...row, source: record.source, at: record.started_at || record.ended_at });
-      if (row.total_tokens > 0 && row.pricing.status === "unpriced") hasUnpricedUsage = true;
+      row.pricing = sessionModelPricing(record, row);
+      if (sessionRowHasUnpricedUsage(record, row)) hasUnpricedUsage = true;
     }
     record.model_usage = modelUsage;
     record.model = modelUsage.length > 1 ? "mixed" : modelUsage[0].model;
@@ -381,6 +483,7 @@ function repriceSessionRecord(record) {
     record.cost_is_partial = record.usage_buckets.some((bucket) => bucket.cost_is_partial || bucket.usage_is_incomplete || (normalizeCostCoverage(bucket.cost_coverage)?.missing_events > 0 && getModelPricingInfo(bucket.model, { source: "grok" }).status === "unpriced"));
   }
   record.cost_per_edit = record.edit_turns > 0 ? record.cost_usd / record.edit_turns : null;
+  repricedAtRevision.set(record, getPricingRevision());
   return record;
 }
 
@@ -392,10 +495,14 @@ function repriceSessionRecord(record) {
 // shape may leak into an API response, or the declared type describes a row
 // that does not exist. Densify here, the one point both the by_model
 // aggregation and toSessionBrowserRow() pass through.
+const ZERO_MODEL_USAGE_SUM_FIELDS = Object.freeze(
+  Object.fromEntries(MODEL_USAGE_SUM_FIELDS.map((field) => [field, 0])),
+);
+
 function denseModelUsageRow(overrides = {}) {
   return {
     model: "unknown",
-    ...Object.fromEntries(MODEL_USAGE_SUM_FIELDS.map((field) => [field, 0])),
+    ...ZERO_MODEL_USAGE_SUM_FIELDS,
     selected_models: [],
     reroute_reasons: [],
     model_attribution: "selected",
@@ -407,7 +514,10 @@ function denseModelUsageRow(overrides = {}) {
 
 function modelUsageForAggregation(record) {
   const editTurns = finite(record?.edit_turns);
-  const rows = normalizeModelUsageRows(record?.model_usage);
+  const alreadyPriced =
+    repricedAtRevision.get(record) === getPricingRevision() &&
+    Array.isArray(record?.model_usage);
+  const rows = alreadyPriced ? record.model_usage : normalizeModelUsageRows(record?.model_usage);
   if (rows.length === 0) {
     return [denseModelUsageRow({
       model: normalizeSessionModel(record?.model) || "unknown",
@@ -421,7 +531,7 @@ function modelUsageForAggregation(record) {
   }
   const priced = rows.map((row) => denseModelUsageRow({
     ...row,
-    pricing: getModelPricingInfo(row.model, { ...row, source: record.source, at: record.started_at || record.ended_at }),
+    pricing: alreadyPriced && row.pricing !== undefined ? row.pricing : sessionModelPricing(record, row),
     cost_usd: Number.isFinite(Number(row.cost_usd))
       ? Number(row.cost_usd)
       : sessionModelCost(record, row),
@@ -773,6 +883,7 @@ async function scanClaudeSession(filePath, { trackerDir, legacyOffsets = {} } = 
     })),
     usage_buckets: [...usageBuckets.values()],
     performance: performance.performance,
+    performance_windows: performance.windows,
     ...bounds,
     turns,
     edit_turns: editTurns,
@@ -961,6 +1072,7 @@ async function scanCodexSession(filePath) {
     model_usage: modelUsage,
     usage_buckets: [...usageBuckets.values()],
     performance: performance.performance,
+    performance_windows: performance.windows,
     ...signals.bounds,
     turns: signals.turns || finite(parsed.turnCount),
     edit_turns: signals.editTurns,
@@ -1477,18 +1589,24 @@ async function scanOpencodeSessions(dbPaths) {
 // session browser and the usage card can never drift apart. The per-request
 // signal columns live only in model_usage, so they are read separately and
 // feed performance/counter estimates only, never token totals.
-function zcodeTableColumns(dbPath, table) {
-  // throwOnReadFailure: a missing table answers pragma_table_info with an
-  // empty row set (no error), so the only way to land in the reader's failure
-  // path is a genuinely unreadable db — which must propagate, never read as
-  // "no table" (see the throw in scanZcodeSessions below).
-  const rows = readSqliteJsonRows(dbPath, `SELECT name FROM pragma_table_info('${table}')`, {
+function zcodeTableColumnsMap(dbPath, tables) {
+  const sql = tables
+    .map((table) => `SELECT '${table}' AS table_name, name FROM pragma_table_info('${table}')`)
+    .join(" UNION ALL ");
+  const rows = readSqliteJsonRows(dbPath, sql, {
     label: "ZCode",
     timeout: 10_000,
     maxBuffer: 1024 * 1024,
+    readOnly: true,
     throwOnReadFailure: true,
   });
-  return new Set((Array.isArray(rows) ? rows : []).map((row) => String(row?.name || "")));
+  const map = new Map(tables.map((table) => [table, new Set()]));
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const table = String(row?.table_name || "");
+    const set = map.get(table);
+    if (set) set.add(String(row?.name || ""));
+  }
+  return map;
 }
 
 // Messages from readZcodeDbMessages already carry disjoint opencode-shaped
@@ -1553,7 +1671,8 @@ async function scanZcodeSessions(dbPaths) {
 /** Read metadata and numeric events from one database; real read failures propagate. */
 function readZcodeSessionInputs(dbPath) {
   const options = { label: "ZCode", timeout: 30_000, maxBuffer: 50 * 1024 * 1024, readOnly: true, throwOnReadFailure: true };
-  const sessionColumns = zcodeTableColumns(dbPath, "session");
+  const columnsByTable = zcodeTableColumnsMap(dbPath, ["session", "model_usage", "turn_usage", "tool_usage"]);
+  const sessionColumns = columnsByTable.get("session");
   if (!sessionColumns.has("id")) return { sessionRows: [], messages: [], requestRows: [], turnRows: [], toolRows: [] };
   const optionalColumns = ["parent_id", "directory", "title", "time_created", "time_updated"];
   const selectColumns = ["id", ...optionalColumns.filter((name) => sessionColumns.has(name))];
@@ -1563,8 +1682,8 @@ function readZcodeSessionInputs(dbPath) {
     `SELECT ${selectColumns.join(", ")} FROM session${orderBy}`,
     options,
   );
-  const messages = readZcodeDbMessages(dbPath, { readOnly: true }, { propagateReadFailure: true });
-  const modelUsageColumns = zcodeTableColumns(dbPath, "model_usage");
+  const messages = readZcodeDbMessages(dbPath, { readOnly: true }, { propagateReadFailure: true, usageOnly: true });
+  const modelUsageColumns = columnsByTable.get("model_usage");
   const requestRows = ZCODE_SIGNAL_REQUIRED_COLUMNS.every((name) => modelUsageColumns.has(name))
     ? readSqliteJsonRows(dbPath, `SELECT id, session_id, model_id, status, started_at, output_tokens, duration_ms, time_to_first_token_ms, query_source
        FROM model_usage
@@ -1575,11 +1694,11 @@ function readZcodeSessionInputs(dbPath) {
          AND provider_id NOT LIKE '%google%'
        ORDER BY started_at ASC, id ASC`, options)
     : [];
-  const turnColumns = zcodeTableColumns(dbPath, "turn_usage");
+  const turnColumns = columnsByTable.get("turn_usage");
   const turnRows = turnColumns.has("session_id")
     ? readSqliteJsonRows(dbPath, `SELECT session_id${turnColumns.has("turn_id") ? ", turn_id" : ""} FROM turn_usage`, options)
     : [];
-  const toolColumns = zcodeTableColumns(dbPath, "tool_usage");
+  const toolColumns = columnsByTable.get("tool_usage");
   const toolRows = ["session_id", "tool_name", "turn_id"].every((name) => toolColumns.has(name))
     ? readSqliteJsonRows(dbPath, "SELECT session_id, turn_id, tool_name FROM tool_usage", options)
     : [];
@@ -1691,6 +1810,7 @@ function buildZcodeSessionRecords(inputs, displayPath) {
       model: normalizeSessionModel(row.model_id) || "unknown",
       outputTokens: finite(row.output_tokens),
       durationMs: finite(row.duration_ms),
+      end: requestStartMs > 0 ? requestStartMs + finite(row.duration_ms) : null,
       timeToFirstTokenMs: typeof row.time_to_first_token_ms === "number" ? row.time_to_first_token_ms : undefined,
     });
   }
@@ -1858,6 +1978,7 @@ function buildZcodeSessionRecords(inputs, displayPath) {
       error_count: signals ? signals.errorCount : 0,
       compaction_count: signals ? signals.compactionCount : 0,
       performance: finished.performance,
+      performance_windows: finished.windows,
       provenance: {
         source: "local-session-log",
         confidence: "observed",
@@ -2124,6 +2245,36 @@ function defineSkippedFileCount(rows, skippedFiles) {
   return rows;
 }
 
+async function scanAntigravitySessions(files, { requiredAntigravityDatabases = [], previousAntigravityRows = [], hasObservedDatabaseTracking = false } = {}) {
+  files = Array.isArray(files) ? files : [files];
+  const requiredDatabases = [...requiredAntigravityDatabases];
+  // Migrate dependency knowledge from sidecars written before explicit tracking.
+  if (!hasObservedDatabaseTracking) {
+    for (const db of antigravitySessionDependencies(files).filter((file) => file.endsWith(".db"))) {
+      if (previousAntigravityRows.some((row) => row.source === "antigravity"
+        && row.session_id === path.basename(db, ".db")
+        && row.antigravity_variant === path.basename(path.dirname(path.dirname(db)))
+        && ["reported", "mixed"].includes(row.usage_precision))) requiredDatabases.push(db);
+    }
+  }
+  const rows = await readAntigravitySessions(files, { requiredDatabases });
+  return rows.map((rawRow) => {
+    const { identity, files: dependencies, title, ...row } = rawRow;
+    const record = finalizeRecord({
+      ...row, title: cleanSessionTitle(title), version: SIDECAR_VERSION, source: "antigravity",
+      session_hash: sessionHash("antigravity", identity),
+      project_key: projectKey(row.project_ref, dependencies[0]), ...sessionStorageUsage(dependencies),
+    });
+    if (rawRow._source_file) {
+      Object.defineProperty(record, "_source_file", { value: rawRow._source_file, enumerable: false });
+    }
+    if (Array.isArray(rawRow._fallback_deps)) {
+      Object.defineProperty(record, "_fallback_deps", { value: rawRow._fallback_deps, enumerable: false });
+    }
+    return record;
+  });
+}
+
 async function scanDshSession(filePath) {
   const rows = await scanDshSessions([filePath]);
   return rows[0] || null;
@@ -2205,12 +2356,32 @@ async function discoverSessionFiles(home, env = process.env, deps = {}) {
     wslValue: zcodeWslDbPath,
   }, env, { platform: zcodePlatform, cursors });
   const zcode = [...new Set(Object.values(zcodePaths).filter(Boolean))];
-  const opencodeNativeDir = env.OPENCODE_HOME || path.join(env.XDG_DATA_HOME || path.join(home, ".local", "share"), "opencode");
+  const opencodeNative = resolveOpencodeNativeRoots({
+    home,
+    env,
+    platform: zcodePlatform,
+    allowHomeFallback: false,
+  });
   const opencodeWslDir = zcodePlatform === "win32" && zcodeProbeWsl && wsl.shouldProbeWsl(env)
     ? (deps.discoverWslHome || wsl.discoverWslHome)(".local/share/opencode", { env }) : null;
-  const opencodePaths = resolveInstallPaths({ nativeValue: opencodeNativeDir, wslValue: opencodeWslDir }, env, { platform: zcodePlatform });
-  const opencode = [...new Set(Object.values(opencodePaths).filter(Boolean)
-    .map((dir) => path.join(dir, "opencode.db")).filter((dbPath) => fs.existsSync(dbPath)))];
+  const opencodePaths = resolveInstallPaths({ nativeValue: opencodeNative.primary, wslValue: opencodeWslDir }, env, { platform: zcodePlatform });
+  const probeNativeOpencode = zcodePlatform !== "win32" || wsl.shouldProbeNative(env);
+  const opencodeDirs = [
+    ...(opencodePaths.native ? [opencodePaths.native] : []),
+    ...(probeNativeOpencode ? opencodeNative.extra : []),
+    ...(opencodePaths.wsl ? [opencodePaths.wsl] : []),
+  ];
+  const seenOpencodeDbs = new Set();
+  const opencode = [];
+  for (const dir of opencodeDirs) {
+    const dbPath = path.join(dir, "opencode.db");
+    if (!fs.existsSync(dbPath)) continue;
+    let realKey;
+    try { realKey = fs.realpathSync(dbPath); } catch { realKey = path.resolve(dbPath); }
+    if (seenOpencodeDbs.has(realKey)) continue;
+    seenOpencodeDbs.add(realKey);
+    opencode.push(dbPath);
+  }
   // DeepSeek Harness keeps one directory per session under ~/.dsh/sessions.
   // Reuse the hourly reader's resolver so the Usage and Sessions views always
   // agree: an explicit TOKENTRACKER_DSH_HOME/$DSH_HOME replaces the home
@@ -2249,7 +2420,14 @@ async function discoverSessionFiles(home, env = process.env, deps = {}) {
     ? { ...env, HOME: home }
     : { HOME: home, TOKENTRACKER_PI_AGENT_DIR: path.join(home, ".pi", "agent") };
   const pi = discoverPiSessionFiles(piEnv, incomplete);
-  return { claude, codex: groupCodexFiles([...codex, ...archived]), grok, zcode, opencode, kimi, omp, dsh, pi, incomplete };
+  const geminiNative = usingMachineHome && env.GEMINI_HOME || path.join(home, ".gemini");
+  const geminiWsl = zcodePlatform === "win32" && zcodeProbeWsl && wsl.shouldProbeWsl(env)
+    ? (deps.discoverWslHome || wsl.discoverWslHome)(".gemini", { env }) : null;
+  const geminiPaths = resolveInstallPaths({ nativeValue: geminiNative, wslValue: geminiWsl }, env, { platform: zcodePlatform });
+  const antigravity = await discoverAntigravitySessions(
+    dedupeDirsByRealpath(Object.values(geminiPaths).filter(Boolean)), incomplete,
+    deps.knownAntigravityFiles);
+  return { claude, codex: groupCodexFiles([...codex, ...archived]), grok, zcode, opencode, kimi, omp, dsh, pi, antigravity, incomplete };
 }
 
 // Warn once per unreadable directory per process: the dashboard polls this
@@ -2265,18 +2443,41 @@ function warnIncompleteDiscovery(incomplete) {
   }
 }
 
-function filesSignature(files) {
+function snapshotFileStatLine(filePath) {
+  try {
+    const stat = fs.statSync(filePath);
+    // An empty 0-byte SQLite -wal file holds zero frames and is semantically
+    // identical to a missing -wal; readers/checkpoints on Windows can refresh
+    // a 0-byte -wal's mtime/ctime without writing any data.
+    if (filePath.endsWith("-wal") && stat.size === 0) return null;
+    // Keep this in sync with sessionFileStatKey(): a size+mtime-only hash
+    // misses rewrites that preserve both (backup restore, mtime-preserving
+    // editors, atomic replace with identical size), while ctime changes.
+    return `${filePath}\0${stat.size}\0${stat.mtimeMs}\0${stat.ctimeMs}\n`;
+  } catch {
+    return null;
+  }
+}
+
+function filesSignature(files, statSnapshot = null) {
   const hash = crypto.createHash("sha256");
   for (const filePath of files) {
-    try {
-      const stat = fs.statSync(filePath);
-      // Keep this in sync with sessionFileStatKey(): a size+mtime-only hash
-      // misses rewrites that preserve both (backup restore, mtime-preserving
-      // editors, atomic replace with identical size), while ctime changes.
-      hash.update(`${filePath}\0${stat.size}\0${stat.mtimeMs}\0${stat.ctimeMs}\n`);
-    } catch { /* vanished during discovery */ }
+    const line = statSnapshot
+      ? (statSnapshot.get(filePath) || null)
+      : snapshotFileStatLine(filePath);
+    if (line) hash.update(line);
   }
   return hash.digest("hex");
+}
+
+function sqliteWalStatKey(walPath) {
+  try {
+    const stat = fs.statSync(walPath);
+    if (stat.size === 0) return "empty";
+    return `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+  } catch {
+    return "empty";
+  }
 }
 
 function sessionFileCacheKey(source, filePath) {
@@ -2342,7 +2543,14 @@ function loadCodexTitleIndex(filePath) {
 // visible after the next refresh instead of leaving a stale title indefinitely.
 // Grok titles live in sibling summary.json (and signals can change without
 // touching updates.jsonl on some partial flushes).
+function antigravityPerSessionStatKey(filePath, fallbackDeps = [], statSnapshot = null) {
+  const hasPrimary = statSnapshot ? Boolean(statSnapshot.get(filePath)) : Boolean(sessionFileStatKey(filePath));
+  if (!hasPrimary) return null;
+  return `v${ANTIGRAVITY_SESSION_VERSION}:${filesSignature(antigravityPerSessionDependencies(filePath, fallbackDeps), statSnapshot)}`;
+}
+
 function analyticsEntryStatKey(source, filePath) {
+  if (source === "antigravity") return "v" + ANTIGRAVITY_SESSION_VERSION + ":" + filesSignature(antigravitySessionDependencies([filePath].flat()));
   const filePaths = (Array.isArray(filePath) ? filePath : [filePath]).filter(Boolean);
   const sessionStats = filePaths.map((value) => sessionFileStatKey(value) || "missing");
   if (sessionStats.every((value) => value === "missing")) return null;
@@ -2380,9 +2588,10 @@ function analyticsEntryStatKey(source, filePath) {
   }
   if (source === "zcode" || source === "opencode") {
     // A WAL-mode db can absorb writes without touching the main file's mtime,
-    // so the sidecar files are part of the db's identity for cache checks.
-    return `${sessionStat}${source === "zcode" ? `|usage-version:${ZCODE_USAGE_VERSION}` : ""}|sidecars:${filePaths.map((filePath) =>
-      `wal:${sessionFileStatKey(`${filePath}-wal`) || "missing"}|shm:${sessionFileStatKey(`${filePath}-shm`) || "missing"}`).join("|")}`;
+    // so non-empty -wal sidecars are part of the db's identity. Omit -shm:
+    // read-only connections update shared-memory read marks on open, which
+    // would otherwise self-invalidate the cache on every read.
+    return `${sessionStat}${source === "zcode" ? `|usage-version:${ZCODE_USAGE_VERSION}` : ""}|sidecars:${filePaths.map((fp) => `wal:${sqliteWalStatKey(`${fp}-wal`)}`).join("|")}`;
   }
   return sessionStat;
 }
@@ -2402,9 +2611,16 @@ function readSidecar(sidecarPath) {
     // replacement between the two operations cannot mix identities.
     fd = fs.openSync(sidecarPath, "r");
     const stat = fs.fstatSync(fd);
-    const cacheKey = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}:${getPricingRevision()}`;
+    const pricingRevision = getPricingRevision();
+    const cacheKey = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}:${pricingRevision}`;
     const cached = sidecarReadCache.get(sidecarPath);
-    if (cached?.key === cacheKey) return cached.rows.map((row) => ({ ...row }));
+    if (cached?.key === cacheKey) {
+      return cached.rows.map((row) => {
+        const copy = { ...row };
+        repricedAtRevision.set(copy, pricingRevision);
+        return copy;
+      });
+    }
     const rows = fs.readFileSync(fd, "utf8")
       .split("\n")
       .filter(Boolean)
@@ -2462,6 +2678,8 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
   const retryDshScan = fs.existsSync(incompleteDshPath);
   const incompletePiPath = `${metaPath}.pi-incomplete`;
   const retryPiScan = fs.existsSync(incompletePiPath);
+  const incompleteAntigravityPath = `${metaPath}.antigravity-incomplete`;
+  const retryAntigravityScan = fs.existsSync(incompleteAntigravityPath);
   let provenanceMeta = null;
   try { provenanceMeta = JSON.parse(fs.readFileSync(metaPath, "utf8")); } catch { /* first scan */ }
   let previousMeta = null;
@@ -2473,7 +2691,8 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
         // `recheck` deliberately skips the TTL so Refresh always re-walks the
         // directories; the per-file stat reuse below still avoids re-parsing.
         !recheck &&
-        !retryZcodeScan && !retryOpencodeScan && !retryKimiScan && !retryOmpScan && !retryDshScan && !retryPiScan && previousMeta.version === SIDECAR_VERSION && previousMeta.codex_usage_version === CODEX_USAGE_VERSION && previousMeta.zcode_usage_version === ZCODE_USAGE_VERSION && previousMeta.claude_dedup_version === CLAUDE_DEDUP_VERSION &&
+        Boolean(previousMeta.signature) &&
+        !retryZcodeScan && !retryOpencodeScan && !retryKimiScan && !retryOmpScan && !retryDshScan && !retryPiScan && !retryAntigravityScan && previousMeta.version === SIDECAR_VERSION && previousMeta.codex_usage_version === CODEX_USAGE_VERSION && previousMeta.zcode_usage_version === ZCODE_USAGE_VERSION && previousMeta.claude_dedup_version === CLAUDE_DEDUP_VERSION && previousMeta.antigravity_session_version === ANTIGRAVITY_SESSION_VERSION && previousMeta.performance_windows === 1 &&
         Number.isFinite(checkedAt) &&
         Date.now() - checkedAt < Math.max(0, Number(cacheTtlMs) || 0)
       ) {
@@ -2481,16 +2700,21 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
       }
     } catch { /* first run */ }
   }
-  const discovered = await discoverSessionFiles(home);
+  // Force bypasses cached rows, but must retain knowledge of tracked installs.
+  const knownAntigravityFiles = Array.isArray(provenanceMeta?.antigravity_files)
+    ? provenanceMeta.antigravity_files.filter((filePath) => typeof filePath === "string") : [];
+  const discovered = await discoverSessionFiles(home, process.env, { knownAntigravityFiles });
   // Incomplete discovery (an unreadable projects/ or sessions/ dir): never let
   // a partial inventory replace a complete snapshot. Serve the last complete
-  // sidecar when there is one; otherwise build from what is readable but do
-  // not persist it, so the next refresh tries again.
+  // sidecar when there is one — the previous version's too, right after a
+  // version bump and until a complete scan of this one replaces it; otherwise
+  // build from what is readable but do not persist it, so the next refresh
+  // tries again.
   const incompleteDirs = Array.isArray(discovered.incomplete) ? discovered.incomplete : [];
   if (incompleteDirs.length > 0) {
     warnIncompleteDiscovery(incompleteDirs);
-    if (!force && previousMeta?.version === SIDECAR_VERSION) {
-      const cached = readSidecarWithMeta(sidecarPath, previousMeta);
+    if (SERVABLE_VERSIONS.has(provenanceMeta?.version) && (!force || incompleteDirs.some((entry) => entry.error === "ANTIGRAVITY_INVENTORY_INCOMPLETE"))) {
+      const cached = readSidecarWithMeta(sidecarPath, provenanceMeta);
       Object.defineProperty(cached, "incompleteDirs", { value: incompleteDirs, enumerable: false });
       return cached;
     }
@@ -2508,13 +2732,14 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
     ...discovered.omp,
     ...ompSessionDependencies(discovered.omp),
     ...discovered.pi,
+    ...antigravitySessionDependencies(discovered.antigravity),
     ...piSessionDependencies(discovered.pi),
     ...discovered.dsh,
     ...discovered.grok,
     ...discovered.grok.map(grokSummaryPathFor),
     ...discovered.grok.map(grokSignalsPathFor),
-    // db + its WAL sidecars: the trio is one logical file for change detection.
-    ...[...(discovered.zcode || []), ...(discovered.opencode || [])].flatMap((dbPath) => [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]),
+    // db + its WAL sidecar (omit -shm, which read-only SQLite opens mutate).
+    ...[...(discovered.zcode || []), ...(discovered.opencode || [])].flatMap((dbPath) => [dbPath, `${dbPath}-wal`]),
   ]);
   // The signature covers every discovered file's stat key, so an identical
   // signature proves the cached rows are current — refresh included. The one
@@ -2522,7 +2747,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
   // transcript, so a transient read/parse failure can recover without waiting
   // for the file itself to change.
   const retrySkippedOnRecheck = recheck && Number(previousMeta?.skipped_files) > 0;
-  if (!force && !retrySkippedOnRecheck && !retryZcodeScan && !retryOpencodeScan && !retryKimiScan && !retryOmpScan && !retryDshScan && !retryPiScan && previousMeta?.version === SIDECAR_VERSION && previousMeta.codex_usage_version === CODEX_USAGE_VERSION && previousMeta.zcode_usage_version === ZCODE_USAGE_VERSION && previousMeta.claude_dedup_version === CLAUDE_DEDUP_VERSION && previousMeta.signature === signature) {
+  if (!force && !retrySkippedOnRecheck && !retryZcodeScan && !retryOpencodeScan && !retryKimiScan && !retryOmpScan && !retryDshScan && !retryPiScan && !retryAntigravityScan && previousMeta?.version === SIDECAR_VERSION && previousMeta.codex_usage_version === CODEX_USAGE_VERSION && previousMeta.zcode_usage_version === ZCODE_USAGE_VERSION && previousMeta.claude_dedup_version === CLAUDE_DEDUP_VERSION && previousMeta.antigravity_session_version === ANTIGRAVITY_SESSION_VERSION && previousMeta.performance_windows === 1 && previousMeta.signature === signature) {
     const cached = readSidecarWithMeta(sidecarPath, previousMeta);
     // A missing/corrupt sidecar reads as an empty list. The source signature
     // can still match, so only an explicit refresh used to notice the loss;
@@ -2554,6 +2779,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
     ...(discovered.omp.length ? [{ source: "omp", filePath: discovered.omp, scan: scanOmpSessions }] : []),
     ...(discovered.dsh.length ? [{ source: "dsh", filePath: discovered.dsh, scan: scanDshSessions }] : []),
     ...(discovered.pi.length ? [{ source: "pi", filePath: discovered.pi, scan: scanPiSessions }] : []),
+    ...(discovered.antigravity.length ? [{ source: "antigravity", filePath: discovered.antigravity, scan: scanAntigravitySessions }] : []),
   ];
   // Files we could not turn into a row (permission denied, half-written line,
   // vanished mid-scan). Swallowing these silently made sessions disappear with
@@ -2567,11 +2793,144 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
   let incompleteOmpScan = false;
   let incompleteDshScan = false;
   let incompletePiScan = false;
+  let incompleteAntigravityScan = false;
+  let unstableAntigravityFiles = false;
+  let scannedEntriesSinceYield = 0;
   for (const entry of entries) {
     const health = sourceHealth[entry.source] ||= { status: "unknown", discovered_units: 0, failed_units: 0 };
     health.discovered_units += 1;
     health.status = "observed";
     const cacheKey = sessionFileCacheKey(entry.source, entry.filePath);
+
+    if (entry.source === "antigravity") {
+      const rawAntigravityFiles = Array.isArray(entry.filePath) ? entry.filePath : [entry.filePath];
+      const sortedAntigravityFiles = [...new Set(rawAntigravityFiles)].sort();
+      // Match full-scan path precedence before splitting cached vs scanned files
+      // so an earlier-sorting mirror always wins for each variant:session_id.
+      const antigravityFiles = [];
+      const seenIdentityKeys = new Set();
+      for (const file of sortedAntigravityFiles) {
+        let idKey = null;
+        try {
+          idKey = antigravitySessionIdentityKey(file);
+        } catch {
+          antigravityFiles.push(file);
+          continue;
+        }
+        if (seenIdentityKeys.has(idKey)) continue;
+        seenIdentityKeys.add(idKey);
+        antigravityFiles.push(file);
+      }
+      const needsTimings = TIMED_SOURCES.has("antigravity") && previousMeta?.performance_windows !== 1;
+      const canReusePerSession = !force && !needsTimings && !retryAntigravityScan
+        && previousMeta?.version === SIDECAR_VERSION
+        && previousMeta?.antigravity_session_version === ANTIGRAVITY_SESSION_VERSION;
+      const hasObservedDbTracking = Array.isArray(provenanceMeta?.antigravity_observed_databases);
+      const requiredObsDbSet = new Set(provenanceMeta?.antigravity_observed_databases || []);
+      const prevAntigravityRows = previousRows.filter((row) => row?.source === "antigravity");
+      const prevReportedKeys = new Set();
+      if (!hasObservedDbTracking) {
+        for (const prevRow of prevAntigravityRows) {
+          if (["reported", "mixed"].includes(prevRow.usage_precision) && prevRow.session_id && prevRow.antigravity_variant) {
+            prevReportedKeys.add(`${prevRow.antigravity_variant}:${prevRow.session_id}`);
+          }
+        }
+      }
+      const reusedRows = [];
+      const reusedMetaByKey = new Map();
+      const changedFiles = [];
+      for (const file of antigravityFiles) {
+        const perFileCacheKey = sessionFileCacheKey("antigravity", file);
+        const prevMeta = previousFiles[perFileCacheKey];
+        const cachedRow = prevMeta ? previousRowsByFile.get(perFileCacheKey) : null;
+        const db = resolveAntigravityDbPath(file);
+        const dbRequiredAndMissing = Boolean(db) && !fs.existsSync(db) && (
+          requiredObsDbSet.has(db) ||
+          requiredObsDbSet.has(antigravityDependencyKey(db)) ||
+          (!hasObservedDbTracking && cachedRow && prevReportedKeys.has(`${cachedRow.antigravity_variant}:${cachedRow.session_id}`))
+        );
+        const fallbackDeps = Array.isArray(prevMeta?.fallback_deps) ? prevMeta.fallback_deps : [];
+        const expectedStatKey = prevMeta ? antigravityPerSessionStatKey(file, fallbackDeps) : null;
+        if (
+          canReusePerSession &&
+          !dbRequiredAndMissing &&
+          prevMeta &&
+          expectedStatKey &&
+          prevMeta.stat_key === expectedStatKey &&
+          cachedRow
+        ) {
+          reusedRows.push(cachedRow);
+          reusedMetaByKey.set(perFileCacheKey, prevMeta);
+        } else {
+          changedFiles.push(file);
+        }
+      }
+      let scannedRows = [];
+      let antigravityFailed = false;
+      const preScanStatSnapshot = new Map();
+      if (changedFiles.length > 0) {
+        for (const depPath of antigravitySessionDependencies(changedFiles)) {
+          preScanStatSnapshot.set(depPath, snapshotFileStatLine(depPath));
+        }
+        try {
+          const scanned = await entry.scan(changedFiles, {
+            trackerDir: path.dirname(sidecarPath),
+            legacyOffsets: {},
+            requiredAntigravityDatabases: provenanceMeta?.antigravity_observed_databases || [],
+            previousAntigravityRows: prevAntigravityRows.length ? prevAntigravityRows : readSidecar(sidecarPath),
+            hasObservedDatabaseTracking: hasObservedDbTracking,
+          });
+          scannedRows = Array.isArray(scanned) ? scanned.filter(Boolean) : (scanned ? [scanned] : []);
+        } catch (error) {
+          antigravityFailed = true;
+          health.failed_units += 1;
+          skippedFiles += 1;
+          incompleteAntigravityScan = true;
+          if (!process.env.NODE_TEST_CONTEXT) {
+            console.warn(`[session-analytics] skipped antigravity session file: ${error?.message || error}`);
+          }
+        }
+      }
+      if (!antigravityFailed) {
+        const currentPricingRev = getPricingRevision();
+        const seenAntigravityHashes = new Set();
+        for (const row of reusedRows) {
+          if (seenAntigravityHashes.has(row.session_hash)) continue;
+          seenAntigravityHashes.add(row.session_hash);
+          if (repricedAtRevision.get(row) !== currentPricingRev) repriceSessionRecord(row);
+          const perFileCacheKey = row._cache_key;
+          if (reusedMetaByKey.has(perFileCacheKey)) {
+            nextFiles[perFileCacheKey] = reusedMetaByKey.get(perFileCacheKey);
+          }
+          sessions.push(row);
+        }
+        for (const row of scannedRows) {
+          if (seenAntigravityHashes.has(row.session_hash)) continue;
+          seenAntigravityHashes.add(row.session_hash);
+          if (repricedAtRevision.get(row) !== currentPricingRev) repriceSessionRecord(row);
+          const sourceFile = row._source_file;
+          const fallbackDeps = Array.isArray(row._fallback_deps) ? row._fallback_deps : [];
+          const perFileCacheKey = sourceFile
+            ? sessionFileCacheKey("antigravity", sourceFile)
+            : `${cacheKey}#${sessionHash("antigravity", row.session_id || row.session_hash)}`;
+          row._cache_key = perFileCacheKey;
+          if (sourceFile) {
+            const preStatKey = antigravityPerSessionStatKey(sourceFile, fallbackDeps, preScanStatSnapshot);
+            const postStatKey = antigravityPerSessionStatKey(sourceFile, fallbackDeps);
+            if (preStatKey && postStatKey && preStatKey === postStatKey) {
+              nextFiles[perFileCacheKey] = fallbackDeps.length
+                ? { stat_key: postStatKey, fallback_deps: fallbackDeps }
+                : { stat_key: postStatKey };
+            } else {
+              unstableAntigravityFiles = true;
+            }
+          }
+          sessions.push(row);
+        }
+      }
+      continue;
+    }
+
     const statKey = analyticsEntryStatKey(entry.source, entry.filePath);
     if (!statKey) {
       health.failed_units += 1;
@@ -2586,7 +2945,8 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
       continue;
     }
     let rows = null;
-    if (!force && !(entry.source === "codex" && previousMeta?.codex_usage_version !== CODEX_USAGE_VERSION) && !(entry.source === "claude" && previousMeta?.claude_dedup_version !== CLAUDE_DEDUP_VERSION) && !(entry.source === "zcode" && retryZcodeScan) && !(entry.source === "opencode" && retryOpencodeScan) && !(entry.source === "kimi" && retryKimiScan) && !(entry.source === "omp" && retryOmpScan) && !(entry.source === "dsh" && retryDshScan) && !(entry.source === "pi" && retryPiScan) && previousFiles[cacheKey]?.stat_key === statKey) {
+    const needsTimings = TIMED_SOURCES.has(entry.source) && previousMeta?.performance_windows !== 1;
+    if (!force && !needsTimings && !(entry.source === "codex" && previousMeta?.codex_usage_version !== CODEX_USAGE_VERSION) && !(entry.source === "claude" && previousMeta?.claude_dedup_version !== CLAUDE_DEDUP_VERSION) && !(entry.source === "zcode" && retryZcodeScan) && !(entry.source === "opencode" && retryOpencodeScan) && !(entry.source === "kimi" && retryKimiScan) && !(entry.source === "omp" && retryOmpScan) && !(entry.source === "dsh" && retryDshScan) && !(entry.source === "pi" && retryPiScan) && previousFiles[cacheKey]?.stat_key === statKey) {
       if (entry.source === "zcode" || entry.source === "opencode" || entry.source === "kimi" || entry.source === "omp" || entry.source === "dsh" || entry.source === "pi") {
         // One db scans to many cached rows; recover them all from the previous
         // pass. An empty recovery means the sidecar lost its rows — rescan.
@@ -2598,6 +2958,10 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
       }
     }
     if (!rows) {
+      if (scannedEntriesSinceYield > 0 && scannedEntriesSinceYield % 64 === 0) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      scannedEntriesSinceYield += 1;
       try {
         const legacyOffsets = {};
         if (entry.source === "claude") {
@@ -2636,8 +3000,9 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
         rows = [];
       }
     }
+    const currentPricingRev = getPricingRevision();
     for (const row of rows) {
-      repriceSessionRecord(row);
+      if (repricedAtRevision.get(row) !== currentPricingRev) repriceSessionRecord(row);
       // A one-way file hash enables incremental reuse without persisting or
       // exposing the user's local session path. ZCode's rows all share one db,
       // so key each by the db path plus its session id; a bare session id as a
@@ -2656,20 +3021,20 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
     // complete rows even on a forced refresh; skippedFiles still reports that
     // these rows could not be refreshed. Older cache schemas must be rebuilt.
     sessions.push(...readSidecar(sidecarPath).filter((row) =>
-      row.source === "zcode" && row.version === SIDECAR_VERSION));
+      row.source === "zcode" && SERVABLE_VERSIONS.has(row.version)));
   }
   if (incompleteOpencodeScan) {
     await writeAtomic(incompleteOpencodePath, "1\n");
     sessions.push(...readSidecar(sidecarPath).filter((row) =>
-      row.source === "opencode" && row.version === SIDECAR_VERSION));
+      row.source === "opencode" && SERVABLE_VERSIONS.has(row.version)));
   }
   if (incompleteKimiScan) {
     await writeAtomic(incompleteKimiPath, "1\n");
-    sessions.push(...readSidecar(sidecarPath).filter((row) => row.source === "kimi" && row.version === SIDECAR_VERSION));
+    sessions.push(...readSidecar(sidecarPath).filter((row) => row.source === "kimi" && SERVABLE_VERSIONS.has(row.version)));
   }
   if (incompleteOmpScan) {
     await writeAtomic(incompleteOmpPath, "1\n");
-    sessions.push(...readSidecar(sidecarPath).filter((row) => row.source === "omp" && row.version === SIDECAR_VERSION));
+    sessions.push(...readSidecar(sidecarPath).filter((row) => row.source === "omp" && SERVABLE_VERSIONS.has(row.version)));
   }
   if (incompletePiScan) {
     await writeAtomic(incompletePiPath, "1\n");
@@ -2677,7 +3042,12 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
     // whole inventory: keep the last complete batch rather than mixing partial
     // re-attribution with cached rows.
     sessions.push(...readSidecar(sidecarPath).filter((row) =>
-      row.source === "pi" && row.version === SIDECAR_VERSION));
+      row.source === "pi" && SERVABLE_VERSIONS.has(row.version)));
+  }
+  if (incompleteAntigravityScan) {
+    await writeAtomic(incompleteAntigravityPath, "1\n");
+    sessions.push(...readSidecar(sidecarPath).filter((row) =>
+      row.source === "antigravity" && SERVABLE_VERSIONS.has(row.version)));
   }
   if (incompleteDshScan) {
     await writeAtomic(incompleteDshPath, "1\n");
@@ -2685,12 +3055,12 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
     // claim an unreadable parent's events, so retain the complete batch rather
     // than combining newly attributed rows with the parent's cached usage.
     sessions.push(...readSidecar(sidecarPath).filter((row) =>
-      row.source === "dsh" && row.version === SIDECAR_VERSION));
+      row.source === "dsh" && SERVABLE_VERSIONS.has(row.version)));
   }
   sessions.sort((a, b) => String(b.ended_at || "").localeCompare(String(a.ended_at || "")));
   // A failed database scan is an incomplete inventory. Keep the last complete
   // snapshot and signature so an unchanged database is retried next build.
-  if (incompleteDirs.length === 0 && !incompleteZcodeScan && !incompleteOpencodeScan && !incompleteKimiScan && !incompleteOmpScan && !incompleteDshScan && !incompletePiScan) {
+  if (incompleteDirs.length === 0 && !incompleteZcodeScan && !incompleteOpencodeScan && !incompleteKimiScan && !incompleteOmpScan && !incompleteDshScan && !incompletePiScan && !incompleteAntigravityScan) {
     const content = sessions.map(serializeSessionRecord).join("\n") + (sessions.length ? "\n" : "");
     await writeAtomic(sidecarPath, content);
     const generatedAt = new Date().toISOString();
@@ -2699,7 +3069,15 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
       codex_usage_version: CODEX_USAGE_VERSION,
       zcode_usage_version: ZCODE_USAGE_VERSION,
       claude_dedup_version: CLAUDE_DEDUP_VERSION,
-      signature,
+      antigravity_session_version: ANTIGRAVITY_SESSION_VERSION,
+      performance_windows: 1,
+      antigravity_files: [...new Set(discovered.antigravity.map(antigravityDirectoryKey))],
+      antigravity_observed_databases: [...new Set([
+        ...(provenanceMeta?.antigravity_observed_databases || []),
+        ...antigravitySessionDependencies(discovered.antigravity)
+          .filter((file) => file.endsWith(".db") && fs.existsSync(file)).map(antigravityDependencyKey),
+      ])],
+      signature: unstableAntigravityFiles ? "" : signature,
       generated_at: generatedAt,
       checked_at: generatedAt,
       skipped_files: skippedFiles,
@@ -2712,6 +3090,7 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
     await fsp.rm(incompleteOmpPath, { force: true });
     await fsp.rm(incompleteDshPath, { force: true });
     await fsp.rm(incompletePiPath, { force: true });
+    await fsp.rm(incompleteAntigravityPath, { force: true });
   }
   // Non-enumerable so the array still behaves exactly like a plain row list
   // for every existing caller (map/filter/JSON of the rows is unaffected).
@@ -2726,6 +3105,63 @@ async function buildSessionAnalyticsInternal({ home = os.homedir(), force = fals
 // promise per home so those requests wait for one scan instead of multiplying
 // the disk work and racing the atomic sidecar write.
 const sessionAnalyticsBuilds = new Map();
+
+const INCOMPLETE_MARKER_SUFFIXES = [
+  ".zcode-incomplete",
+  ".opencode-incomplete",
+  ".kimi-incomplete",
+  ".omp-incomplete",
+  ".dsh-incomplete",
+  ".pi-incomplete",
+  ".antigravity-incomplete",
+];
+
+function peekCachedSessionAnalytics({ home = os.homedir(), cacheTtlMs = 5 * 60_000, includeRows = true } = {}) {
+  const resolvedHome = path.resolve(String(home || os.homedir()));
+  const sidecarPath = resolveSessionSidecarPath(resolvedHome);
+  const metaPath = `${sidecarPath}.meta.json`;
+  let meta;
+  try {
+    meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+  } catch {
+    return null;
+  }
+  if (
+    !meta ||
+    meta.version !== SIDECAR_VERSION ||
+    meta.codex_usage_version !== CODEX_USAGE_VERSION ||
+    meta.claude_dedup_version !== CLAUDE_DEDUP_VERSION ||
+    meta.antigravity_session_version !== ANTIGRAVITY_SESSION_VERSION ||
+    meta.performance_windows !== 1
+  ) {
+    return null;
+  }
+  const hasIncomplete = INCOMPLETE_MARKER_SUFFIXES.some((suffix) => fs.existsSync(`${metaPath}${suffix}`));
+  const inflight = sessionAnalyticsBuilds.has(resolvedHome);
+  const missingSignature = typeof meta.signature !== "string" || meta.signature.length === 0;
+  const checkedAt = Date.parse(meta.checked_at || meta.generated_at || "");
+  const ttlMs = Math.max(0, Number(cacheTtlMs) || 0);
+  const expired = !Number.isFinite(checkedAt) || (Date.now() - checkedAt >= ttlMs);
+  const stale = inflight || hasIncomplete || missingSignature || expired;
+  if (!includeRows) {
+    try {
+      if (!fs.statSync(sidecarPath).isFile()) return null;
+    } catch {
+      return null;
+    }
+    return { rows: null, stale, refreshing: stale };
+  }
+  const rows = readSidecarWithMeta(sidecarPath, meta);
+  if (rows.sidecarReadFailed) return null;
+  return { rows, stale, refreshing: stale };
+}
+
+function awaitInflightSessionAnalytics({ home = os.homedir() } = {}) {
+  const resolvedHome = path.resolve(String(home || os.homedir()));
+  const existing = sessionAnalyticsBuilds.get(resolvedHome);
+  if (existing) return existing.promise;
+  return buildSessionAnalytics({ home: resolvedHome });
+}
 
 function buildSessionAnalytics(options = {}) {
   const normalizedOptions = options && typeof options === "object" ? options : {};
@@ -2760,12 +3196,31 @@ function buildSessionAnalytics(options = {}) {
 // exactly the long/resumed ones, which also sort to the top because the sort
 // key is ended_at. On real data a 7-day window lost 6 sessions, the largest
 // 224M tokens. Treat the window as an interval intersection instead.
+const DAY_FORMATTER_CACHE = new Map();
+const DAY_FORMATTER_CACHE_MAX = 32;
+
+function getDayFormatter(timeZone) {
+  let formatter = DAY_FORMATTER_CACHE.get(timeZone);
+  if (formatter) return formatter;
+  formatter = new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
+  if (DAY_FORMATTER_CACHE.size >= DAY_FORMATTER_CACHE_MAX) {
+    DAY_FORMATTER_CACHE.delete(DAY_FORMATTER_CACHE.keys().next().value);
+  }
+  DAY_FORMATTER_CACHE.set(timeZone, formatter);
+  return formatter;
+}
+
 function sessionUsageDay(timestamp, { timeZone, offsetMinutes } = {}) {
   const date = new Date(timestamp);
   if (!Number.isFinite(date.getTime())) return "";
   if (timeZone) {
     try {
-      const parts = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(date);
+      const parts = getDayFormatter(timeZone).formatToParts(date);
       const part = (name) => parts.find((p) => p.type === name)?.value;
       return `${part("year")}-${part("month")}-${part("day")}`;
     } catch { /* fall back to the caller's offset or UTC */ }
@@ -2774,6 +3229,7 @@ function sessionUsageDay(timestamp, { timeZone, offsetMinutes } = {}) {
 }
 
 function withinDayRange(row, from, to, context) {
+  if (!from && !to) return true;
   const startDay = sessionUsageDay(row?.started_at || row?.ended_at || "", context);
   const endDay = sessionUsageDay(row?.ended_at || row?.started_at || "", context);
   if (from && (!endDay || endDay < from)) return false;
@@ -2784,7 +3240,12 @@ function withinDayRange(row, from, to, context) {
 }
 
 function scopeSessionUsage(row, from, to, context) {
-  if ((!from && !to) || !Array.isArray(row.usage_buckets)) return { ...row };
+  if ((!from && !to) || !Array.isArray(row.usage_buckets)) {
+    const copy = { ...row };
+    const rev = repricedAtRevision.get(row);
+    if (rev !== undefined) repricedAtRevision.set(copy, rev);
+    return copy;
+  }
   const buckets = row.usage_buckets.filter((bucket) => {
     const day = sessionUsageDay(bucket.timestamp, context);
     return (!from || day >= from) && (!to || day <= to);
@@ -2818,6 +3279,16 @@ function scopeSessionUsage(row, from, to, context) {
     };
     addTotals(model, bucket);
     mergeUsageMetadata(model, bucket);
+    // A router agent's bucket is one backend's minute: the rebuilt row gets
+    // that backend's share, so the range is billed by backend as the whole
+    // session is. The share keeps the bucket's own total, which the model row
+    // above was summed with: a pi total can carry reasoning tokens that
+    // tokenTotals leaves out of its sum.
+    if (typeof bucket.source === "string" && bucket.source) {
+      mergeBackendUsage(model, { backend_usage: [
+        { backend: bucket.backend, source: bucket.source, ...tokenTotals(bucket), total_tokens: finite(bucket.total_tokens) },
+      ] });
+    }
     if (!bucket.usage_events) model.usage_events += 1;
     byModel.set(modelName, model);
   }
@@ -2983,6 +3454,7 @@ function summarizeSessions(sessions, { from = "", to = "", includeSessions = tru
         parent_link_conflict: _parentLinkConflict,
         orphaned_subagent: _orphanedSubagent,
         title: _title,
+        performance_windows: _performanceWindows,
         _cache_key: _cacheKey,
         ...row
       }) => row)
@@ -3014,7 +3486,7 @@ function summarizeSessions(sessions, { from = "", to = "", includeSessions = tru
 
 // Build the resume command a user can run to continue a past session. The
 // session id is a vendor-generated UUID and never contains user prose.
-function resumeCommandFor(source, sessionId) {
+function resumeCommandFor(source, sessionId, variant) {
   const id = typeof sessionId === "string" ? sessionId.trim() : "";
   // Session ids come from local log files, which can be edited by other local
   // processes. Only emit an unquoted shell token so copying the suggested
@@ -3033,6 +3505,7 @@ function resumeCommandFor(source, sessionId) {
   // pi: `--session` accepts a full or partial session id, unlike `--resume`,
   // which opens an interactive picker and so is not copy-paste resumable.
   if (source === "pi") return `pi --session ${id}`;
+  if (source === "antigravity" && variant === "antigravity-cli") return `agy --conversation ${id}`;
   return null;
 }
 
@@ -3118,7 +3591,7 @@ function toSessionBrowserRow(row, { includeBuckets = true, includeModelDetail = 
     compaction_count: finite(row.compaction_count),
     productive: Boolean(row.productive),
     first_pass: Boolean(row.first_pass ?? row.one_shot),
-    resume_command: resumeCommandFor(row.source, row.session_id),
+    resume_command: resumeCommandFor(row.source, row.session_id, row.antigravity_variant),
   };
 }
 
@@ -3130,19 +3603,25 @@ function toSessionBrowserRow(row, { includeBuckets = true, includeModelDetail = 
 // This also gives the UI a stable, unique key per row.
 function mergeSessionFragments(rows) {
   const byHash = new Map();
+  const currentPricingRev = getPricingRevision();
   for (const row of rows || []) {
     const key = row.session_hash;
     const cur = byHash.get(key);
     if (!cur) {
+      const singlePriced = repricedAtRevision.get(row) === currentPricingRev;
       byHash.set(key, {
         ...row,
         tokens: row.tokens && typeof row.tokens === "object" ? { ...row.tokens } : emptyTotals(),
-        model_usage: normalizeModelUsageRows(row.model_usage),
+        model_usage: singlePriced
+          ? (Array.isArray(row.model_usage) ? row.model_usage.map((item) => ({ ...item })) : [])
+          : normalizeModelUsageRows(row.model_usage),
         performance: normalizePerformance(row.performance),
         _repr_tokens: finite(row.total_tokens),
+        _single_priced: singlePriced,
       });
       continue;
     }
+    cur._single_priced = false;
     cur.turns = finite(cur.turns) + finite(row.turns);
     cur.edit_turns = finite(cur.edit_turns) + finite(row.edit_turns);
     cur.retry_turns = finite(cur.retry_turns) + finite(row.retry_turns);
@@ -3206,7 +3685,9 @@ function mergeSessionFragments(rows) {
   }
   const merged = [];
   for (const row of byHash.values()) {
+    const singlePriced = Boolean(row._single_priced);
     delete row._repr_tokens;
+    delete row._single_priced;
     // Active time is additive across fragments (see IDLE_GAP_MS); the
     // wall-clock span between first and last line is not.
     row.duration_ms = finite(row.active_ms);
@@ -3215,8 +3696,16 @@ function mergeSessionFragments(rows) {
     // Only a complete per-model breakdown can reprice merged usage safely.
     // Claude fragments may use different models: their summed cost is exact,
     // while charging all tokens at the representative model changes that sum.
-    if (row.model_usage.length > 0) repriceSessionRecord(row);
-    else row.cost_per_edit = row.edit_turns > 0 ? finite(row.cost_usd) / row.edit_turns : null;
+    if (row.model_usage.length > 0) {
+      if (!singlePriced) repriceSessionRecord(row);
+      else {
+        row.cost_per_edit = row.edit_turns > 0 ? finite(row.cost_usd) / row.edit_turns : null;
+        repricedAtRevision.set(row, currentPricingRev);
+      }
+    } else {
+      row.cost_per_edit = row.edit_turns > 0 ? finite(row.cost_usd) / row.edit_turns : null;
+      if (singlePriced) repricedAtRevision.set(row, currentPricingRev);
+    }
     merged.push(row);
   }
   return merged;
@@ -3344,6 +3833,7 @@ function annotateThreadUsage(rows) {
 function buildSessionBrowserFacets(rows) {
   const projects = new Set();
   const models = new Set();
+  const currentPricingRev = getPricingRevision();
   for (const row of rows || []) {
     if (row.project_key) projects.add(row.project_key);
     // Mirror what toSessionBrowserRow() emits for an unscoped request:
@@ -3351,7 +3841,10 @@ function buildSessionBrowserFacets(rows) {
     // Bucket-only models are deliberately excluded — an unscoped row reports
     // them as its label, so offering the bucket model would let the user filter
     // out the very row that introduced the option.
-    const usageRows = normalizeModelUsageRows(row.model_usage);
+    const usageRows =
+      repricedAtRevision.get(row) === currentPricingRev && Array.isArray(row.model_usage)
+        ? row.model_usage
+        : normalizeModelUsageRows(row.model_usage);
     if (usageRows.length === 0) {
       if (typeof row.model === "string" && row.model) models.add(row.model);
       continue;
@@ -3378,7 +3871,8 @@ function listSessionsForBrowser(sessions, { from = "", to = "", limit = 0, inclu
   // the model replied. Both render as "unknown · 0 tokens · $0.00" rows with
   // no model, no cost and nothing to analyze.
   const merged = mergeSessionFragments(sessions)
-    .filter((row) => finite(row.total_tokens) > 0);
+    .filter((row) => finite(row.total_tokens) > 0 ||
+      (row.source === "antigravity" && row.usage_precision === "unavailable"));
   const facets = buildSessionBrowserFacets(merged);
   const filtered = annotateThreadUsage(merged
     .filter((row) => withinDayRange(row, from, to, context))
@@ -3431,6 +3925,9 @@ module.exports = {
   scanPiSessions,
   scanPiSession,
   buildSessionAnalytics,
+  _defaultBuildSessionAnalytics: buildSessionAnalytics,
+  peekCachedSessionAnalytics,
+  awaitInflightSessionAnalytics,
   summarizeSessions,
   listSessionsForBrowser,
   resumeCommandFor,

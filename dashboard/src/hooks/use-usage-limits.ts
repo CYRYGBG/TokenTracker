@@ -142,6 +142,19 @@ interface UsageLimitsData {
     stale?: boolean;
     cached_at?: string | null;
   };
+  customCredits?: {
+    configured: boolean;
+    error?: string | null;
+    plan_label?: string | null;
+    stale?: boolean;
+    cached_at?: string;
+    primary_window?: CodexCreditWindow | null;
+    secondary_window?: (CodexCreditWindow & { derived_limit?: boolean }) | null;
+    tertiary_window?: (CodexCreditWindow & { derived_limit?: boolean }) | null;
+    partial?: boolean;
+    daily_history_end?: string;
+    daily_history?: ReadonlyArray<{ date: string; used_credits: number; source: "reported" | "estimated"; partial?: boolean }>;
+  };
   // Pay-as-you-go balance card (issue 960): no quota windows, one row per currency.
   deepseek?: {
     configured: boolean;
@@ -151,6 +164,31 @@ interface UsageLimitsData {
     credential_source?: string | null;
     stale?: boolean;
     cached_at?: string | null;
+  };
+  muse?: {
+    configured: boolean;
+    error?: string | null;
+    plan_label?: string | null;
+    auth_action_required?: string | null;
+    primary_window?: { used_percent: number; reset_at?: string | null; limit_window_seconds?: number | null } | null;
+    secondary_window?: { used_percent: number; reset_at?: string | null; limit_window_seconds?: number | null } | null;
+    cached?: boolean;
+    stale?: boolean;
+    cached_at?: string | null;
+    source?: string | null;
+  };
+  doubao: {
+    configured: boolean;
+    error?: string | null;
+    plan_label?: string | null;
+    auth_action_required?: string | null;
+    primary_window?: CodexCreditWindow | null;
+    secondary_window?: CodexCreditWindow | null;
+    tertiary_window?: CodexCreditWindow | null;
+    cached?: boolean;
+    stale?: boolean;
+    cached_at?: string | null;
+    source?: string | null;
   };
 }
 

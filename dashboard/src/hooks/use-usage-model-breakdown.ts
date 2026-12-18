@@ -3,6 +3,7 @@ import { isAccessTokenReady, resolveAuthAccessToken } from "../lib/auth-token";
 import { isMockEnabled } from "../lib/mock-data";
 import { getTimeZoneCacheKey } from "../lib/timezone";
 import { fetchCloudUsageModelBreakdown, getUsageModelBreakdown } from "../lib/api";
+import { isLocalDashboardHost } from "../lib/host-mode";
 import { useLatestRequestGuard } from "./use-latest-request-guard";
 
 export function useUsageModelBreakdown({
@@ -14,6 +15,7 @@ export function useUsageModelBreakdown({
   cacheKey,
   timeZone,
   tzOffsetMinutes,
+  timeWindow = "",
   accountView = false,
   accountAccessToken = null,
   accountRevision = 0,
@@ -21,7 +23,7 @@ export function useUsageModelBreakdown({
   deviceId = null,
 }: any = {}) {
   const useCloud = Boolean(accountView && accountAccessToken);
-  const scopeKey = useCloud ? "cloud" : "local";
+  const scopeKey = useCloud ? "cloud" : timeWindow ? `local.${timeWindow}` : "local";
   const [breakdown, setBreakdown] = useState<any | null>(null);
   const [source, setSource] = useState<string>("edge");
   // `data_revision` the personal fork server stamped this read with; null when
@@ -74,8 +76,7 @@ export function useUsageModelBreakdown({
     }
   }, [storageKey]);
 
-  const isLocalMode = typeof window !== "undefined" &&
-    (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
+  const isLocalMode = isLocalDashboardHost();
 
   const beginRequest = useLatestRequestGuard([
     baseUrl,
@@ -88,6 +89,7 @@ export function useUsageModelBreakdown({
     deviceId,
     timeZone,
     tzOffsetMinutes,
+    timeWindow,
     // Keep auth and scope gates in the request identity so an old provider
     // response cannot repopulate the card after a view transition.
     guestAllowed,
@@ -135,6 +137,7 @@ export function useUsageModelBreakdown({
         device: deviceId,
         timeZone,
         tzOffsetMinutes,
+        ...(timeWindow && !useCloud ? { timeWindow } : {}),
       });
       if (!isCurrent()) return;
       setBreakdown(res || null);
@@ -186,6 +189,7 @@ export function useUsageModelBreakdown({
     to,
     tokenReady,
     tzOffsetMinutes,
+    timeWindow,
     clearCache,
     writeCache,
     isLocalMode,

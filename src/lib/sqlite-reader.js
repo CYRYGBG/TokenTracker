@@ -3,6 +3,9 @@ const fssync = require("node:fs");
 const { promisify } = require("node:util");
 
 const warnedSqliteReadFailures = new Set();
+const DEFAULT_SQLITE_CLI_RETRY_MS = 60_000;
+let defaultSqliteCliUnavailableUntil = 0;
+let defaultSqliteCliError = null;
 
 function isDebugEnabled(env = process.env) {
   const value = String((env && env.TOKENTRACKER_DEBUG) || "").toLowerCase();
@@ -64,14 +67,18 @@ function isNodeSqliteUnavailable(err) {
   );
 }
 
-function readSqliteRowsWithNode(dbPath, sql, { requireFn }) {
+function readSqliteRowsWithNode(dbPath, sql, { requireFn, consumeRows }) {
   const { DatabaseSync } = requireFn("node:sqlite");
   if (typeof DatabaseSync !== "function") {
     throw new Error("node:sqlite DatabaseSync is unavailable");
   }
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
-    const rows = db.prepare(sql).all();
+    const statement = db.prepare(sql);
+    // Some callers can consume the result inside the read transaction. Avoid
+    // retaining both a large raw SQLite result and its parsed representation.
+    if (consumeRows) return consumeRows(statement.iterate ? statement.iterate() : statement.all());
+    const rows = statement.all();
     return Array.isArray(rows) ? rows : [];
   } finally {
     db.close();
@@ -85,7 +92,8 @@ function readSqliteJsonRows(dbPath, sql, options = {}) {
   } catch (_e) {
     return [];
   }
-  const execFileSync = options.execFileSync || cp.execFileSync;
+  const hasCustomExecFileSync = typeof options.execFileSync === "function";
+  const execFileSync = hasCustomExecFileSync ? options.execFileSync : cp.execFileSync;
   const requireFn = options.requireFn || require;
   const env = options.env || process.env;
   const timeout = Number.isFinite(options.timeout) ? options.timeout : 30_000;
@@ -94,9 +102,10 @@ function readSqliteJsonRows(dbPath, sql, options = {}) {
 
   let cliError = null;
   let nodeSqliteError = null;
+  let skippedCliFromCache = false;
   if (options.preferNode) {
     try {
-      return readSqliteRowsWithNode(dbPath, sql, { requireFn });
+      return readSqliteRowsWithNode(dbPath, sql, { requireFn, consumeRows: options.consumeRows });
     } catch (err) {
       nodeSqliteError = err;
       // Operational failures (locks, permissions, malformed SQL) are not a
@@ -111,17 +120,49 @@ function readSqliteJsonRows(dbPath, sql, options = {}) {
       }
     }
   }
-  try {
-    return readSqliteRowsWithCli(dbPath, sql, { execFileSync, timeout, maxBuffer, readOnly: Boolean(options.readOnly) });
-  } catch (err) {
-    cliError = err;
+  if (!hasCustomExecFileSync && defaultSqliteCliUnavailableUntil > Date.now()) {
+    skippedCliFromCache = true;
+    cliError = defaultSqliteCliError || Object.assign(new Error("spawn sqlite3 ENOENT"), { code: "ENOENT" });
+  } else {
+    try {
+      const rows = readSqliteRowsWithCli(dbPath, sql, { execFileSync, timeout, maxBuffer, readOnly: Boolean(options.readOnly) });
+      if (!hasCustomExecFileSync) {
+        defaultSqliteCliUnavailableUntil = 0;
+        defaultSqliteCliError = null;
+      }
+      return options.consumeRows ? options.consumeRows(rows) : rows;
+    } catch (err) {
+      cliError = err;
+      if (!hasCustomExecFileSync && isSqliteCliUnavailable(err)) {
+        defaultSqliteCliUnavailableUntil = Date.now() + DEFAULT_SQLITE_CLI_RETRY_MS;
+        defaultSqliteCliError = err;
+      }
+    }
   }
 
   if (!options.preferNode) {
     try {
-      return readSqliteRowsWithNode(dbPath, sql, { requireFn });
+      return readSqliteRowsWithNode(dbPath, sql, { requireFn, consumeRows: options.consumeRows });
     } catch (err) {
       nodeSqliteError = err;
+    }
+  }
+
+  if (skippedCliFromCache && !hasCustomExecFileSync) {
+    try {
+      const rows = readSqliteRowsWithCli(dbPath, sql, { execFileSync, timeout, maxBuffer, readOnly: Boolean(options.readOnly) });
+      defaultSqliteCliUnavailableUntil = 0;
+      defaultSqliteCliError = null;
+      return options.consumeRows ? options.consumeRows(rows) : rows;
+    } catch (err) {
+      cliError = err;
+      if (isSqliteCliUnavailable(err)) {
+        defaultSqliteCliUnavailableUntil = Date.now() + DEFAULT_SQLITE_CLI_RETRY_MS;
+        defaultSqliteCliError = err;
+      } else {
+        defaultSqliteCliUnavailableUntil = 0;
+        defaultSqliteCliError = null;
+      }
     }
   }
 
@@ -171,7 +212,8 @@ async function readSqliteJsonRowsAsync(dbPath, sql, options = {}) {
   } catch (_e) {
     return [];
   }
-  const execFile = options.execFile || promisify(cp.execFile);
+  const hasCustomExecFile = typeof options.execFile === "function";
+  const execFile = hasCustomExecFile ? options.execFile : promisify(cp.execFile);
   const requireFn = options.requireFn || require;
   const env = options.env || process.env;
   const timeout = Number.isFinite(options.timeout) ? options.timeout : 30_000;
@@ -179,10 +221,25 @@ async function readSqliteJsonRowsAsync(dbPath, sql, options = {}) {
   const label = options.label || "local";
 
   let cliError = null;
-  try {
-    return await readSqliteRowsWithCliAsync(dbPath, sql, { execFile, timeout, maxBuffer, readOnly: Boolean(options.readOnly) });
-  } catch (err) {
-    cliError = err;
+  let skippedCliFromCache = false;
+  if (!hasCustomExecFile && defaultSqliteCliUnavailableUntil > Date.now()) {
+    skippedCliFromCache = true;
+    cliError = defaultSqliteCliError || Object.assign(new Error("spawn sqlite3 ENOENT"), { code: "ENOENT" });
+  } else {
+    try {
+      const rows = await readSqliteRowsWithCliAsync(dbPath, sql, { execFile, timeout, maxBuffer, readOnly: Boolean(options.readOnly) });
+      if (!hasCustomExecFile) {
+        defaultSqliteCliUnavailableUntil = 0;
+        defaultSqliteCliError = null;
+      }
+      return rows;
+    } catch (err) {
+      cliError = err;
+      if (!hasCustomExecFile && isSqliteCliUnavailable(err)) {
+        defaultSqliteCliUnavailableUntil = Date.now() + DEFAULT_SQLITE_CLI_RETRY_MS;
+        defaultSqliteCliError = err;
+      }
+    }
   }
 
   let nodeSqliteError = null;
@@ -190,6 +247,24 @@ async function readSqliteJsonRowsAsync(dbPath, sql, options = {}) {
     return readSqliteRowsWithNode(dbPath, sql, { requireFn });
   } catch (err) {
     nodeSqliteError = err;
+  }
+
+  if (skippedCliFromCache && !hasCustomExecFile) {
+    try {
+      const rows = await readSqliteRowsWithCliAsync(dbPath, sql, { execFile, timeout, maxBuffer, readOnly: Boolean(options.readOnly) });
+      defaultSqliteCliUnavailableUntil = 0;
+      defaultSqliteCliError = null;
+      return rows;
+    } catch (err) {
+      cliError = err;
+      if (isSqliteCliUnavailable(err)) {
+        defaultSqliteCliUnavailableUntil = Date.now() + DEFAULT_SQLITE_CLI_RETRY_MS;
+        defaultSqliteCliError = err;
+      } else {
+        defaultSqliteCliUnavailableUntil = 0;
+        defaultSqliteCliError = null;
+      }
+    }
   }
 
   if (isSqliteCliUnavailable(cliError) && isNodeSqliteUnavailable(nodeSqliteError)) {
@@ -224,6 +299,8 @@ function readSqliteFirstValue(dbPath, sql, column, options = {}) {
 
 function resetSqliteReaderWarningsForTests() {
   warnedSqliteReadFailures.clear();
+  defaultSqliteCliUnavailableUntil = 0;
+  defaultSqliteCliError = null;
 }
 
 module.exports = {

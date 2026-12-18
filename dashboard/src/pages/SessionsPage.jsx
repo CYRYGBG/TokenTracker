@@ -1,4 +1,6 @@
 import {forkApi} from '../lib/fork-api';
+import { useGlass } from "../ui/foundation/AppearanceProvider.jsx";
+import { Control, GlassTextField } from "../ui/components/GlassControls.jsx";
 import React, { useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Calendar, ChevronRight, Copy, Info, Loader2, RefreshCw, Search, X as XIcon } from "lucide-react";
 import { Input, Select } from "../ui/components";
@@ -20,6 +22,7 @@ import { isMockEnabled } from "../lib/mock-data";
 import { groupSessions, overlapsSessionDates, parseSessionFilters, scopeSessionsToRange, sessionDayKey, sessionModels, sortSessions, summarizeSessions } from "../lib/sessions-insights";
 import { SessionDetailModal } from "../ui/dashboard/components/SessionDetailModal.jsx";
 import { SessionPerformance } from "../ui/dashboard/components/SessionPerformance.jsx";
+import { UsageDataDetails } from "../ui/dashboard/components/UsageDataDetails.jsx";
 import { SessionSyncPanel } from "../ui/dashboard/components/SessionSyncPanel.jsx";
 import { SegmentedControl } from "../components/settings/Controls.jsx";
 import "./sessions-layout.css";
@@ -35,6 +38,17 @@ const EMPTY_RANGE_QUERY = Object.freeze({});
 // filtered in memory; only the rendered slice grows as the user scrolls, so a
 // few thousand sessions stay responsive without a virtualization dependency.
 const PAGE_SIZE = 100;
+const SEARCH_HAYSTACK_CACHE = new WeakMap();
+
+function sessionSearchHaystack(row) {
+  let haystack = SEARCH_HAYSTACK_CACHE.get(row);
+  if (haystack === undefined) {
+    const models = sessionModels(row).map((usage) => usage.model).join(" ");
+    haystack = `${row.title || ""} ${row.project_key || ""} ${models} ${row.agent_nickname || ""} ${row.agent_role || ""} ${row.project_ref || ""} ${row.session_id || ""}`.toLowerCase();
+    SEARCH_HAYSTACK_CACHE.set(row, haystack);
+  }
+  return haystack;
+}
 
 const SOURCE_FILTERS = [
   { id: "all", label: () => copy("usage.filter.source_all") },
@@ -45,6 +59,9 @@ const SOURCE_FILTERS = [
   { id: "zcode", label: () => "ZCode" },
   { id: "kimi", label: () => copy("leaderboard.column.kimi") },
   { id: "omp", label: () => "oh-my-pi" },
+  { id: "dsh", label: () => copy("provider.display.deepseek_harness") },
+  { id: "pi", label: () => copy("provider.display.pi") },
+  { id: "antigravity", label: () => copy("limits.provider.antigravity") },
 ];
 
 const DATE_RANGES = [
@@ -135,6 +152,73 @@ function SessionSummaryHelp() {
         </Tooltip.Positioner>
       </Tooltip.Portal>
     </Tooltip.Root>
+  );
+}
+
+function SessionSkeletonBone({ className }) {
+  return (
+    <span
+      className={cn("block rounded bg-oai-gray-200/70 animate-pulse dark:bg-oai-gray-800/70", className)}
+      aria-hidden="true"
+    />
+  );
+}
+
+function SessionSkeletonRow({ index }) {
+  const titleWidths = ["w-44", "w-32", "w-52", "w-36", "w-48", "w-40"];
+  const metaWidths = ["w-24", "w-32", "w-20"];
+
+  return (
+    <li className="sessions-row sessions-row-grid py-3" aria-hidden="true">
+      <div className="sessions-row-identity min-w-0">
+        <SessionSkeletonBone className="h-4 w-4 rounded-full" />
+        <div className="min-w-0 space-y-2">
+          <SessionSkeletonBone className={cn("h-4", titleWidths[index % titleWidths.length])} />
+          <div className="flex min-w-0 flex-wrap gap-2">
+            {metaWidths.map((width, metaIndex) => (
+              <SessionSkeletonBone key={metaIndex} className={cn("h-3", width)} />
+            ))}
+          </div>
+        </div>
+      </div>
+      <dl className="sessions-row-metrics">
+        <div className="sessions-row-value"><SessionSkeletonBone className="ml-auto h-4 w-14" /></div>
+        <div className="sessions-row-value"><SessionSkeletonBone className="ml-auto h-4 w-12" /></div>
+        <div className="sessions-row-value"><SessionSkeletonBone className="ml-auto h-4 w-16" /></div>
+      </dl>
+      <SessionSkeletonBone className="sessions-row-action h-8 w-8 rounded-md" />
+    </li>
+  );
+}
+
+function SessionsSkeleton({ rows = 6 }) {
+  return (
+    <div data-testid="sessions-skeleton" role="status" aria-busy="true" aria-live="polite">
+      <span className="sr-only">{copy("sessions.loading")}</span>
+      <section className="mb-6 flex items-start gap-3 rounded-lg border border-oai-gray-200 px-4 py-3 dark:border-oai-gray-800" aria-hidden="true">
+        <dl className="sessions-kpis grid min-w-0 flex-1 grid-cols-2 gap-3 sm:grid-cols-4 sm:gap-x-0">
+          {Array.from({ length: 4 }, (_, index) => (
+            <div key={index}>
+              <SessionSkeletonBone className="h-3 w-16" />
+              <SessionSkeletonBone className={cn("mt-2 h-6", index === 2 ? "w-20" : "w-14")} />
+            </div>
+          ))}
+        </dl>
+      </section>
+
+      <div className="sessions-row-grid sessions-list-header border-b border-oai-gray-200 py-2 dark:border-oai-gray-800" aria-hidden="true">
+        <SessionSkeletonBone className="h-3 w-16" />
+        <SessionSkeletonBone className="ml-auto h-3 w-10" />
+        <SessionSkeletonBone className="ml-auto h-3 w-9" />
+        <SessionSkeletonBone className="ml-auto h-3 w-10" />
+        <span />
+      </div>
+
+      <ul className="divide-y divide-oai-gray-200 dark:divide-oai-gray-800" aria-hidden="true">
+        <li className="pb-2 pt-5"><SessionSkeletonBone className="h-3 w-24" /></li>
+        {Array.from({ length: rows }, (_, index) => <SessionSkeletonRow key={index} index={index} />)}
+      </ul>
+    </div>
   );
 }
 
@@ -270,14 +354,14 @@ const SessionRow = React.memo(function SessionRow({
             title={Number(session.subagent_total_tokens) ? copy("sessions.thread.tokens_summary", { own: formatCompactNumber(session.own_total_tokens), subagents: formatCompactNumber(session.subagent_total_tokens), combined: formatCompactNumber(session.combined_total_tokens) }) : undefined}
             className="mt-1 text-sm tabular-nums text-oai-black dark:text-white md:mt-0"
           >
-            {formatCompactNumber(session.total_tokens)}
+            {session.usage_precision === "unavailable" ? copy("sessions.detail.not_recorded") : formatCompactNumber(session.total_tokens)}
             {Number(session.subagent_total_tokens) ? <span className="mt-0.5 block text-xs text-oai-gray-500 dark:text-oai-gray-400">Σ {formatCompactNumber(session.combined_total_tokens)}</span> : null}
           </dd>
         </div>
         <div className="sessions-row-value">
           <dt className="text-xs text-oai-gray-600 dark:text-oai-gray-300 md:sr-only">{copy("sessions.col.cost")}</dt>
           <dd className="mt-1 text-sm tabular-nums text-oai-black dark:text-white md:mt-0" title={session.cost_is_partial ? copy("sessions.cost.partial_title") : undefined}>
-            {session.cost_is_partial ? "≥" : ""}{formatUsdCurrency(session.cost_usd, { currency, rate })}
+            {session.usage_precision === "unavailable" ? copy("sessions.detail.not_recorded") : session.cost_is_partial && Number(session.cost_usd) === 0 ? copy("dashboard.cost_breakdown.unpriced_label") : <>{session.cost_is_partial ? "≥" : ""}{formatUsdCurrency(session.cost_usd, { currency, rate })}</>}
           </dd>
         </div>
         <div className="sessions-row-value">
@@ -285,8 +369,7 @@ const SessionRow = React.memo(function SessionRow({
           <dd className="mt-1 min-h-5 text-sm tabular-nums text-oai-gray-600 dark:text-oai-gray-300 md:mt-0"><SessionPerformance performance={session.performance} /></dd>
         </div>
       </dl>
-      <button className="px-2 text-xs" onClick={async()=>{try{await forkApi('/api/fork/prefs',{method:'POST',body:{action:session.hidden?'unhide':'hide',target:session.session_hash}});window.dispatchEvent(new Event('fork:sessions-changed'));}catch(e){showToast({title:e.message});}}}>{session.hidden?copy("fork.personal.cd2b69b986"):copy("fork.personal.bb0e7e01aa")}</button>
-      <button
+      <Control onIntent
         type="button"
         onClick={handleCopy}
         disabled={!command}
@@ -295,7 +378,7 @@ const SessionRow = React.memo(function SessionRow({
         className="sessions-row-action inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-oai-gray-500 transition hover:bg-oai-gray-100 hover:text-oai-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500 disabled:cursor-not-allowed dark:text-oai-gray-400 dark:hover:bg-oai-gray-800 dark:hover:text-white md:h-8 md:w-8"
       >
         <Copy className="h-4 w-4" aria-hidden />
-      </button>
+      </Control>
     </li>
   );
 });
@@ -336,8 +419,9 @@ function ThreadModelUsage({ sessions, selectedModel, onSelect }) {
         <span className="mr-1 text-xs text-oai-gray-500 dark:text-oai-gray-400">
           {copy("sessions.thread.model_usage")}
         </span>
-        <button
+        <Control
           type="button"
+          material={selectedModel === "all" ? "tinted" : undefined}
           aria-pressed={selectedModel === "all"}
           onClick={() => onSelect("all")}
           className={buttonClass(selectedModel === "all")}
@@ -346,11 +430,12 @@ function ThreadModelUsage({ sessions, selectedModel, onSelect }) {
             count: sessions.length,
             tokens: formatCompactNumber(totalTokens),
           })}
-        </button>
+        </Control>
         {groups.map((group) => (
-          <button
+          <Control
             key={group.model}
             type="button"
+            material={selectedModel === group.model ? "tinted" : undefined}
             aria-pressed={selectedModel === group.model}
             onClick={() => onSelect(group.model)}
             className={buttonClass(selectedModel === group.model)}
@@ -360,7 +445,7 @@ function ThreadModelUsage({ sessions, selectedModel, onSelect }) {
               count: group.count,
               tokens: formatCompactNumber(group.tokens),
             })}
-          </button>
+          </Control>
         ))}
       </div>
     </li>
@@ -368,11 +453,13 @@ function ThreadModelUsage({ sessions, selectedModel, onSelect }) {
 }
 
 export function SessionsPage() {
+  const kit = useGlass();
   const [initialFilters] = useState(() => parseSessionFilters(window.location.search));
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [manualRefreshing, setManualRefreshing] = useState(false);
   const [sourceFilter, setSourceFilter] = useState(initialFilters.source);
   const [modelFilter, setModelFilter] = useState(initialFilters.model);
   const [rangeFilter, setRangeFilter] = useState(initialFilters.from || initialFilters.to ? "custom" : "all");
@@ -430,17 +517,41 @@ export function SessionsPage() {
 
   const load = useCallback(async (refresh = false) => {
     const requestId = ++requestIdRef.current;
-    if (refresh || dataRef.current) setRefreshing(true);
-    else setIsLoading(true);
+    if (refresh) {
+      setManualRefreshing(true);
+      setRefreshing(true);
+    } else {
+      setManualRefreshing(false);
+      if (dataRef.current) setRefreshing(true);
+      else setIsLoading(true);
+    }
     setError(null);
     try {
       const result = await getSessions({ refresh, includeHidden, includeBuckets: false, includeModelDetail: false, ...rangeQuery });
       // A cold scan can take several seconds; never let an older response
       // overwrite a newer one.
-      if (requestId === requestIdRef.current) {
-        dataRef.current = result;
-        setData(result);
-        setError(null);
+      if (requestId !== requestIdRef.current) return;
+      dataRef.current = result;
+      setData(result);
+      setError(null);
+      setIsLoading(false);
+      if (!refresh && result?.refreshing) {
+        setRefreshing(true);
+        try {
+          const fresh = await getSessions({
+            refresh: false,
+            awaitInflight: true,
+            includeBuckets: false,
+            includeModelDetail: false,
+            ...rangeQuery,
+          });
+          if (requestId === requestIdRef.current) {
+            dataRef.current = fresh;
+            setData(fresh);
+          }
+        } catch {
+          // Retain the already-rendered snapshot when background revalidation fails.
+        }
       }
     } catch (err) {
       if (requestId !== requestIdRef.current) return;
@@ -457,6 +568,7 @@ export function SessionsPage() {
       if (requestId === requestIdRef.current) {
         setIsLoading(false);
         setRefreshing(false);
+        setManualRefreshing(false);
       }
     }
   }, [includeHidden, rangeQuery]);
@@ -541,12 +653,12 @@ export function SessionsPage() {
         if (!overlapsSessionDates(row, customFrom, customTo)) return false;
       } else if (!overlapsRange(row, startMs)) return false;
       if (!q) return true;
-      const models = sessionModels(row).map((usage) => usage.model).join(" ");
-      const haystack = `${row.title || ""} ${row.project_key || ""} ${models} ${row.agent_nickname || ""} ${row.agent_role || ""} ${row.project_ref || ""} ${row.session_id || ""}`.toLowerCase();
-      return haystack.includes(q);
+      return sessionSearchHaystack(row).includes(q);
     });
   }, [scopedSessions, sourceFilter, projectFilter, modelFilter, rangeFilter, customFrom, customTo, deferredQuery]);
 
+  const summaryUsageUnavailable = filtered.length > 0 && filtered.every((session) => session.usage_precision === "unavailable");
+  const partialUsage = filtered.some((session) => session.usage_is_incomplete);
   const summary = useMemo(() => summarizeSessions(filtered), [filtered]);
 
   const grouped = useMemo(() => {
@@ -576,13 +688,20 @@ export function SessionsPage() {
 
   const anyFilter = sourceFilter !== "all" || modelFilter !== "all" || rangeFilter !== "all" || projectFilter !== "all" || searchQuery.trim() !== "";
 
-  // Restart the rendered window whenever the result set changes, so a narrower
-  // filter doesn't leave the user scrolled into a stale slice.
+  // Restart the rendered window whenever active filter/sort/group controls change,
+  // but preserve pagination and expanded subagent threads when SWR swaps in fresh data.
   useEffect(() => {
     setVisibleCount(PAGE_SIZE);
     setExpandedThreads(new Set());
     setThreadModelFilters(new Map());
-  }, [sourceFilter, projectFilter, modelFilter, rangeFilter, customFrom, customTo, deferredQuery, sortMode, groupMode, allSessions]);
+  }, [sourceFilter, projectFilter, modelFilter, rangeFilter, customFrom, customTo, deferredQuery, sortMode, groupMode]);
+
+  useEffect(() => {
+    setDetailSession((current) => {
+      if (!current) return null;
+      return allSessions.find((row) => row.session_hash === current.session_hash) || current;
+    });
+  }, [allSessions]);
 
   const visible = useMemo(() => grouped.roots.slice(0, visibleCount), [grouped.roots, visibleCount]);
   const visibleGroups = useMemo(() => groupSessions(visible, groupMode), [visible, groupMode]);
@@ -678,7 +797,8 @@ export function SessionsPage() {
   return (
     <div className="flex flex-col flex-1 text-oai-black dark:text-oai-white font-oai antialiased">
       <main className="flex-1 pt-8 sm:pt-10 pb-12 sm:pb-16">
-        <div className="mx-auto max-w-6xl px-4 sm:px-6">
+        {/* Contain canvas spill at the padded page edge. WebKit clips shadows at the control edge. */}
+        <div className="mx-auto max-w-6xl overflow-x-clip px-4 sm:px-6">
           {/* A plain div, not a header element: the macOS app injects
               `.native-app header { padding-top: 36px }`, which pushed this
               title below every other page's. */}
@@ -687,16 +807,16 @@ export function SessionsPage() {
               <h1 className="mb-3 text-3xl font-semibold tracking-tight text-oai-black dark:text-white sm:text-4xl">{copy("nav.sessions")}</h1>
               <p className="text-sm text-oai-gray-500 dark:text-oai-gray-400 sm:text-base">{copy("sessions.page.summary")}</p>
             </div>
-            <button
+            <Control
               type="button"
               onClick={() => void load(true)}
-              disabled={refreshing || isLoading}
+              disabled={manualRefreshing || isLoading}
               aria-label={copy("sessions.page.refresh")}
               title={copy("sessions.page.refresh")}
               className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-oai-gray-200 text-oai-gray-600 transition-colors hover:bg-oai-gray-100 hover:text-oai-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500 disabled:opacity-50 dark:border-oai-gray-800 dark:text-oai-gray-400 dark:hover:bg-oai-gray-800 dark:hover:text-white"
             >
               <RefreshCw className={cn("h-4 w-4", refreshing && "animate-spin")} aria-hidden />
-            </button>
+            </Control>
           </div>
 
           <div className="mb-5">
@@ -715,14 +835,15 @@ export function SessionsPage() {
           ) : (
           <>
           <label className="mb-3 flex gap-2 text-sm"><input type="checkbox" checked={includeHidden} onChange={e=>setIncludeHidden(e.target.checked)}/>{copy("fork.personal.db956b19a4")}</label>
-          <div className="mb-6 space-y-3">
+          <div className="sessions-filters mb-6 space-y-3">
             <div className="sessions-toolbar">
             <div className="sessions-toolbar-search relative">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-oai-gray-500 dark:text-oai-gray-400" aria-hidden />
               <Input
                 type="search"
                 value={searchQuery}
-                onChange={(event) => setSearchQuery(event.target.value)}
+                onValueChange={setSearchQuery}
+                clearLabel={copy("sessions.action.search_clear")}
                 onKeyDown={(event) => {
                   if (event.key === "Escape" && searchQuery) { event.preventDefault(); setSearchQuery(""); }
                 }}
@@ -730,7 +851,7 @@ export function SessionsPage() {
                 placeholder={copy("sessions.search.placeholder")}
                 className="h-11 pl-10 pr-12 text-sm !bg-white dark:!bg-oai-gray-900 !border-oai-gray-200 placeholder:!text-oai-gray-500 dark:!border-oai-gray-800 dark:placeholder:!text-oai-gray-400 sm:h-9 [&::-webkit-search-cancel-button]:appearance-none"
               />
-              {searchQuery ? (
+              {!kit && searchQuery ? (
                 <button type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => setSearchQuery("")} aria-label={copy("sessions.action.search_clear")} className="absolute right-0 top-0 flex h-11 w-11 items-center justify-center rounded-md text-oai-gray-600 hover:bg-oai-gray-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500 dark:text-oai-gray-300 dark:hover:bg-oai-gray-800 sm:h-9 sm:w-9">
                   <XIcon className="h-4 w-4" aria-hidden />
                 </button>
@@ -738,18 +859,18 @@ export function SessionsPage() {
             </div>
               <Select ariaLabel={copy("sessions.filter.source_aria")} options={sourceOptions} value={sourceFilter} onValueChange={setSourceFilter} className="sessions-filter-trigger h-11 min-w-0 px-3 text-sm sm:h-9" matchTriggerWidth />
               <Select ariaLabel={copy("sessions.filter.range_aria")} options={rangeOptions} value={rangeFilter} onValueChange={setDateRange} leadingIcon={<Calendar className="h-3.5 w-3.5 shrink-0 text-oai-gray-500 dark:text-oai-gray-400" aria-hidden />} className="sessions-filter-trigger h-11 min-w-0 px-3 text-sm sm:h-9" matchTriggerWidth />
-              <SearchableSelect options={projectOptions} value={projectFilter} onChange={setProjectFilter} allLabel={copy("sessions.filter.project_all")} searchPlaceholder={copy("sessions.filter.project_search")} emptyLabel={copy("sessions.filter.project_empty")} ariaLabel={copy("sessions.filter.project_aria")} className="sessions-filter-trigger !h-11 !w-full !max-w-none !px-3 !text-sm !font-normal sm:!h-9 !bg-white !text-oai-black dark:!bg-oai-gray-900 dark:!text-white [&>svg]:!text-oai-gray-500 dark:[&>svg]:!text-oai-gray-400" />
-              <SearchableSelect options={modelOptions} value={modelFilter} onChange={setModelFilter} allLabel={copy("sessions.filter.model_all")} searchPlaceholder={copy("sessions.filter.model_search")} emptyLabel={copy("sessions.filter.model_empty")} ariaLabel={copy("sessions.filter.model_aria")} className="sessions-filter-trigger sessions-model-filter !h-11 !w-full !max-w-none !px-3 !text-sm !font-normal sm:!h-9 !bg-white !text-oai-black dark:!bg-oai-gray-900 dark:!text-white [&>svg]:!text-oai-gray-500 dark:[&>svg]:!text-oai-gray-400" />
+              <SearchableSelect options={projectOptions} value={projectFilter} onChange={setProjectFilter} allLabel={copy("sessions.filter.project_all")} searchPlaceholder={copy("sessions.filter.project_search")} emptyLabel={copy("sessions.filter.project_empty")} ariaLabel={copy("sessions.filter.project_aria")} className="sessions-filter-trigger !h-11 !w-full !max-w-none !px-3 !text-sm !font-normal sm:!h-9 bg-white text-oai-black dark:bg-oai-gray-900 dark:text-white [&>svg]:!text-oai-gray-500 dark:[&>svg]:!text-oai-gray-400" />
+              <SearchableSelect options={modelOptions} value={modelFilter} onChange={setModelFilter} allLabel={copy("sessions.filter.model_all")} searchPlaceholder={copy("sessions.filter.model_search")} emptyLabel={copy("sessions.filter.model_empty")} ariaLabel={copy("sessions.filter.model_aria")} className="sessions-filter-trigger sessions-model-filter !h-11 !w-full !max-w-none !px-3 !text-sm !font-normal sm:!h-9 bg-white text-oai-black dark:bg-oai-gray-900 dark:text-white [&>svg]:!text-oai-gray-500 dark:[&>svg]:!text-oai-gray-400" />
             </div>
             {rangeFilter === "custom" ? (
               <div className="grid max-w-lg grid-cols-2 gap-3">
                 <label className="min-w-0 text-xs text-oai-gray-600 dark:text-oai-gray-300">
                   <span className="mb-1 block">{copy("sessions.filter.from")}</span>
-                  <input type="date" aria-label={copy("sessions.filter.from")} value={customFrom} onChange={(event) => setCustomFrom(event.target.value)} className="h-11 w-full min-w-0 rounded-md border border-oai-gray-200 bg-white px-3 text-sm outline-none focus:ring-2 focus:ring-oai-brand-500 dark:border-oai-gray-800 dark:bg-oai-gray-900 sm:h-10" />
+                  <GlassTextField type="date" aria-label={copy("sessions.filter.from")} value={customFrom} onValueChange={setCustomFrom} className="h-11 w-full min-w-0 rounded-md border border-oai-gray-200 bg-white px-3 text-sm outline-none focus:ring-2 focus:ring-oai-brand-500 dark:border-oai-gray-800 dark:bg-oai-gray-900 sm:h-10" />
                 </label>
                 <label className="min-w-0 text-xs text-oai-gray-600 dark:text-oai-gray-300">
                   <span className="mb-1 block">{copy("sessions.filter.to")}</span>
-                  <input type="date" aria-label={copy("sessions.filter.to")} value={customTo} onChange={(event) => setCustomTo(event.target.value)} className="h-11 w-full min-w-0 rounded-md border border-oai-gray-200 bg-white px-3 text-sm outline-none focus:ring-2 focus:ring-oai-brand-500 dark:border-oai-gray-800 dark:bg-oai-gray-900 sm:h-10" />
+                  <GlassTextField type="date" aria-label={copy("sessions.filter.to")} value={customTo} onValueChange={setCustomTo} className="h-11 w-full min-w-0 rounded-md border border-oai-gray-200 bg-white px-3 text-sm outline-none focus:ring-2 focus:ring-oai-brand-500 dark:border-oai-gray-800 dark:bg-oai-gray-900 sm:h-10" />
                 </label>
               </div>
             ) : null}
@@ -757,10 +878,15 @@ export function SessionsPage() {
 
           {!isLoading && data ? (
             <section className="mb-6 flex items-start gap-3 rounded-lg border border-oai-gray-200 px-4 py-3 dark:border-oai-gray-800">
-              <dl className="sessions-kpis grid min-w-0 flex-1 grid-cols-2 gap-y-3 sm:grid-cols-4">
+              <dl className="sessions-kpis grid min-w-0 flex-1 grid-cols-2 gap-3 sm:grid-cols-4 sm:gap-x-0">
                 <div><dt className="text-xs text-oai-gray-500 dark:text-oai-gray-400">{copy("sessions.summary.count")}</dt><dd className="mt-1 text-lg font-medium tabular-nums">{formatCompactNumber(summary.count)}</dd></div>
-                <div><dt className="text-xs text-oai-gray-500 dark:text-oai-gray-400">{copy("sessions.col.tokens")}</dt><dd className="mt-1 text-lg font-medium tabular-nums">{formatCompactNumber(summary.tokens)}</dd></div>
-                <div><dt className="text-xs text-oai-gray-500 dark:text-oai-gray-400">{copy("sessions.col.cost")}</dt><dd className="mt-1 text-lg font-medium tabular-nums">{summary.costIsPartial ? "≥" : ""}{formatUsdCurrency(summary.cost, { currency, rate })}</dd></div>
+                <div>
+                  <dt className="text-xs text-oai-gray-500 dark:text-oai-gray-400">{copy("sessions.col.tokens")}</dt>
+                  <dd className="mt-1 text-lg font-medium tabular-nums">{summaryUsageUnavailable ? copy("sessions.detail.not_recorded") : formatCompactNumber(summary.tokens)}</dd>
+                  {partialUsage && (
+                    <dd className="text-xs text-amber-700 dark:text-amber-300">{copy("sessions.badge.partial_usage")}</dd>
+                  )}
+                </div>
                 <div>
                   <dt className="flex items-center gap-1.5 text-xs text-oai-gray-500 dark:text-oai-gray-400">
                     <span>{copy("sessions.summary.speed")}</span>
@@ -768,24 +894,40 @@ export function SessionsPage() {
                   </dt>
                   <dd className="mt-1 text-lg font-medium tabular-nums"><SessionPerformance performance={summary.performance} />{summary.performance.estimated_tokens_per_second == null ? "—" : null}</dd>
                 </div>
+                <div><dt className="text-xs text-oai-gray-500 dark:text-oai-gray-400">{copy("sessions.col.cost")}</dt><dd className="mt-1 text-lg font-medium tabular-nums">{summaryUsageUnavailable ? copy("sessions.detail.not_recorded") : summary.costIsPartial && summary.cost === 0 ? copy("dashboard.cost_breakdown.unpriced_label") : <>{summary.costIsPartial ? "≥" : ""}{formatUsdCurrency(summary.cost, { currency, rate })}</>}</dd></div>
               </dl>
             </section>
           ) : null}
 
-          <div className="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-            <div className="flex min-w-0 flex-wrap items-center gap-x-3 text-xs tabular-nums text-oai-gray-500 dark:text-oai-gray-400">
-              <span>
-                {grouped.foldedCount > 0 ? copy("sessions.thread.result_count", { roots: grouped.roots.length, subagents: grouped.foldedCount }) : copy("sessions.filter.result_count", { filtered: filtered.length, total: lifetimeSessionCount })}
-              </span>
-              {anyFilter ? <button type="button" onClick={clearFilters} className="inline-flex min-h-10 items-center rounded text-oai-gray-700 underline decoration-oai-gray-300 underline-offset-4 hover:text-oai-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500 dark:text-oai-gray-200 dark:decoration-oai-gray-600 dark:hover:text-white sm:min-h-0">{copy("sessions.filter.clear")}</button> : null}
-            </div>
-            <div className="flex min-w-0 items-center gap-2">
-              <Select ariaLabel={copy("sessions.group.aria")} options={groupOptions} value={groupMode} onValueChange={setGroupMode} className="sessions-filter-trigger h-11 min-w-0 max-w-40 px-2.5 text-xs sm:h-8" />
-              <Select ariaLabel={copy("sessions.sort.aria")} options={sortOptions} value={sortMode} onValueChange={setSortMode} className="sessions-filter-trigger h-11 min-w-0 max-w-44 px-2.5 text-xs sm:h-8" align="end" />
-            </div>
-          </div>
 
-          {truncated ? (
+          {!isLoading && data ? (
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+              <div className="flex min-w-0 flex-wrap items-center gap-x-3 text-xs tabular-nums text-oai-gray-500 dark:text-oai-gray-400">
+                <span>
+                  {grouped.foldedCount > 0 ? copy("sessions.thread.result_count", { roots: grouped.roots.length, subagents: grouped.foldedCount }) : copy("sessions.filter.result_count", { filtered: filtered.length, total: lifetimeSessionCount })}
+                </span>
+                {anyFilter ? (
+                  <Control
+                    type="button"
+                    onClick={clearFilters}
+                    className={cn(
+                      "inline-flex min-h-10 items-center rounded text-oai-gray-700 hover:text-oai-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500 dark:text-oai-gray-200 dark:hover:text-white sm:min-h-0",
+                      kit ? "px-3" : "underline decoration-oai-gray-300 underline-offset-4 dark:decoration-oai-gray-600",
+                    )}
+                  >
+                    {copy("sessions.filter.clear")}
+                  </Control>
+                ) : null}
+              </div>
+              <div className={cn("flex min-w-0 items-center gap-2", kit && "flex-wrap")}>
+                <Select compactWidth="tt-session-order" ariaLabel={copy("sessions.group.aria")} options={groupOptions} value={groupMode} onValueChange={setGroupMode} className="sessions-filter-trigger h-11 min-w-0 max-w-40 px-2.5 text-xs sm:h-8" />
+                <Select compactWidth="tt-session-order" ariaLabel={copy("sessions.sort.aria")} options={sortOptions} value={sortMode} onValueChange={setSortMode} className="sessions-filter-trigger h-11 min-w-0 max-w-44 px-2.5 text-xs sm:h-8" align="end" />
+              </div>
+            </div>
+          ) : null}
+
+          {!isLoading && <UsageDataDetails health={data?.data_health} />}
+          {!isLoading && truncated ? (
             <p className="mb-4 text-xs text-oai-gray-500 dark:text-oai-gray-400">
               {copy("sessions.truncated", { shown: data.returned_count, total: data.session_count })}
             </p>
@@ -795,13 +937,13 @@ export function SessionsPage() {
             <div className="rounded-xl border border-dashed border-red-300 py-16 text-center dark:border-red-500/40">
               <p className="text-sm font-medium text-oai-black dark:text-white">{copy("sessions.error.title")}</p>
               <p className="mt-1 text-sm text-oai-gray-500 dark:text-oai-gray-400">{error}</p>
-              <button
+              <Control
                 type="button"
                 onClick={() => void load(false)}
                 className="mt-4 inline-flex h-11 items-center rounded-md border border-oai-gray-200 px-3 text-xs font-medium text-oai-gray-700 transition-colors hover:bg-oai-gray-100 hover:text-oai-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500 dark:border-oai-gray-800 dark:text-oai-gray-200 dark:hover:bg-oai-gray-800 dark:hover:text-white"
               >
                 {copy("sessions.error.retry")}
-              </button>
+              </Control>
             </div>
           ) : isLoading ? (
             <div className="flex items-center gap-2 py-16 text-sm text-oai-gray-500 dark:text-oai-gray-400">
@@ -886,13 +1028,13 @@ export function SessionsPage() {
               </ul>
               {hasMore ? (
                 <div ref={sentinelRef} className="flex justify-center pt-6">
-                  <button
+                  <Control
                     type="button"
                     onClick={showMore}
                     className="inline-flex h-11 items-center rounded-md border border-oai-gray-200 px-3 text-xs font-medium text-oai-gray-600 transition-colors hover:bg-oai-gray-100 hover:text-oai-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500 dark:border-oai-gray-800 dark:text-oai-gray-300 dark:hover:bg-oai-gray-800 dark:hover:text-white"
                   >
                     {copy("sessions.action.load_more")}
-                  </button>
+                  </Control>
                 </div>
               ) : null}
             </>

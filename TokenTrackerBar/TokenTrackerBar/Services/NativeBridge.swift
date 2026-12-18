@@ -202,6 +202,7 @@ final class NativeBridge {
                 "dynamicIslandSupported": false, "hideMenuBarIcon": false, "isSyncing": false,
                 "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
                 "updateStatus": NSNull(), "updateBusy": false, "locale": NativeLocalization.currentPreference,
+                "appearance": defaults.string(forKey: "appearance") ?? "glass",
                 "currency": defaults.string(forKey: "currency") ?? "USD",
                 "currencySymbol": defaults.string(forKey: "currencySymbol") ?? "$",
                 "exchangeRate": defaults.object(forKey: "exchangeRate") ?? 1.0,
@@ -319,10 +320,12 @@ final class NativeBridge {
             "menuBarIconStyle": MenuBarIconStyle.current().rawValue,
             // Legacy field kept so an older bundled dashboard still renders a
             // sensible toggle state.
-            "animatedIcon": MenuBarIconStyle.current() != .static,
+            "animatedIcon": ![MenuBarIconStyle.static, .none].contains(MenuBarIconStyle.current()),
             "toastOnReset": WeeklyLimitResetDetector.toastEnabled(),
             "confettiOnReset": WeeklyLimitResetDetector.confettiEnabled(),
             "autoUpdateEnabled": UpdateChecker.shared.autoUpdateEnabled,
+            "openAfterUpdate": UpdateChecker.shared.openAfterUpdateEnabled,
+            "openAfterUpdateSupported": true,
             "launchAtLogin": launchAtLoginValue,
             "launchAtLoginSupported": launchAtLoginSupported,
             "dynamicIslandEnabled": UserDefaults.standard.bool(forKey: DynamicIslandController.enabledDefaultsKey),
@@ -331,10 +334,12 @@ final class NativeBridge {
             // the dashboard can gate the Labs toggle on its presence.
             "dynamicIslandSupported": false,
             "version": UpdateChecker.shared.currentVersion(),
+            "launchedAfterUpdate": ProcessInfo.processInfo.arguments.contains("--updated"),
             "updateStatus": UpdateChecker.shared.statusText ?? NSNull(),
             "updateBusy": UpdateChecker.shared.isBusy,
             "isSyncing": viewModel?.isSyncing ?? false,
             "locale": NativeLocalization.currentPreference,
+            "appearance": UserDefaults.standard.string(forKey: "appearance") ?? "glass",
             "currency": UserDefaults.standard.string(forKey: "MenuBarCurrency") ?? "USD",
             "currencySymbol": UserDefaults.standard.string(forKey: "MenuBarCurrencySymbol") ?? "$",
             "exchangeRate": UserDefaults.standard.object(forKey: "MenuBarExchangeRate") as? Double ?? 1.0,
@@ -405,6 +410,11 @@ final class NativeBridge {
                 UpdateChecker.shared.autoUpdateEnabled = bool
                 NotificationCenter.default.post(name: .nativeSettingsChanged, object: nil)
             }
+        case "openAfterUpdate":
+            if let bool = value as? Bool {
+                UpdateChecker.shared.openAfterUpdateEnabled = bool
+                NotificationCenter.default.post(name: .nativeSettingsChanged, object: nil)
+            }
         case "launchAtLogin":
             if let bool = value as? Bool {
                 setLaunchAtLogin(bool)
@@ -435,6 +445,10 @@ final class NativeBridge {
                 }
                 StatusBarController.setMenuBarIconHidden(bool)
                 NotificationCenter.default.post(name: .nativeSettingsChanged, object: nil)
+            }
+        case "appearance":
+            if let appearance = value as? String, ["classic", "glass"].contains(appearance) {
+                UserDefaults.standard.set(appearance, forKey: "appearance")
             }
         case "locale":
             LocalizationObserver.shared.storePreference(value)

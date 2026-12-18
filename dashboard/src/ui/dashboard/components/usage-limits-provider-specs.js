@@ -143,10 +143,10 @@ export const PROVIDER_LIMIT_SPECS = {
       return [
         // 5h above 7d within each model group, matching Claude/Codex. The
         // slot mapping (3p-weekly → primary, …) is unchanged; only display order.
-        { key: "claude-5h", labelKey: "limits.label.antigravity_claude_5h", window: data.secondary_window },
-        { key: "claude-weekly", labelKey: "limits.label.antigravity_claude_weekly", window: data.primary_window },
-        { key: "gemini-5h", labelKey: "limits.label.antigravity_gemini_5h", window: data.quaternary_window },
-        { key: "gemini-weekly", labelKey: "limits.label.antigravity_gemini_weekly", window: data.tertiary_window },
+        { key: "claude-5h", labelKey: "limits.label.antigravity_claude_5h", window: data.secondary_window, windowSecondsField: "limit_window_seconds" },
+        { key: "claude-weekly", labelKey: "limits.label.antigravity_claude_weekly", window: data.primary_window, windowSecondsField: "limit_window_seconds" },
+        { key: "gemini-5h", labelKey: "limits.label.antigravity_gemini_5h", window: data.quaternary_window, windowSecondsField: "limit_window_seconds" },
+        { key: "gemini-weekly", labelKey: "limits.label.antigravity_gemini_weekly", window: data.tertiary_window, windowSecondsField: "limit_window_seconds" },
       ];
     },
   },
@@ -326,6 +326,31 @@ export const PROVIDER_LIMIT_SPECS = {
       return [];
     },
   },
+  // Muse Code subscription quota (muse usage --json): rolling 5-hour window
+  // plus weekly window, with server-supplied reset instants and fixed window
+  // lengths (18000 / 604800) for pace projection.
+  muse: {
+    windows(data) {
+      return [
+        { key: "5h", labelKey: "limits.label.muse_5h", window: data.primary_window, windowSecondsField: "limit_window_seconds" },
+        { key: "weekly", labelKey: "limits.label.muse_weekly", window: data.secondary_window, windowSecondsField: "limit_window_seconds" },
+      ];
+    },
+  },
+  doubao: {
+    // Doubao subscription credits: 5-hour + 7-day rolling windows plus the
+    // plan-month window, straight from the usage_detail endpoint. Windows
+    // without credit numbers carry no empty-bucket risk, but a server 0/0
+    // bucket is dropped like Qoder's (no quota to read, full bar in
+    // remaining mode). Free accounts send empty groups → every row drops.
+    windows(data) {
+      return [
+        { key: "5h", labelKey: "limits.label.doubao_5h", window: dropEmptyQoderWindow(data.primary_window), windowSeconds: 5 * 3600 },
+        { key: "7d", labelKey: "limits.label.doubao_7d", window: dropEmptyQoderWindow(data.secondary_window), windowSeconds: 7 * 86400 },
+        { key: "monthly", labelKey: "limits.label.doubao_monthly", window: dropEmptyQoderWindow(data.tertiary_window) },
+      ];
+    },
+  },
 };
 
 const GROK_PRODUCT_LABEL_KEYS = {
@@ -423,5 +448,10 @@ export function usageLimitsLabelCopyAnchor() {
     copy("limits.label.devin_weekly"),
     copy("limits.label.workbuddy_plan"),
     copy("limits.label.workbuddy_addon"),
+    copy("limits.label.muse_5h"),
+    copy("limits.label.muse_weekly"),
+    copy("limits.label.doubao_5h"),
+    copy("limits.label.doubao_7d"),
+    copy("limits.label.doubao_monthly"),
   ];
 }

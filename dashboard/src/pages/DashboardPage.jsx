@@ -1,4 +1,5 @@
 import { ForkDeviceUsageCard } from "../components/ForkDeviceUsageCard.jsx";
+import { useLocation, useNavigationType } from "react-router-dom";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAccountView } from "../contexts/AccountViewContext.jsx";
 import { useActivityHeatmap } from "../hooks/use-activity-heatmap";
@@ -8,6 +9,7 @@ import { useTrendData } from "../hooks/use-trend-data";
 import { useUsageData } from "../hooks/use-usage-data";
 import { useUsageLimits } from "../hooks/use-usage-limits";
 import { useUsageModelBreakdown } from "../hooks/use-usage-model-breakdown";
+import { buildProfileOptions, mergeKnownProfiles, profileSourceIds } from "../lib/profile-filter.js";
 import {
   isAccessTokenReady,
   normalizeAccessToken,
@@ -21,6 +23,12 @@ import { useTokenFormat } from "../hooks/useTokenFormat.js";
 import { TOKEN_FORMAT_MODES } from "../lib/token-format.js";
 import { getDetailsSortColumns, sortDailyRows } from "../lib/daily";
 import { getRangeForPeriod } from "../lib/date-range";
+import {
+  DEFAULT_OVERVIEW_PERIOD,
+  OVERVIEW_PERIODS,
+  readOverviewPeriod,
+  resolveDashboardOpeningPeriods,
+} from "../lib/overview-period-pref.js";
 import { DETAILS_PAGE_SIZE, paginateRows, trimLeadingZeroMonths } from "../lib/details";
 import {
   toDisplayNumber,
@@ -28,7 +36,6 @@ import {
 } from "../lib/format";
 import { formatSummaryCost } from "../lib/summary-cost";
 import { shouldShowInstallCard } from "../lib/install-status";
-import { isLocalDashboardHost } from "../lib/host-mode";
 import { forkApi } from "../lib/fork-api";
 import { getMockNow, isMockEnabled } from "../lib/mock-data";
 import { publishUsageLimitsPreloadState } from "../lib/dashboard-preload.js";
@@ -36,6 +43,7 @@ import { startLocalUsageAutoRefresh } from "../lib/local-usage-auto-refresh";
 import { buildDailyBreakdownRange, selectDailyBreakdownRows } from "../lib/daily-breakdown";
 import { buildFleetData, buildTopModels, resolveDisplayTokens } from "../lib/model-breakdown";
 import { safeWriteClipboard } from "../lib/safe-browser";
+import { isLocalDashboardHost, isProductionHost } from "../lib/host-mode";
 import { isScreenshotModeEnabled } from "../lib/screenshot-mode";
 import {
   formatTimeZoneLabel,
@@ -64,10 +72,12 @@ import { useShareCardData } from "../ui/share/use-share-card-data";
 import { runSingleFlight } from "../lib/single-flight";
 import {
   LOCAL_DASHBOARD_REFRESH_OPTIONS,
+  localSyncWarnings,
   refreshDashboardAggregates,
 } from "../lib/dashboard-refresh";
 
-const PERIODS = ["day", "week", "month", "total", "custom"];
+const PERIODS = [...OVERVIEW_PERIODS, "custom"];
+let trendReturnEntry = null;
 const DETAILS_DATE_KEYS = new Set(["day", "hour", "month"]);
 const DETAILS_PAGED_PERIODS = new Set(["day", "total", "custom"]);
 
@@ -113,11 +123,6 @@ function getHeatmapValue(cell) {
   return cell?.billable_total_tokens ?? cell?.value ?? cell?.total_tokens;
 }
 
-function isProductionHost(hostname) {
-  if (!hostname) return false;
-  return hostname === "www.tokentracker.cc" || hostname === "tokentracker.cc";
-}
-
 function isForceInstallEnabled() {
   if (typeof window === "undefined") return false;
   const params = new URLSearchParams(window.location.search);
@@ -160,6 +165,8 @@ export function DashboardPage({
   const [installCopied, setInstallCopied] = useState(false);
   const [sessionExpiredCopied, setSessionExpiredCopied] = useState(false);
   const [manualSyncLoading, setManualSyncLoading] = useState(false);
+  const [syncWarnings, setSyncWarnings] = useState([]);
+  const localScanGeneration = useRef(0);
   const [dashboardContentShown, setDashboardContentShown] = useState(false);
   const mainContentVisibleNotifiedRef = useRef(false);
   const mockEnabled = isMockEnabled();
@@ -259,8 +266,10 @@ export function DashboardPage({
   ]);
 
   // 本地模式判断
-  const isLocalMode = typeof window !== "undefined" &&
-    (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
+  const isLocalMode = isLocalDashboardHost();
+  // The loopback usage endpoints read the local queue. A pending cloud session
+  // refresh must not delay these cards. Shared and simulated views keep their tokens.
+  const usageAccessToken = isLocalMode && !accountView && !publicMode && !mockEnabled ? null : accessToken;
 
   useEffect(() => {
     // 本地模式：跳过登录检查，直接获取 userStatus
@@ -351,9 +360,14 @@ export function DashboardPage({
   const tzOffsetMinutes = useMemo(() => getBrowserTimeZoneOffsetMinutes(), []);
   const mockNow = useMemo(() => getMockNow(), []);
   const cacheKey = publicMode ? null : auth?.userId || auth?.email || "default";
-  const [selectedPeriod, setSelectedPeriod] = useState("month");
-  const [customFrom, setCustomFrom] = useState(null);
-  const [customTo, setCustomTo] = useState(null);
+  const location = useLocation();
+  const navigationType = useNavigationType();
+  const [trendReturn] = useState(() => navigationType === "POP" && trendReturnEntry?.key === location.key ? trendReturnEntry : null);
+  const [initialPeriods] = useState(() => resolveDashboardOpeningPeriods({ publicMode, trendReturn }));
+  const [selectedPeriod, setSelectedPeriod] = useState(initialPeriods.selectedPeriod);
+  const [customFrom, setCustomFrom] = useState(trendReturn?.from ?? null);
+  const [customTo, setCustomTo] = useState(trendReturn?.to ?? null);
+  const [customTimes, setCustomTimes] = useState(trendReturn?.times ?? null);
   const [customRangeOpen, setCustomRangeOpen] = useState(false);
   const period = screenshotMode ? "total" : selectedPeriod;
   // Rollover-aware "today": the tray keeps this WebView alive for days, so a
@@ -383,6 +397,9 @@ export function DashboardPage({
   }, [mockNow, period, todayKey, timeZone, tzOffsetMinutes, customFrom, customTo]);
   const from = range.from;
   const to = range.to;
+  const allowTimes = isLocalMode && !accountView && !publicMode && !mockEnabled && !screenshotMode;
+  const timeWindow = allowTimes && period === "custom" && customTimes
+    ? `${from}T${customTimes.start}/${to}T${customTimes.end}` : "";
 
   const [storedDevice, setSelectedDevice] = useState(null);
   // Fork local view: WebDAV-imported devices are not offline snapshots, so
@@ -407,6 +424,11 @@ export function DashboardPage({
       cancelled = true;
     };
   }, [forkDeviceView]);
+  // Split Claude profiles (tokentracker split-scan-roots) exist only in local
+  // data, so the profile choice is ignored in the account (cloud) view.
+  const [storedProfile, setSelectedProfile] = useState("");
+  const [knownProfiles, setKnownProfiles] = useState([]);
+  const selectedProfile = accountView ? "" : storedProfile;
   const [currentDeviceId, setCurrentDeviceId] = useState(() => getCurrentDeviceId());
   useEffect(() => {
     const refreshCurrentDevice = () => setCurrentDeviceId(getCurrentDeviceId());
@@ -418,7 +440,7 @@ export function DashboardPage({
     };
   }, []);
   const { devices: accountDevices, accountSources: accountDeviceSources, refresh: refreshAccountDevices,
-    loading: devicesLoading, revision: localUsageRevision } = useAccountDevices({
+    loading: devicesLoading, revision: localUsageRevision, localReady: localDevicesReady } = useAccountDevices({
     from,
     to,
     timeZone,
@@ -542,8 +564,10 @@ export function DashboardPage({
     error: usageError,
     refresh: refreshUsage,
   } = useUsageData({
+    timeWindow,
     baseUrl,
     accessToken,
+    profile: selectedProfile,
     guestAllowed,
     from,
     to,
@@ -563,8 +587,10 @@ export function DashboardPage({
     loading: dailyBreakdownLoading,
     refresh: refreshDailyBreakdown,
   } = useUsageData({
+    timeWindow,
     baseUrl,
     accessToken,
+    profile: selectedProfile,
     guestAllowed,
     from: dailyBreakdownRange.from,
     to: dailyBreakdownRange.to,
@@ -592,6 +618,7 @@ export function DashboardPage({
     loading: modelBreakdownLoading,
     refresh: refreshModelBreakdown,
   } = useUsageModelBreakdown({
+    timeWindow,
     baseUrl,
     accessToken,
     guestAllowed,
@@ -607,12 +634,24 @@ export function DashboardPage({
     deviceId: usageDeviceId,
   });
 
+  // The Profile selector lists the sources the (unfiltered) breakdown reports
+  // for a provider that has split profiles, and remembers them across periods.
+  useEffect(() => {
+    const ids = profileSourceIds((modelBreakdown?.sources || []).map((s) => s?.source));
+    if (ids.length) setKnownProfiles((prev) => mergeKnownProfiles(prev, ids));
+  }, [modelBreakdown]);
+  const profileOptions = useMemo(
+    () => (accountView ? [] : buildProfileOptions(knownProfiles)),
+    [accountView, knownProfiles, resolvedLocale],
+  );
+
   const [projectUsageLimit, setProjectUsageLimit] = useState(3);
   const {
     entries: projectUsageEntries,
     loading: projectUsageLoading,
     refresh: refreshProjectUsage,
   } = useProjectUsageSummary({
+    timeWindow,
     baseUrl,
     accessToken,
     from,
@@ -638,8 +677,10 @@ export function DashboardPage({
     loading: trendLoading,
     refresh: refreshTrend,
   } = useTrendData({
+    timeWindow,
     baseUrl,
     accessToken,
+    profile: selectedProfile,
     guestAllowed,
     period,
     from,
@@ -665,10 +706,12 @@ export function DashboardPage({
     () => ({
       baseUrl,
       accessToken,
+    profile: selectedProfile,
       guestAllowed,
       cacheKey,
       timeZone: trendTimeZone,
       tzOffsetMinutes: trendTzOffsetMinutes,
+      timeWindow,
       now: mockNow,
       // Carry the account (cross-device cloud) scope into the zoom modal so its
       // granularity drill-down reads the SAME source as the main trend chart —
@@ -680,9 +723,9 @@ export function DashboardPage({
       deviceId: usageDeviceId,
     }),
     [
-      baseUrl, accessToken, guestAllowed, cacheKey, trendTimeZone, trendTzOffsetMinutes, mockNow,
+      baseUrl, accessToken, guestAllowed, cacheKey, trendTimeZone, trendTzOffsetMinutes, timeWindow, mockNow,
       accountView, accountAccessToken, accountRevision, accountViewResolving,
-      selectedDevice,
+      selectedDevice, selectedProfile,
     ],
   );
 
@@ -694,6 +737,7 @@ export function DashboardPage({
   } = useActivityHeatmap({
     baseUrl,
     accessToken,
+    profile: selectedProfile,
     guestAllowed,
     weeks: 52,
     cacheKey,
@@ -818,6 +862,29 @@ export function DashboardPage({
   }, [daily, period, trendRows, useDailyTrend]);
   const trendFromForDisplay = useDailyTrend ? from : trendFrom;
   const trendToForDisplay = useDailyTrend ? to : trendTo;
+  const canDrillIntoSessions = isLocalMode && !publicMode && !accountView && !mockEnabled && !screenshotMode &&
+    localDevicesReady && !selectedDevice && !activeDevices.some((device) => device.imported_at);
+  const rememberTrendLocation = useCallback((event) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    const chart = event.currentTarget.closest("[data-trend-chart]");
+    trendReturnEntry = {
+      key: location.key, period: selectedPeriod, from: customFrom, to: customTo, times: customTimes,
+      y: chart?.getBoundingClientRect().top ?? 0,
+    };
+  }, [location.key, selectedPeriod, customFrom, customTo, customTimes]);
+
+  useEffect(() => {
+    if (!trendReturn || trendReturnEntry !== trendReturn || trendLoading || !trendRowsForDisplay?.length) return;
+    const frame = window.requestAnimationFrame(() => {
+      const chart = document.querySelector("[data-trend-chart]");
+      if (!chart) return;
+      const delta = chart.getBoundingClientRect().top - trendReturn.y;
+      const scroller = chart.closest("#app-main-content") ?? window;
+      if (delta) scroller.scrollBy({ top: delta, behavior: "instant" });
+      trendReturnEntry = null;
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [trendReturn, trendLoading, trendRowsForDisplay, canDrillIntoSessions]);
 
   function renderDetailCell(row, key) {
     if (row?.future) return "—";
@@ -911,11 +978,11 @@ export function DashboardPage({
     return count;
   }, [signedIn, mockEnabled, heatmap?.active_days, heatmap?.weeks, heatmapDaily]);
 
-  const [prevPeriod, setPrevPeriod] = useState("month");
+  const [prevPeriod, setPrevPeriod] = useState(initialPeriods.prevPeriod);
   const handlePeriodChange = useCallback((p) => {
     if (accountView && !publicMode) recordCloudPromptIntent(auth?.userId, "history");
     if (p === "custom") {
-      setPrevPeriod((prev) => (prev === "custom" ? "month" : prev));
+      setPrevPeriod((prev) => (prev === "custom" ? (publicMode ? DEFAULT_OVERVIEW_PERIOD : readOverviewPeriod()) : prev));
       setSelectedPeriod((cur) => {
         // If already have custom dates, switch to custom immediately
         if (customFrom && customTo) return "custom";
@@ -929,8 +996,9 @@ export function DashboardPage({
     }
   }, [customFrom, customTo, accountView, publicMode, auth?.userId]);
 
-  const handleCustomRangeApply = useCallback((fromDate, toDate) => {
+  const handleCustomRangeApply = useCallback((fromDate, toDate, times = null) => {
     if (accountView && !publicMode) recordCloudPromptIntent(auth?.userId, "history");
+    setCustomTimes(times);
     setCustomFrom(fromDate);
     setCustomTo(toDate);
     setSelectedPeriod("custom");
@@ -940,10 +1008,10 @@ export function DashboardPage({
   const handleCustomRangeOpenChange = useCallback((open) => {
     setCustomRangeOpen(open);
     // If popover closed without applying and no custom dates exist, revert
-    if (!open && selectedPeriod === "custom" && !customFrom) {
+    if (!open && selectedPeriod === "custom" && (!customFrom || !customTo)) {
       setSelectedPeriod(prevPeriod);
     }
-  }, [selectedPeriod, customFrom, prevPeriod]);
+  }, [selectedPeriod, customFrom, customTo, prevPeriod]);
 
   // Refreshes can originate from the manual button, a visibility event, and
   // the local queue watcher at nearly the same time.  Keep one in-flight
@@ -961,6 +1029,7 @@ export function DashboardPage({
       to || "",
       todayKey || "",
       selectedDevice || "all",
+      selectedProfile || "all",
       timeZone || "",
       tzOffsetMinutes ?? "",
     ].join("\u001f"),
@@ -972,6 +1041,7 @@ export function DashboardPage({
       from,
       period,
       selectedDevice,
+      selectedProfile,
       timeZone,
       todayKey,
       to,
@@ -1056,8 +1126,12 @@ export function DashboardPage({
       });
     }
     let active = true;
+    const scan = localScanGeneration.current;
     localReloadSyncPromiseRef.current
-      .then(() => {
+      .then((result) => {
+        if (active && scan === 0 && localScanGeneration.current === scan) {
+          setSyncWarnings((previous) => localSyncWarnings(result, previous));
+        }
         if (active) return refreshUsageStatsRef.current();
         return undefined;
       })
@@ -1103,7 +1177,9 @@ export function DashboardPage({
     setManualSyncLoading(true);
     try {
       if (isLocalMode) {
-        await triggerLocalSync(LOCAL_DASHBOARD_REFRESH_OPTIONS);
+        const scan = ++localScanGeneration.current;
+        const result = await triggerLocalSync(LOCAL_DASHBOARD_REFRESH_OPTIONS);
+        if (scan === localScanGeneration.current) setSyncWarnings((previous) => localSyncWarnings(result, previous));
       }
       await refreshAll();
     } catch (error) {
@@ -1239,6 +1315,7 @@ export function DashboardPage({
   const hasSummary = summary != null;
   const summaryTotalTokens = hasSummary ? getBillableTotal(summary) : 0;
   const summaryValue = formatTokens(summaryTotalTokens);
+  const displayTotalTokens = toDisplayNumber(summaryTotalTokens);
   const toggleSummaryFormat = useCallback(() => {
     setTokenFormatMode(
       tokenFormatMode === TOKEN_FORMAT_MODES.COMPACT
@@ -1252,52 +1329,6 @@ export function DashboardPage({
   const coreIndexCollapseAria = copy("dashboard.core_index.collapse_aria");
   const coreIndexExpandAria = copy("dashboard.core_index.expand_aria");
   const allowBreakdownToggle = !screenshotMode;
-  const placeholderShort = copy("shared.placeholder.short");
-  const agentSummary = useMemo(() => {
-    const sources = Array.isArray(modelBreakdown?.sources) ? modelBreakdown.sources : [];
-    let topSource = null;
-    let topSourceTokens = 0;
-
-    for (const source of sources) {
-      const tokens = resolveDisplayTokens(source?.totals);
-      if (!Number.isFinite(tokens) || tokens <= 0) continue;
-      if (tokens > topSourceTokens) {
-        topSourceTokens = tokens;
-        topSource = source;
-      }
-    }
-
-    let agentName = placeholderShort;
-    let modelName = placeholderShort;
-    let modelPercent = "0.0";
-
-    if (topSource && topSourceTokens > 0) {
-      agentName = topSource?.source ? String(topSource.source).toUpperCase() : placeholderShort;
-      const models = Array.isArray(topSource?.models) ? topSource.models : [];
-      let topModelTokens = 0;
-      for (const model of models) {
-        const tokens = resolveDisplayTokens(model?.totals);
-        if (!Number.isFinite(tokens) || tokens <= 0) continue;
-        if (tokens > topModelTokens) {
-          topModelTokens = tokens;
-          modelName = model?.model ? String(model.model) : placeholderShort;
-        }
-      }
-      if (topModelTokens > 0) {
-        modelPercent = ((topModelTokens / topSourceTokens) * 100).toFixed(1);
-      }
-    }
-
-    return { agentName, modelName, modelPercent };
-  }, [modelBreakdown, placeholderShort]);
-  const displayTotalTokens = toDisplayNumber(summaryTotalTokens);
-  const twitterTotalTokens = displayTotalTokens === "-" ? placeholderShort : displayTotalTokens;
-  const screenshotTwitterText = copy("dashboard.screenshot.twitter_text", {
-    total_tokens: twitterTotalTokens,
-    agent_name: agentSummary.agentName,
-    model_name: agentSummary.modelName,
-    model_percent: agentSummary.modelPercent,
-  });
   const periodsForDisplay = useMemo(() => (screenshotMode ? [] : PERIODS), [screenshotMode]);
 
   const metricsRows = useMemo(
@@ -1354,24 +1385,25 @@ export function DashboardPage({
     () => buildFleetData(modelBreakdown, { copyFn: copy }),
     [modelBreakdown],
   );
-  const topModels = useMemo(
-    () => buildTopModels(modelBreakdown, { limit: 3, copyFn: copy }),
+  const rankedModels = useMemo(
+    () => buildTopModels(modelBreakdown, { limit: Number.MAX_SAFE_INTEGER, copyFn: copy }),
     [modelBreakdown],
   );
+  const topModels = useMemo(() => rankedModels.slice(0, 3), [rankedModels]);
 
   const shareCardData = useShareCardData({
-    enabled: shareModalOpen,
-    handle: identityDisplayName,
+    handle: publicMode ? identityDisplayName : identityLabel,
     startDate: identityStartDate,
     activeDays,
     summary,
-    topModels,
+    topModels: rankedModels,
+    trendRows: trendRowsForDisplay,
+    today: todayKey,
     period,
     periodFrom: from,
     periodTo: to,
     heatmap,
-    accessToken: typeof accessToken === "string" ? accessToken : null,
-    userId: auth?.userId || null,
+    costLabel: summaryCostValue,
     currency,
     exchangeRate: rate,
   });
@@ -1468,6 +1500,12 @@ export function DashboardPage({
   return (
     <>
     <DashboardView
+      cloudNotice={isLocalMode && !publicMode && !accountView && !mockEnabled && syncWarnings.length ? (
+        <div role="status" className="mb-3 text-sm text-amber-700 dark:text-amber-300">
+          {syncWarnings.includes("qoder_unreadable") && <p>{copy("dashboard.sync.qoder_unreadable")}</p>}
+          {syncWarnings.includes("cursor_export_failed") && <p>{copy("dashboard.sync.cursor_export_failed")}</p>}
+        </div>
+      ) : null}
       copy={copy}
       onOpenShare={openShareModal}
       screenshotMode={screenshotMode}
@@ -1481,7 +1519,8 @@ export function DashboardPage({
       projectUsageEntries={projectUsageEntries}
       projectUsageLimit={projectUsageLimit}
       setProjectUsageLimit={setProjectUsageLimit}
-      projectDetailQuery={{ from, to, timeZone, tzOffsetMinutes }}
+      projectDetailQuery={{ from, to, timeZone, tzOffsetMinutes, timeWindow }}
+      canTimeModels={canDrillIntoSessions && !selectedProfile}
       topModels={topModels}
       signedIn={signedIn}
       publicMode={publicMode}
@@ -1499,6 +1538,7 @@ export function DashboardPage({
       trendFromForDisplay={trendFromForDisplay}
       trendToForDisplay={trendToForDisplay}
       trendZoomConfig={trendZoomConfig}
+      onSessionDrilldown={canDrillIntoSessions ? rememberTrendLocation : null}
       usageFrom={from}
       usageTo={to}
       period={period}
@@ -1507,6 +1547,8 @@ export function DashboardPage({
       periodsForDisplay={periodsForDisplay}
       setSelectedPeriod={handlePeriodChange}
       customFrom={customFrom}
+      allowTimes={allowTimes}
+      customTimes={allowTimes ? customTimes : null}
       customTo={customTo}
       onCustomRangeApply={handleCustomRangeApply}
       customRangeOpen={customRangeOpen}
@@ -1571,6 +1613,9 @@ export function DashboardPage({
         if (accountView && !publicMode) recordCloudPromptIntent(auth?.userId, "view");
         setSelectedDevice(v || null);
       }}
+      profileOptions={profileOptions}
+      selectedProfile={selectedProfile}
+      onProfileChange={(v) => setSelectedProfile(v || "")}
       deviceUsageBlock={deviceUsageBlock}
       localHistoryOnly={!accountView && activeDevices.some((device) => device.imported_at)}
       localHistoryRevision={accountView ? 0 : localUsageRevision}
@@ -1583,7 +1628,6 @@ export function DashboardPage({
       open={shareModalOpen}
       onClose={closeShareModal}
       data={shareCardData}
-      twitterText={screenshotTwitterText}
     />
     </>
   );

@@ -5,7 +5,13 @@ const fssync = require("node:fs");
 const cp = require("node:child_process");
 
 const { resolveTrackerPaths } = require("../lib/tracker-paths");
-const { createLocalApiHandler, resolveQueuePath } = require("../lib/local-api");
+const {
+  createLocalApiHandler,
+  isAllowedHostHeader,
+  normalizeLocalHostAlias,
+  parseLocalHosts,
+  resolveQueuePath,
+} = require("../lib/local-api");
 const { ensurePricingLoaded } = require("../lib/pricing");
 const { serveStaticFile } = require("../lib/static-server");
 const { openInBrowser } = require("../lib/browser-auth");
@@ -137,10 +143,39 @@ async function cmdServe(argv) {
     // keeps reporting its old runtime version instead of reading the new
     // package.json from disk.
     serverVersion: CURRENT_PACKAGE_VERSION,
+    localHosts: opts.localHostsExplicit ? opts.localHosts : null,
   });
+  // The Host guard runs before dispatch (upstream contract). Resolve the same
+  // allowlist the handler would: explicit flags, then env, then config.json.
+  handleApi.isAllowedRequestHost = (headers) => {
+    let allowList = [];
+    if (opts.localHostsExplicit) allowList = parseLocalHosts(opts.localHosts);
+    else {
+      const envLocalHosts = process.env.TOKENTRACKER_LOCAL_HOSTS;
+      if (typeof envLocalHosts === "string" && envLocalHosts.trim()) {
+        allowList = parseLocalHosts(envLocalHosts);
+      } else {
+        try {
+          const parsed = JSON.parse(fssync.readFileSync(path.join(trackerDir, "config.json"), "utf8"));
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            allowList = parseLocalHosts(parsed.localHosts);
+          }
+        } catch { /* fail closed to [] */ }
+      }
+    }
+    return isAllowedHostHeader(headers, { localHosts: allowList });
+  };
 
   const server = http.createServer(async (req, res) => {
     try {
+      if (!handleApi.isAllowedRequestHost(req.headers)) {
+        res.writeHead(403, {
+          "Content-Type": "application/json",
+          "Cache-Control": "no-store",
+        });
+        res.end(JSON.stringify({ code: "untrusted_host", error: "Host not allowed." }));
+        return;
+      }
       const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
 
       // CORS preflight
@@ -176,6 +211,8 @@ async function cmdServe(argv) {
 
       sendNotFound(res);
     } catch (e) {
+      process.stderr.write(`[serve] request failed: ${e && e.stack ? e.stack : e}
+`);
       if (!res.headersSent) {
         res.writeHead(500, { "Content-Type": "text/plain" });
         res.end("Internal Server Error");
@@ -259,6 +296,17 @@ async function cmdServe(argv) {
     }
   }
 
+  // Warm the local sessions sidecar and default browser payload after startup
+  // maintenance + initial sync complete so opening the Sessions tab hits memory
+  // without contending with the startup sync pass.
+  if (process.env.TOKENTRACKER_DISABLE_SESSIONS_PREWARM !== "1" && typeof handleApi.warmSessionsCache === "function") {
+    setTimeout(() => {
+      handleApi.warmSessionsCache().catch(() => {});
+    }, 500).unref();
+  }
+
+  // Opt-in Ollama usage proxy (`tracker ollama-proxy enable`); idle until enabled.
+  const ollamaProxy = startConfiguredOllamaProxy(trackerDir);
   // The Windows desktop app keeps this server alive even when the dashboard
   // window is closed. Provider hooks are the fast path, but they can be removed
   // by a tool update or skipped by a provider. Scan every local source once a
@@ -317,6 +365,7 @@ async function cmdServe(argv) {
     nativeBackgroundSync?.stop();
     webdavStop?.();
     historyStopped = true; clearTimeout(historyTimer);
+    ollamaProxy?.stop();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 3000);
   };
@@ -353,7 +402,7 @@ function startNativeBackgroundSync({
     const child = cp.spawn(
       process.execPath,
       [path.join(__dirname, "..", "..", "bin", "tracker.js"), "sync", ...args],
-      { stdio: "ignore", windowsHide: true, env },
+      { stdio: ["ignore", "ignore", "inherit"], windowsHide: true, env },
     );
     child.unref();
     child.once("error", reject);
@@ -673,6 +722,24 @@ async function ensurePortFree(
   await new Promise((r) => setTimeout(r, 500));
 }
 
+function startConfiguredOllamaProxy(trackerDir) {
+  const { readOllamaProxyConfig, startOllamaProxy } = require("../lib/ollama-proxy");
+  const config = readOllamaProxyConfig(trackerDir);
+  try {
+    // Binds nothing while disabled; the config is re-read so enable/disable
+    // apply to this running server without a restart.
+    return startOllamaProxy({
+      trackerDir,
+      upstream: config.upstream,
+      isEnabled: () => readOllamaProxyConfig(trackerDir).enabled,
+      log: (line) => process.stdout.write(`${line}\n`),
+    });
+  } catch (e) {
+    process.stdout.write(`Ollama proxy warning: ${e?.message || e}\n`);
+    return null;
+  }
+}
+
 function isApiPath(pathname) {
   return (
     pathname.startsWith("/api/")
@@ -799,9 +866,31 @@ function resolveDefaultPort(env = process.env, readFileFn) {
   return isRunningUnderWsl(env, readFileFn) ? WSL_DEFAULT_PORT : DEFAULT_PORT;
 }
 
+function addCliLocalHosts(target, rawValue) {
+  if (typeof rawValue !== "string" || !rawValue.trim()) {
+    throw new Error("--local-host requires a non-empty hostname");
+  }
+  const parts = rawValue.split(",");
+  for (const part of parts) {
+    const trimmed = part.trim();
+    if (!trimmed) {
+      throw new Error(`Invalid --local-host value: "${rawValue}" contains an empty hostname`);
+    }
+    const normalized = normalizeLocalHostAlias(trimmed);
+    if (!normalized) {
+      throw new Error(`Invalid --local-host hostname: "${trimmed}"`);
+    }
+    if (!target.includes(normalized)) {
+      target.push(normalized);
+    }
+  }
+}
+
 function parseArgs(argv, env = process.env) {
   const envPort = parsePort(env.PORT);
   const defaultPort = resolveDefaultPort(env);
+  const cliLocalHosts = [];
+  let localHostsExplicit = false;
   const opts = {
     port: envPort || defaultPort,
     portExplicit: Boolean(envPort),
@@ -810,6 +899,8 @@ function parseArgs(argv, env = process.env) {
     open: !["macos", "windows", "linux"].includes(env.TOKENTRACKER_APP_SHELL),
     sync: true,
     replace: true,
+    localHosts: [],
+    localHostsExplicit: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -826,8 +917,21 @@ function parseArgs(argv, env = process.env) {
       opts.sync = false;
     } else if (arg === "--no-replace") {
       opts.replace = false;
+    } else if (arg === "--local-host") {
+      if (i + 1 >= argv.length) {
+        throw new Error("--local-host requires a hostname");
+      }
+      localHostsExplicit = true;
+      addCliLocalHosts(cliLocalHosts, argv[++i]);
+    } else if (arg.startsWith("--local-host=")) {
+      localHostsExplicit = true;
+      addCliLocalHosts(cliLocalHosts, arg.slice("--local-host=".length));
     }
   }
+  opts.localHostsExplicit = localHostsExplicit;
+  opts.localHosts = localHostsExplicit
+    ? cliLocalHosts
+    : parseLocalHosts(env.TOKENTRACKER_LOCAL_HOSTS);
   return opts;
 }
 

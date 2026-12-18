@@ -1,5 +1,7 @@
+import { Control, GlassTextField } from "../../components/GlassControls.jsx";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { AlertCircle, ChevronDown, Gift, Clock as ClockIcon, Infinity as InfinityIcon } from "lucide-react";
+import { AlertCircle, ChevronDown, Gift, Globe, Clock as ClockIcon, Infinity as InfinityIcon } from "lucide-react";
+import { CursorConnectionControl } from "./CursorConnectionControl.jsx";
 import { FadeIn } from "../../foundation/FadeIn.jsx";
 import { copy, getCopyLocale } from "../../../lib/copy";
 import { LIMIT_DISPLAY_MODES } from "../../../hooks/use-limits-display-prefs.js";
@@ -15,6 +17,7 @@ import { PROVIDER_LIMIT_SPECS } from "./usage-limits-provider-specs.js";
 import { HoverTooltip } from "../../components/HoverTooltip.jsx";
 import { cycleView, countdownText, remainingLabel } from "../../../lib/subscription-display.js";
 import { saveProviderApiKey } from "../../../lib/api";
+import { safeWriteClipboard } from "../../../lib/safe-browser";
 
 const LIMITS_PROVIDER_ICON_CLASS = "shrink-0 text-oai-black dark:text-oai-white";
 
@@ -32,13 +35,13 @@ const PROVIDER_KEY_STORE_ID = {
   zcode: "zcode",
 };
 
-function commandCodeSetupPlatform() {
+function cliSetupPlatform() {
   const ua = typeof navigator === "undefined" ? "" : navigator.userAgent || "";
   return /Windows/i.test(ua) ? "windows" : /Linux/i.test(ua) ? "linux" : "macos";
 }
 
 function commandCodeLoginSnippet() {
-  return commandCodeSetupPlatform() === "windows"
+  return cliSetupPlatform() === "windows"
     ? copy("limits.commandCode.setupHint.snippet_login_windows")
     : copy("limits.commandCode.setupHint.snippet_login");
 }
@@ -47,6 +50,11 @@ function commandCodeLoginSnippet() {
 // so the setup guide and the reauth tooltip share one source of truth.
 function devinLoginSnippet() {
   return copy("limits.devin.setupHint.snippet_login");
+}
+
+/** Return the CLI sign-in command shown in Muse Code setup and reauth hints. */
+function museLoginSnippet() {
+  return copy("limits.muse.setupHint.snippet_login");
 }
 
 function formatReset(isoOrUnix) {
@@ -956,6 +964,77 @@ function ZcodeStartPlanSection({ data, mode, now }) {
   );
 }
 
+// Snapshot of the user's other region (issue 938), read from ZCode's own
+// usage logs. ZCode only queries the balance of the region currently in use
+// (issue 959), so while the other region's log rows are inside the scan
+// window TokenTracker also persists them to the disk cache and serves that
+// snapshot here once they age out; the row below shows the data's age.
+function ZcodeOtherRegionSection({ data, mode, now }) {
+  const [open, setOpen] = useState(false);
+  const containerRef = useRef(null);
+  const labelWidth = useWidestLabelWidth(containerRef);
+  const regionName = copy(data.region === "zai" ? "limits.zcode.region.zai" : "limits.zcode.region.bigmodel");
+  const planLabel = data.plan_label || copy("limits.zcode.start_grants");
+  const title = copy("limits.zcode.other_region.title", { region: regionName, plan: planLabel });
+  const rows = PROVIDER_LIMIT_SPECS.zcode.windows(data)
+    .filter((s) => s.window)
+    .map((s) => ({ spec: s, mode, pace: paceForSpec(s, mode, now) }));
+  const snapshotMs = Date.parse(data.log_timestamp);
+  return (
+    <div className="mt-2 border-t border-oai-gray-200/60 pt-2 dark:border-oai-gray-800">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={(event) => { event.stopPropagation(); setOpen((value) => !value); }}
+        onKeyDown={(event) => event.stopPropagation()}
+        className="flex w-full items-center gap-1.5 rounded text-xs text-oai-gray-500 transition-colors hover:text-oai-gray-800 dark:text-oai-gray-400 dark:hover:text-oai-gray-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500"
+      >
+        <Globe size={13} aria-hidden />
+        <span className="min-w-0 truncate" title={title}>{title}</span>
+        <ChevronDown size={13} aria-hidden className={`ml-auto transition-transform ${open ? "rotate-180" : ""}`} />
+      </button>
+      {open ? (
+        <div
+          ref={containerRef}
+          data-limit-label-group=""
+          className="mt-2 flex flex-col gap-1.5"
+          style={labelWidth > 0 ? { "--tt-limits-label-w": `${labelWidth}px` } : undefined}
+        >
+          <LimitWindowSection rows={rows} mode={mode} />
+          <LimitDetail rows={rows} mode={mode} now={now} />
+          {Number.isFinite(snapshotMs) ? (
+            <StatusLine>
+              {copy("limits.zcode.other_region.snapshot", { time: formatExactReset(snapshotMs) })}
+            </StatusLine>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export function LimitProfileWindows({ provider, data, mode }) {
+  const now = Date.now();
+  const windows = provider === "trae-cn"
+    ? [{ key: "credits", labelKey: "limits.label.qoder_credits", window: data.primary_window, showCreditDetail: true, creditPrecision: 2 }]
+    : PROVIDER_LIMIT_SPECS[provider].windows(data);
+  const rows = windows.filter(s => s.window).map(s => ({ spec: s, mode, pace: paceForSpec(s, mode, now) }));
+  return (
+    <div className="flex flex-col gap-1.5">
+      <LimitWindowSection rows={rows} mode={mode} />
+      <div className="flex flex-wrap gap-x-5 gap-y-1 text-xs tabular-nums text-oai-gray-500 dark:text-oai-gray-400">
+        {rows.map(({ spec }) => {
+          const reset = formatExactReset(resetToMs(readWindowReset(spec.window, spec.resetField)));
+          const quota = spec.showCreditDetail && buildQuotaDetail(spec.window, spec.creditPrecision);
+          if (!reset && !quota) return null;
+          return <span key={spec.key}>{[spec.label || copy(spec.labelKey), quota,
+            reset && copy("limits.hover.resets_at", { time: reset })].filter(Boolean).join(" · ")}</span>;
+        })}
+      </div>
+    </div>
+  );
+}
+
 function renderConfiguredProvider(id, data, title, mode, expanded, onToggle, badge = null, subscription = null, now = Date.now(), onKeySaved = null) {
   const spec = PROVIDER_LIMIT_SPECS[id];
   if (!spec) return null;
@@ -1001,14 +1080,16 @@ function renderConfiguredProvider(id, data, title, mode, expanded, onToggle, bad
 // fetch error). A linked subscription still belongs to this row: it is
 // user-entered data, so its badge/progress stay visible regardless of the
 // tool's own configuration state.
-function renderUnlinkedProvider(id, statusNodes, expanded, onToggle, subscription = null, now = Date.now(), mode = LIMIT_DISPLAY_MODES.USED) {
+function renderUnlinkedProvider(id, statusNodes, expanded, onToggle, subscription = null, now = Date.now(), mode = LIMIT_DISPLAY_MODES.USED, { actions, name = limitProviderName(id) } = {}) {
   const hasSubscription = Boolean(subscription);
   return (
     <ToolGroup
       key={id}
-      name={limitProviderName(id)}
+      name={name}
+      actions={actions}
       providerId={id}
       expandable={hasSubscription}
+      toggleOnHeader={id === "antigravity"}
       expanded={expanded}
       onToggle={onToggle}
       rightAdornment={hasSubscription ? <SubscriptionRightBadge subscription={subscription} /> : null}
@@ -1024,8 +1105,34 @@ function renderUnlinkedProvider(id, statusNodes, expanded, onToggle, subscriptio
   );
 }
 
+/** Render a single provider group across unlinked, error, reauth, stale, and healthy quota states. */
 function renderProviderGroup(id, data, mode, expanded, onToggle, subscription = null, now = Date.now(), onKeySaved = null) {
   if (!PROVIDER_LIMIT_SPECS[id]) return null;
+  const connectionActions = id === "cursor"
+    ? <CursorConnectionControl connected={data?.connection_source === "browser"} onSaved={onKeySaved} />
+    : null;
+  if (id === "claude" && data?.limits_status === "not_applicable") {
+    return renderUnlinkedProvider(id,
+      <StatusLine>{copy("limits.claude.custom_backend")}</StatusLine>,
+      expanded, onToggle, subscription, now, mode);
+  }
+  if (id === "antigravity" && data?.limits_status === "not_installed") {
+    return renderUnlinkedProvider(id, <AntigravityInstallHint />,
+      expanded, onToggle, subscription, now, mode);
+  }
+  if (id === "antigravity" && ["disabled", "unavailable"].includes(data?.limits_status)) {
+    return renderUnlinkedProvider(id,
+      <StatusLine>
+        {data.limits_status === "disabled"
+          ? copy("limits.antigravity.status.disabled")
+          : copy("limits.antigravity.status.unavailable")}{" "}
+        <a className="underline" href="https://github.com/xiufengsun/TokenTracker/blob/main/docs/antigravity-limits.md" target="_blank" rel="noreferrer">
+          {copy("limits.antigravity.status.setup")}
+        </a>
+      </StatusLine>,
+      expanded, onToggle, subscription, now, mode);
+  }
+  if (id === "customCredits" && !data?.configured && !subscription) return null;
   if (!data?.configured) {
     return renderUnlinkedProvider(
       id,
@@ -1038,6 +1145,7 @@ function renderProviderGroup(id, data, mode, expanded, onToggle, subscription = 
         {id === "devin" ? <SetupHint title={copy("limits.devin.setupHint.title")}><DevinSetupHint /></SetupHint> : null}
         {id === "deepseek" ? <SetupHint title={copy("limits.deepseek.setupHint.title")}><DeepseekSetupHint onSaved={onKeySaved} /></SetupHint> : null}
         {id === "zcode" ? <SetupHint title={copy("limits.zcode.setupHint.title")}><ZcodeSetupHint onSaved={onKeySaved} /></SetupHint> : null}
+        {id === "muse" ? <SetupHint title={copy("limits.muse.setupHint.title")}><MuseSetupHint /></SetupHint> : null}
       </>,
       expanded,
       onToggle,
@@ -1057,6 +1165,8 @@ function renderProviderGroup(id, data, mode, expanded, onToggle, subscription = 
       mode,
     );
   }
+  const baseName = limitProviderName(id);
+  const title = data.plan_label ? `${baseName} ${data.plan_label}` : baseName;
   if (data.error) {
     return renderUnlinkedProvider(
       id,
@@ -1074,17 +1184,17 @@ function renderProviderGroup(id, data, mode, expanded, onToggle, subscription = 
         {id === "codingPlan" ? <SetupHint title={copy("limits.codingPlan.setupHint.title")}><ArkCodingPlanSetupHint /></SetupHint> : null}
         {id === "agentPlan" ? <SetupHint title={copy("limits.agentPlan.setupHint.title")}><ArkAgentPlanSetupHint /></SetupHint> : null}
         {id === "devin" ? <SetupHint title={copy("limits.devin.setupHint.title")}><DevinSetupHint /></SetupHint> : null}
+        {id === "muse" ? <SetupHint title={copy("limits.muse.setupHint.title")}><MuseSetupHint /></SetupHint> : null}
       </>,
       expanded,
       onToggle,
       subscription,
       now,
       mode,
+      { actions: connectionActions, name: id === "customCredits" ? title : baseName },
     );
   }
 
-  const baseName = limitProviderName(id);
-  const title = data.plan_label ? `${baseName} ${data.plan_label}` : baseName;
   let badge = null;
   // Reauth is more actionable than a cached/live freshness badge: the bars
   // will not move again until the user signs in, even if a disk snapshot
@@ -1095,7 +1205,9 @@ function renderProviderGroup(id, data, mode, expanded, onToggle, subscription = 
         ? commandCodeLoginSnippet()
         : id === "devin"
           ? devinLoginSnippet()
-          : REAUTH_CLI_COMMANDS[id];
+          : id === "muse"
+            ? museLoginSnippet()
+            : REAUTH_CLI_COMMANDS[id];
     badge = (
       <StatusBadge
         label={copy("limits.reauth.badge")}
@@ -1188,13 +1300,13 @@ function CopilotOtelHint({ defaultDir }) {
       <div className="font-medium text-oai-gray-700 dark:text-oai-gray-200">{copy("limits.copilot.otelHint.title")}</div>
       <div className="mt-0.5 leading-snug">{copy("limits.copilot.otelHint.body")}</div>
       <pre className="mt-1.5 overflow-x-auto rounded bg-oai-gray-100 dark:bg-oai-gray-900/60 px-2 py-1.5 font-mono text-[10.5px] leading-tight whitespace-pre">{snippet}</pre>
-      <button
+      <Control
         type="button"
         onClick={onCopy}
         className="mt-1 inline-flex items-center gap-1 rounded border border-oai-gray-300 dark:border-oai-gray-700 px-1.5 py-0.5 text-[10.5px] text-oai-gray-700 dark:text-oai-gray-200 hover:bg-oai-gray-100 dark:hover:bg-oai-gray-800 transition-colors"
       >
         {copied ? copy("limits.copilot.otelHint.copied") : copy("limits.copilot.otelHint.copy")}
-      </button>
+      </Control>
     </div>
   );
 }
@@ -1251,11 +1363,11 @@ function ProviderKeyInput({ provider, onSaved }) {
       onClick={(e) => e.stopPropagation()}
     >
       <div className="flex items-center gap-2">
-        <input
+        <GlassTextField glassClassName="w-full !shrink sm:flex-1"
           type="password"
           value={apiKey}
-          onChange={(e) => {
-            setApiKey(e.target.value);
+          onValueChange={(value) => {
+            setApiKey(value);
             setStatus("idle");
             setError(false);
           }}
@@ -1265,7 +1377,8 @@ function ProviderKeyInput({ provider, onSaved }) {
           spellCheck={false}
           className="min-w-0 flex-1 rounded-md border border-oai-gray-300 bg-white px-2 py-1 font-mono text-[11px] text-oai-gray-800 outline-none focus:border-oai-brand dark:border-oai-gray-700 dark:bg-oai-gray-900 dark:text-oai-gray-100"
         />
-        <button
+        <Control
+          material="tinted"
           type="submit"
           disabled={!apiKey.trim() || status === "saving"}
           className="shrink-0 rounded-md bg-oai-brand/10 px-2 py-1 font-medium text-oai-brand hover:bg-oai-brand/15 disabled:opacity-50 transition-colors"
@@ -1275,7 +1388,7 @@ function ProviderKeyInput({ provider, onSaved }) {
             : status === "saved"
               ? copy("limits.apiKey.saved")
               : copy("limits.apiKey.save")}
-        </button>
+        </Control>
       </div>
       <div className="text-[10px] text-oai-gray-400 dark:text-oai-gray-500">
         {error ? copy("limits.apiKey.save_failed") : copy("limits.apiKey.local_note")}
@@ -1296,7 +1409,7 @@ function EnvCredentialNotice({ providerId, data, onSaved }) {
     <div className="mt-1.5 rounded-md border border-amber-300/60 bg-amber-50/60 px-2 py-1.5 text-[10.5px] leading-snug text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
       <div>{copy("limits.apiKey.env_note", { env: envName })}</div>
       <ProviderKeyInput provider={storeId} onSaved={onSaved} />
-      {commandCodeSetupPlatform() === "macos" ? (
+      {cliSetupPlatform() === "macos" ? (
         <div className="mt-1 flex flex-wrap items-center gap-1.5">
           <code className="rounded bg-white/70 px-1 py-0.5 font-mono text-[10px] dark:bg-oai-gray-900/60">
             {copy("limits.apiKey.env_unset_command", { env: envName })}
@@ -1317,6 +1430,48 @@ function SetupHint({ title, children }) {
   );
 }
 
+function CopyableSetupCommand({ label, command }) {
+  const [feedback, setFeedback] = useState(null);
+
+  return (
+    <div className="min-w-0 space-y-1.5 rounded-md border border-oai-gray-200 bg-oai-gray-50 px-2.5 py-2 dark:border-oai-gray-700 dark:bg-oai-gray-800/60">
+      <StatusLine>{label}</StatusLine>
+      <div className="flex min-w-0 items-start gap-2">
+        <pre className="min-w-0 flex-1 select-all whitespace-pre-wrap break-words font-mono text-[10.5px] leading-6 text-oai-gray-800 dark:text-oai-gray-100">
+          {command}
+        </pre>
+        <Control
+          type="button"
+          onClick={async (event) => {
+            event.stopPropagation();
+            setFeedback(await safeWriteClipboard(command) ? "copied" : "failed");
+          }}
+          onKeyDown={(event) => event.stopPropagation()}
+          className="h-6 w-12 shrink-0 rounded-md border border-oai-gray-300 bg-white px-1.5 text-[10.5px] text-oai-gray-700 transition-colors hover:bg-oai-gray-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-oai-brand-500 dark:border-oai-gray-600 dark:bg-oai-gray-900 dark:text-oai-gray-200 dark:hover:bg-oai-gray-700"
+        >
+          {feedback === "copied" ? copy("limits.codingPlan.setupHint.copied") : copy("limits.codingPlan.setupHint.copy")}
+        </Control>
+      </div>
+      {feedback === "failed" ? <StatusLine><span role="status">{copy("cli_upgrade.manual_copy")}</span></StatusLine> : null}
+    </div>
+  );
+}
+
+function AntigravityInstallHint() {
+  const windows = cliSetupPlatform() === "windows";
+  return (
+    <CopyableSetupCommand
+      label={<>
+        {copy("limits.antigravity.status.not_installed")}
+        {windows ? ` ${copy("limits.antigravity.status.powershell")}` : null}
+      </>}
+      command={windows
+        ? copy("limits.antigravity.status.command_windows")
+        : copy("limits.antigravity.status.command_unix")}
+    />
+  );
+}
+
 // OpenCode Go limits come from OpenCode's official authenticated usage API
 // (GET /zen/go/v1/usage, Bearer OPENCODE_GO_API_KEY) once the user subscribes.
 // The key is entered here and stored by the backend in a 0600 file — never in
@@ -1330,7 +1485,8 @@ function OpenCodeGoSetupHint({ onSaved }) {
       <ol className="mt-2.5 space-y-2.5">
         <HintStep n="1">
           <div>{copy("limits.opencodeGo.setupHint.step1")}</div>
-          <a
+          <Control as="a"
+            material="tinted"
             href="https://opencode.ai"
             target="_blank"
             rel="noreferrer"
@@ -1339,7 +1495,7 @@ function OpenCodeGoSetupHint({ onSaved }) {
           >
             {copy("limits.opencodeGo.setupHint.cta")}
             <ExternalArrow />
-          </a>
+          </Control>
         </HintStep>
         <HintStep n="2">
           <div>{copy("limits.opencodeGo.setupHint.step2")}</div>
@@ -1399,7 +1555,8 @@ function DeepseekSetupHint({ onSaved }) {
       <ol className="mt-2.5 space-y-2.5">
         <HintStep n="1">
           <div>{copy("limits.deepseek.setupHint.step1")}</div>
-          <a
+          <Control as="a"
+            material="tinted"
             href="https://platform.deepseek.com"
             target="_blank"
             rel="noreferrer"
@@ -1408,7 +1565,7 @@ function DeepseekSetupHint({ onSaved }) {
           >
             {copy("limits.deepseek.setupHint.cta")}
             <ExternalArrow />
-          </a>
+          </Control>
         </HintStep>
         <HintStep n="2">
           <div>{copy("limits.deepseek.setupHint.step2")}</div>
@@ -1538,29 +1695,42 @@ function DevinSetupHint() {
   );
 }
 
+/** Render setup instructions for connecting a local Muse Code CLI subscription. */
+function MuseSetupHint() {
+  const loginSnippet = museLoginSnippet();
+
+  return (
+    <div className="mt-3 text-[11px] text-oai-gray-600 dark:text-oai-gray-300">
+      <div className="mt-0.5 leading-snug text-oai-gray-500 dark:text-oai-gray-400">
+        {copy("limits.muse.setupHint.subtitle")}
+      </div>
+
+      <ol className="mt-2.5 space-y-2.5">
+        <HintStep n="1">
+          <div>{copy("limits.muse.setupHint.step1")}</div>
+          <pre className="mt-1.5 overflow-x-auto rounded-md bg-oai-gray-100 dark:bg-oai-gray-900/60 px-2 py-1.5 font-mono text-[10.5px] leading-relaxed whitespace-pre">
+            {loginSnippet}
+          </pre>
+          <div className="mt-1 text-[10px] text-oai-gray-400 dark:text-oai-gray-500">
+            {copy("limits.muse.setupHint.note")}
+          </div>
+        </HintStep>
+      </ol>
+    </div>
+  );
+}
+
 // Ark Coding Plan (火山方舟) quota comes from the official Ark CLI (arkcli)
 // running on this machine — there is no public quota endpoint, so the CLI is
 // feature-detected at fetch time. When it is missing (or not signed in) the
 // provider reports `configured: false` and this inline guide shows how to
 // enable it, mirroring the OpenCode Go flow.
 function ArkCodingPlanSetupHint() {
-  const [copied, setCopied] = useState(false);
   const snippet = [
     "npm install -g @volcengine/ark-cli",
     "arkcli auth login volc-sso   # browser SSO (recommended)",
     "arkcli auth status           # verify the session",
   ].join("\n");
-
-  const onCopy = async (e) => {
-    e.stopPropagation();
-    try {
-      await navigator.clipboard.writeText(snippet);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1600);
-    } catch (_e) {
-      // Clipboard can be unavailable in embedded or restricted contexts.
-    }
-  };
 
   return (
     <div className="mt-3 text-[11px] text-oai-gray-600 dark:text-oai-gray-300">
@@ -1569,7 +1739,8 @@ function ArkCodingPlanSetupHint() {
       <ol className="mt-2.5 space-y-2.5">
         <HintStep n="1">
           <div>{copy("limits.codingPlan.setupHint.step1")}</div>
-          <a
+          <Control as="a"
+            material="tinted"
             href="https://www.volcengine.com/docs/82379/2536875"
             target="_blank"
             rel="noreferrer"
@@ -1578,24 +1749,14 @@ function ArkCodingPlanSetupHint() {
           >
             {copy("limits.codingPlan.setupHint.cta")}
             <ExternalArrow />
-          </a>
+          </Control>
         </HintStep>
         <HintStep n="2">
           <div>{copy("limits.codingPlan.setupHint.step2")}</div>
           <div className="mt-0.5 text-oai-gray-500 dark:text-oai-gray-400">{copy("limits.codingPlan.setupHint.step2_remote")}</div>
         </HintStep>
         <HintStep n="3">
-          <div className="flex items-center gap-2">
-            <span>{copy("limits.codingPlan.setupHint.step3")}</span>
-            <button
-              type="button"
-              onClick={onCopy}
-              className="shrink-0 rounded-md border border-oai-gray-300 dark:border-oai-gray-700 px-2 py-0.5 text-[10.5px] text-oai-gray-700 dark:text-oai-gray-200 hover:bg-oai-gray-100 dark:hover:bg-oai-gray-800 transition-colors"
-            >
-              {copied ? copy("limits.codingPlan.setupHint.copied") : copy("limits.codingPlan.setupHint.copy")}
-            </button>
-          </div>
-          <pre className="mt-1.5 overflow-x-auto rounded-md bg-oai-gray-100 dark:bg-oai-gray-900/60 px-2 py-1.5 font-mono text-[10.5px] leading-relaxed whitespace-pre">{snippet}</pre>
+          <CopyableSetupCommand label={copy("limits.codingPlan.setupHint.step3")} command={snippet} />
           <div className="mt-1 text-[10px] text-oai-gray-400 dark:text-oai-gray-500">{copy("limits.codingPlan.setupHint.note_app")}</div>
         </HintStep>
       </ol>
@@ -1604,7 +1765,6 @@ function ArkCodingPlanSetupHint() {
 }
 
 function ArkAgentPlanSetupHint() {
-  const [copied, setCopied] = useState(false);
   // Command lines stay identical across locales; only the inline comments
   // localize. Kept as copy keys per the repo i18n convention (review 563).
   const snippet = [
@@ -1613,17 +1773,6 @@ function ArkAgentPlanSetupHint() {
     copy("limits.agentPlan.setupHint.snippet_status"),
   ].join("\n");
 
-  const onCopy = async (e) => {
-    e.stopPropagation();
-    try {
-      await navigator.clipboard.writeText(snippet);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1600);
-    } catch (_e) {
-      // Clipboard can be unavailable in embedded or restricted contexts.
-    }
-  };
-
   return (
     <div className="mt-3 text-[11px] text-oai-gray-600 dark:text-oai-gray-300">
       <div className="mt-0.5 leading-snug text-oai-gray-500 dark:text-oai-gray-400">{copy("limits.agentPlan.setupHint.subtitle")}</div>
@@ -1631,7 +1780,8 @@ function ArkAgentPlanSetupHint() {
       <ol className="mt-2.5 space-y-2.5">
         <HintStep n="1">
           <div>{copy("limits.agentPlan.setupHint.step1")}</div>
-          <a
+          <Control as="a"
+            material="tinted"
             href="https://www.volcengine.com/docs/82379/2536875"
             target="_blank"
             rel="noreferrer"
@@ -1640,24 +1790,14 @@ function ArkAgentPlanSetupHint() {
           >
             {copy("limits.agentPlan.setupHint.cta")}
             <ExternalArrow />
-          </a>
+          </Control>
         </HintStep>
         <HintStep n="2">
           <div>{copy("limits.agentPlan.setupHint.step2")}</div>
           <div className="mt-0.5 text-oai-gray-500 dark:text-oai-gray-400">{copy("limits.agentPlan.setupHint.step2_remote")}</div>
         </HintStep>
         <HintStep n="3">
-          <div className="flex items-center gap-2">
-            <span>{copy("limits.agentPlan.setupHint.step3")}</span>
-            <button
-              type="button"
-              onClick={onCopy}
-              className="shrink-0 rounded-md border border-oai-gray-300 dark:border-oai-gray-700 px-2 py-0.5 text-[10.5px] text-oai-gray-700 dark:text-oai-gray-200 hover:bg-oai-gray-100 dark:hover:bg-oai-gray-800 transition-colors"
-            >
-              {copied ? copy("limits.agentPlan.setupHint.copied") : copy("limits.agentPlan.setupHint.copy")}
-            </button>
-          </div>
-          <pre className="mt-1.5 overflow-x-auto rounded-md bg-oai-gray-100 dark:bg-oai-gray-900/60 px-2 py-1.5 font-mono text-[10.5px] leading-relaxed whitespace-pre">{snippet}</pre>
+          <CopyableSetupCommand label={copy("limits.agentPlan.setupHint.step3")} command={snippet} />
           <div className="mt-1 text-[10px] text-oai-gray-400 dark:text-oai-gray-500">{copy("limits.agentPlan.setupHint.note_app")}</div>
         </HintStep>
       </ol>
@@ -1700,8 +1840,8 @@ function useWidestLabelWidth(containerRef) {
   return labelWidth;
 }
 
-export function UsageLimitsPanel({ claude, codex, cursor, gemini, kimi, kiro, grok, antigravity, copilot, zcode, opencodeGo, commandCode, qoder, qoderCn, codingPlan, agentPlan, devin, workbuddy, deepseek, order, visibility, displayMode, subscriptions = [], showSubscriptions = true, onProviderKeySaved = null }) {
-  const dataById = { claude, codex, cursor, gemini, kimi, kiro, grok, antigravity, copilot, zcode, opencodeGo, commandCode, qoder, qoderCn, codingPlan, agentPlan, devin, workbuddy, deepseek };
+export function UsageLimitsPanel({ claude, codex, cursor, gemini, kimi, kiro, grok, antigravity, copilot, zcode, opencodeGo, commandCode, qoder, qoderCn, codingPlan, agentPlan, devin, workbuddy, workbuddyAi, deepseek, muse, doubao, customCredits, order, visibility, displayMode, subscriptions = [], showSubscriptions = true, onProviderKeySaved = null }) {
+  const dataById = { claude, codex, cursor, gemini, kimi, kiro, grok, antigravity, copilot, zcode, opencodeGo, commandCode, qoder, qoderCn, codingPlan, agentPlan, devin, workbuddy, workbuddyAi, deepseek, muse, doubao, customCredits };
   const containerRef = useRef(null);
   const labelWidth = useWidestLabelWidth(containerRef);
   const [expandedId, setExpandedId] = useState(null);

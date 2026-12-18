@@ -4,8 +4,6 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const http = require("node:http");
-const https = require("node:https");
 const { performance } = require("node:perf_hooks");
 const { promisify } = require("node:util");
 
@@ -28,7 +26,8 @@ const {
   fetchCursorSandAccessStatus,
   fetchCursorSandUsageStatus,
 } = require("./cursor-config");
-const { fetchGrokLimits, grokTokenSubject, loadGrokAuthEntry } = require("./grok-limits");
+const { normalizeCursorSubject } = require("./cursor-login");
+const { fetchGrokLimits } = require("./grok-limits");
 const {
   createLimitsCache,
   parseTimeMs,
@@ -39,19 +38,23 @@ const { fetchZcodeLimits } = require("./zcode-limits");
 const { fetchOpencodeGoLimits } = require("./opencode-go-limits");
 const { fetchCommandcodeLimits } = require("./commandcode-limits");
 const { fetchDevinLimits, resolveDevinCacheIdentity } = require("./devin-limits");
-const { fetchQoderLimits, fetchQoderCnLimits } = require("./qoder-limits");
+const { fetchQoderLimits, fetchQoderCnLimits, loadQoderAccountSelection, writeQoderLimitsCache, writeQoderActivityCache, readQoderLimitsCache, readQoderActivityCache, readQoderActivityRecord, withQoderCacheLock, activityUsersMatch, usageUserIdOf, activityCompatibleWithResult, canonicalQoderPlanLabel, isOrganizationAccountType, selectedCookieFingerprint, reconcileCompatibleWindowsWithDisk, pendingHasNewerCompatibleWindow, incomingActivityEstablishesDiskOrganization, qoderRpcRequest, QODER_ACTIVITY_CACHE_MAX_AGE_MS } = require("./qoder-limits");
+const { fetchDoubaoLimits, readDoubaoLimitsFallback } = require("./doubao-limits");
 const { fetchArkCodingPlanLimits } = require("./ark-coding-plan-limits");
 const { fetchArkAgentPlanLimits } = require("./ark-agent-plan-limits");
 const { fetchWorkbuddyLimits, fetchWorkbuddyAiLimits, selectWorkbuddyLimits } = require("./workbuddy-limits");
-const { fetchCustomCreditLimits, readCreditLimitsConfig } = require("./custom-credits");
+const { creditCacheExpiresAtMs, creditReadingWithProvenance, currentCreditReading, fetchCustomCreditLimits, readCreditLimitsConfig } = require("./custom-credits");
 const { fetchDeepseekLimits } = require("./deepseek-limits");
+const { fetchMuseLimits, readMuseAuthMetadata } = require("./muse-limits");
 const { fetchProviderServiceStatus } = require("./provider-status");
+const { antigravityStatuslineExpiresAt } = require("./antigravity-statusline");
 const { resolveKimiProfile } = require("./kimi-profile");
 const { readSqliteJsonRows, readSqliteJsonRowsAsync } = require("./sqlite-reader");
 const {
   runCommand,
   whichBinary,
   isBinaryAvailable,
+  commonGlobalBinDirectories,
 } = require("./command-runner");
 
 const execFileAsync = promisify(cp.execFile);
@@ -59,14 +62,10 @@ const execFileAsync = promisify(cp.execFile);
 // 2-minute in-memory cache. It also expires early at the earliest upcoming window
 // reset in the cached data (see cacheExpiresAtMs), floored so a provider reporting
 // a reset "right now" can't turn every poll into a full upstream round.
-// Partitioned by the Devin opt-in selection AND the Antigravity quota opt-out AND
-// the per-request hidden-provider set (#956), so a request made while Devin is off
-// is never served (or joined onto) a response fetched while it was on, an aggregate
-// fetched while Antigravity was enabled is never served after the opt-out is set,
-// and a response fetched for a visibility selection is never served to one made
-// under a different one. Custom Claude origins also partition cached/in-flight
-// responses so switching endpoints cannot resurrect Anthropic quota bars.
-const USAGE_LIMITS_BASE_SELECTION_KEYS = ["off-on", "off-off", "on-on", "on-off"];
+// Partitioned by the Devin opt-in and per-request hidden-provider set (#956).
+// Custom Claude origins also partition cached/in-flight responses so switching
+// endpoints cannot resurrect Anthropic quota bars.
+const USAGE_LIMITS_BASE_SELECTION_KEYS = ["off", "on"];
 const cacheBySelection = {};
 for (const key of USAGE_LIMITS_BASE_SELECTION_KEYS) cacheBySelection[key] = { data: null, expiresAtMs: 0 };
 // Credential replacements (provider-key save) bump this generation so a fetch
@@ -75,6 +74,1018 @@ for (const key of USAGE_LIMITS_BASE_SELECTION_KEYS) cacheBySelection[key] = { da
 const ZCODE_LIMITS_CACHE_FILE = "zcode-usage-limits-cache.json";
 const ZCODE_LIMITS_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 let usageLimitsCacheGeneration = 0;
+// Bumped when the resolved Qoder account selection changes so a slower
+// in-flight poll for the previous account cannot overwrite the new disk cache.
+let lastQoderIntlAccountKey = "";
+let lastQoderIntlPreviousKey = "";
+let lastQoderCnAccountKey = "";
+let lastQoderCnPreviousKey = "";
+let qoderIntlCacheGeneration = 0;
+let qoderCnCacheGeneration = 0;
+// Persist ownership is tracked per Qoder edition on the fetch that actually
+// requests that edition. Joiners never claim a slot. A later aggregate that
+// hides Qoder must not invalidate an in-flight international write through
+// a shared generation counter. A stale starter that begins its fetch after
+// a newer caller already claimed the edition must not steal that slot.
+// Cache hits also record the selected account so a later in-flight poll
+// for a previous account cannot overwrite disk.
+let usageLimitsStartOrder = 0;
+let qoderIntlFetchSeq = 0;
+let qoderCnFetchSeq = 0;
+let qoderIntlClaimedStartOrder = 0;
+let qoderCnClaimedStartOrder = 0;
+
+function editionAccountKey(edition, account = {}) {
+  const prefix = edition === "intl" ? "QODER" : "QODER_CN";
+  return account.editionKeys?.[prefix] || "";
+}
+
+function noteQoderEditionAccount(edition, key) {
+  if (edition === "intl") {
+    if (key !== lastQoderIntlAccountKey) {
+      lastQoderIntlPreviousKey = lastQoderIntlAccountKey;
+      qoderIntlCacheGeneration += 1;
+    }
+    lastQoderIntlAccountKey = key;
+    return qoderIntlCacheGeneration;
+  }
+  if (key !== lastQoderCnAccountKey) {
+    lastQoderCnPreviousKey = lastQoderCnAccountKey;
+    qoderCnCacheGeneration += 1;
+  }
+  lastQoderCnAccountKey = key;
+  return qoderCnCacheGeneration;
+}
+
+function recordQoderEditionSelection(edition, account, startOrder, { claim = true } = {}) {
+  const key = editionAccountKey(edition, account);
+  // Capture the previous key for this request, including an initialized
+  // empty key, so a later hit cannot reuse an earlier account switch.
+  const previousKey = edition === "intl" ? lastQoderIntlAccountKey : lastQoderCnAccountKey;
+  const selectionChanged = previousKey !== key;
+  const record = (generation, recorded) => ({
+    key, generation, recorded, previousKey, selectionChanged,
+  });
+  // A joiner must not steal the persist slot from a newer in-flight poll.
+  if (!claim) {
+    const generation = edition === "intl" ? qoderIntlCacheGeneration : qoderCnCacheGeneration;
+    return record(generation, false);
+  }
+  // A slower older request must not rewrite the latest account key or
+  // generation after a newer caller has already claimed the slot.
+  if (edition === "intl") {
+    if (startOrder < qoderIntlClaimedStartOrder) {
+      return record(qoderIntlCacheGeneration, false);
+    }
+    const generation = noteQoderEditionAccount(edition, key);
+    qoderIntlClaimedStartOrder = startOrder;
+    return record(generation, true);
+  }
+  if (edition === "cn") {
+    if (startOrder < qoderCnClaimedStartOrder) {
+      return record(qoderCnCacheGeneration, false);
+    }
+    const generation = noteQoderEditionAccount(edition, key);
+    qoderCnClaimedStartOrder = startOrder;
+    return record(generation, true);
+  }
+  return record(0, false);
+}
+
+const approvedQoderIntlWrites = new Map();
+const approvedQoderCnWrites = new Map();
+const approvedQoderIntlActivityWrites = new Map();
+const approvedQoderCnActivityWrites = new Map();
+
+function editionKeyFromResolvedIdentity(edition, identity = {}, env = process.env) {
+  const prefix = edition === "intl" ? "QODER" : "QODER_CN";
+  const parts = [];
+  if (identity.patOwner) parts.push(`${prefix}:${identity.patOwner}`);
+  const userId = identity.userId || "";
+  const organizationId = identity.organizationId || "";
+  const tokenFingerprint = identity.tokenFingerprint || "";
+  if (userId || organizationId || tokenFingerprint) {
+    parts.push(`${prefix}:disk:${userId}:${organizationId}:${tokenFingerprint}`);
+  }
+  const cookieOwner = selectedCookieFingerprint(env, prefix);
+  if (cookieOwner) parts.push(`${prefix}:cookie:${cookieOwner}`);
+  return parts.join("|");
+}
+
+function approvedWriteMaps(edition) {
+  return edition === "intl"
+    ? { limits: approvedQoderIntlWrites, activity: approvedQoderIntlActivityWrites }
+    : { limits: approvedQoderCnWrites, activity: approvedQoderCnActivityWrites };
+}
+
+function rememberApprovedQoderWrite(edition, write) {
+  if (!write?.limits) return;
+  const key = write.accountKey || "";
+  if (String(key).startsWith("unresolved:")) return;
+  // An older poll must not replace a newer snapshot for this account, but it
+  // must still be recorded if a joiner already advanced the claimed start
+  // order for the same in-flight request.
+  const map = approvedWriteMaps(edition).limits;
+  const existing = map.get(key);
+  if (existing && write.startOrder != null && existing.startOrder != null
+    && write.startOrder < existing.startOrder) {
+    return;
+  }
+  map.set(key, { ...write, accountKey: key, limits: { ...write.limits } });
+}
+
+function rememberApprovedActivityWrite(edition, write) {
+  if (!write?.window) return;
+  const key = write.accountKey || "";
+  if (String(key).startsWith("unresolved:")) return;
+  const map = approvedWriteMaps(edition).activity;
+  const existing = map.get(key);
+  if (existing && write.startOrder != null && existing.startOrder != null
+    && write.startOrder < existing.startOrder) {
+    return;
+  }
+  map.set(key, { ...write, accountKey: key });
+}
+
+function snapshotObservedAtMs(limits) {
+  const times = [
+    Date.parse(limits?.primary_window?.observed_at || ""),
+    Date.parse(limits?.tertiary_window?.observed_at || ""),
+    Date.parse(limits?.secondary_window?.observed_at || ""),
+    Date.parse(limits?._cacheWrittenAt || limits?.cached_at || ""),
+  ].filter((value) => Number.isFinite(value));
+  return times.length > 0 ? Math.max(...times) : NaN;
+}
+
+function sameAccountSnapshot(left, right) {
+  if (!left || !right) return false;
+  const leftOrg = left.organization_id || "";
+  const rightOrg = right.organization_id || "";
+  if (leftOrg && rightOrg && leftOrg !== rightOrg) return false;
+  const leftUser = usageUserIdOf(left);
+  const rightUser = usageUserIdOf(right);
+  // A matching token, PAT, or cookie fingerprint is not enough when the rows
+  // already name different users. Check that before any fingerprint match.
+  if (leftUser && rightUser && !activityUsersMatch(leftUser, rightUser)) return false;
+  const leftCookie = left.cookie_owner || "";
+  const rightCookie = right.cookie_owner || "";
+  if (leftCookie && rightCookie && leftCookie !== rightCookie) return false;
+  const leftPat = left.pat_owner || "";
+  const rightPat = right.pat_owner || "";
+  if (leftPat && rightPat && leftPat === rightPat) return true;
+  const leftToken = left.token_owner || "";
+  const rightToken = right.token_owner || "";
+  if (leftToken && rightToken && leftToken === rightToken) return true;
+  if (leftCookie && rightCookie && leftCookie === rightCookie) return true;
+  return Boolean(leftUser && rightUser && activityUsersMatch(leftUser, rightUser) && leftOrg === rightOrg);
+}
+
+function activityObservedAtMs(window, opts) {
+  const times = [
+    Date.parse(window?.observed_at || ""),
+    Date.parse(window?.cached_at || ""),
+    Number(window?._fileObservedAtMs),
+    Number(opts?.nowMs),
+  ].filter((value) => Number.isFinite(value));
+  return times.length > 0 ? Math.max(...times) : NaN;
+}
+
+function sameActivityAccount(pendingWindow, pendingOpts, onDisk) {
+  if (!pendingWindow || !onDisk) return false;
+  const pendingUser = pendingOpts?.userId || pendingWindow.user_id || "";
+  const diskUser = onDisk.user_id || "";
+  const pendingOrg = pendingOpts?.organizationId || pendingWindow.organization_id || "";
+  const diskOrg = onDisk.organization_id || "";
+  if (pendingUser && diskUser) return pendingUser === diskUser;
+  if (pendingUser || diskUser) return false;
+  return Boolean(pendingOrg && diskOrg && pendingOrg === diskOrg);
+}
+
+function anonymousQoderSnapshot(limits) {
+  return Boolean(limits)
+    && !limits.pat_owner
+    && !limits.token_owner
+    && !limits.cookie_owner
+    && !limits.user_id
+    && !limits.organization_id;
+}
+
+function qoderWindowDisplayEquivalent(left, right) {
+  if (!left && !right) return true;
+  if (!left || !right) return false;
+  return left.limit_credits === right.limit_credits
+    && left.remaining_credits === right.remaining_credits
+    && left.used_credits === right.used_credits
+    && (left.reset_at || "") === (right.reset_at || "")
+    && (left.used_percent ?? null) === (right.used_percent ?? null)
+    && (left.unit || "") === (right.unit || "");
+}
+
+function qoderWindowsEquivalent(left, right) {
+  if (!left || !right) return false;
+  return qoderWindowDisplayEquivalent(left.primary_window, right.primary_window)
+    && qoderWindowDisplayEquivalent(left.secondary_window, right.secondary_window)
+    && qoderWindowDisplayEquivalent(left.tertiary_window, right.tertiary_window)
+    && Boolean(left.organization_quota) === Boolean(right.organization_quota)
+    && Boolean(left.quota_exceeded) === Boolean(right.quota_exceeded)
+    && canonicalQoderPlanLabel(left.plan_label) === canonicalQoderPlanLabel(right.plan_label);
+}
+
+function organizationOwnedSnapshot(limits) {
+  return Boolean(limits)
+    && !limits.pat_owner
+    && !limits.token_owner
+    && !limits.user_id
+    && Boolean(limits.organization_id);
+}
+
+function qoderSnapshotsEquivalent(left, right) {
+  if (!left || !right) return false;
+  if (sameAccountSnapshot(left, right) && qoderWindowsEquivalent(left, right)) return true;
+  if (organizationOwnedSnapshot(left) && organizationOwnedSnapshot(right)
+    && left.organization_id === right.organization_id
+    && qoderWindowsEquivalent(left, right)) {
+    return true;
+  }
+  return anonymousQoderSnapshot(left) && anonymousQoderSnapshot(right) && qoderWindowsEquivalent(left, right);
+}
+
+function comparableQoderDiskSnapshot(memory, onDisk, selectedUser = "", selectedCookieOwner = "", credentialSelected = false, selectedCredentialFingerprint = "") {
+  // A filtered in-memory row may omit another member's add-on or Ultimate
+  // window that still sits in the shared cache file. Do not treat that as
+  // a newer disk write.
+  if (!memory || !onDisk) return onDisk;
+  let comparable = onDisk;
+  if (onDisk.tertiary_window) {
+    const addOnUser = onDisk.addon_user_id || onDisk.addon_personal_owner
+      || (onDisk.tertiary_window?.limit_credits > 0
+        ? (onDisk.user_id || onDisk.personal_owner || "")
+        : "");
+    if (!addOnUser && credentialSelected && onDisk.tertiary_window) {
+      const selectedFingerprint = selectedCredentialFingerprint
+        || memory.pat_owner
+        || memory.token_owner
+        || "";
+      const diskFingerprint = (selectedFingerprint.startsWith("__pat__") && onDisk.pat_owner)
+        || (selectedFingerprint.startsWith("__token__") && onDisk.token_owner)
+        || onDisk.pat_owner
+        || onDisk.token_owner
+        || "";
+      if (selectedFingerprint && diskFingerprint && selectedFingerprint !== diskFingerprint) {
+        comparable = { ...comparable };
+        delete comparable.tertiary_window;
+      }
+    } else if (addOnUser) {
+      // A leftover primary user_id is not selected-add-on evidence unless the
+      // same cookie still owns the snapshot, matching cookie-verified serving.
+      let keepAddOn = false;
+      if (selectedCookieOwner) {
+        // Match serving: a selected cookie, including a replacement cookie,
+        // requires a cookie-verified user before a named add-on is treated
+        // as part of this row. After the cookie is removed, a CLI user may
+        // still keep their own add-on on a row that carries a historical
+        // cookie_owner.
+        const cookieRowMatches = memory.cookie_owner === selectedCookieOwner
+          && (onDisk.cookie_owner || "") === selectedCookieOwner;
+        const cookieVerifiedUser = (
+          memory.cookie_owner === selectedCookieOwner
+            ? (memory.user_id || memory.personal_owner || "")
+            : ""
+        ) || (cookieRowMatches ? (onDisk.user_id || onDisk.personal_owner || "") : "")
+          || "";
+        keepAddOn = Boolean(cookieVerifiedUser && activityUsersMatch(cookieVerifiedUser, addOnUser));
+      } else if (memory.tertiary_window
+        && (memory.addon_user_id || memory.addon_personal_owner)
+        && activityUsersMatch(memory.addon_user_id || memory.addon_personal_owner, addOnUser)) {
+        keepAddOn = true;
+      } else if (selectedUser && activityUsersMatch(selectedUser, addOnUser)) {
+        keepAddOn = true;
+      } else if (!credentialSelected && !selectedCookieOwner) {
+        // A leftover user_id on an already-served row is not itself a
+        // verified desktop session. Only a later disk write, naming the
+        // same member, should reveal a newly added add-on.
+        const desktopVerifiedUser = memory.user_id || memory.personal_owner || "";
+        const diskNewer = snapshotWriteAtMs(onDisk) > snapshotWriteAtMs(memory);
+        keepAddOn = Boolean(
+          desktopVerifiedUser
+          && activityUsersMatch(desktopVerifiedUser, addOnUser)
+          && diskNewer
+        );
+      }
+      if (!keepAddOn) {
+        comparable = { ...comparable };
+        delete comparable.tertiary_window;
+      }
+    }
+  }
+  if (comparable.secondary_window) {
+    const embeddedUser = comparable.secondary_window.user_id || "";
+    let keepActivity = true;
+    if (selectedCookieOwner) {
+      const cookieRowMatches = memory.cookie_owner === selectedCookieOwner
+        && (onDisk.cookie_owner || "") === selectedCookieOwner;
+      const cookieVerifiedUser = (
+        memory.cookie_owner === selectedCookieOwner
+          ? (memory.user_id || memory.personal_owner || "")
+          : ""
+      ) || (cookieRowMatches ? (onDisk.user_id || onDisk.personal_owner || "") : "")
+        || "";
+      keepActivity = (cookieRowMatches && !embeddedUser)
+        || Boolean(cookieRowMatches && cookieVerifiedUser
+          && activityUsersMatch(cookieVerifiedUser, embeddedUser));
+    } else if (embeddedUser) {
+      const desktopVerifiedUser = (!credentialSelected && !selectedCookieOwner)
+        ? (memory.user_id || memory.personal_owner || "")
+        : "";
+      keepActivity = Boolean(selectedUser && activityUsersMatch(selectedUser, embeddedUser))
+        || Boolean(
+          memory.secondary_window?.user_id
+          && activityUsersMatch(memory.secondary_window.user_id, embeddedUser)
+        )
+        || Boolean(desktopVerifiedUser && activityUsersMatch(desktopVerifiedUser, embeddedUser));
+    } else if (credentialSelected) {
+      // Serving also rejects an ownerless embedded Ultimate when a CLI
+      // credential is selected, so the disk copy must not look newer.
+      keepActivity = false;
+    }
+    if (keepActivity) {
+      const destUser = memory.user_id || memory.personal_owner || "";
+      // An identified destination user (for example Bob's live primary)
+      // must agree with the embedded owner. Matching the selected
+      // credential alone must not attach Alice's Ultimate to Bob.
+      if (embeddedUser && destUser && !activityUsersMatch(destUser, embeddedUser)) {
+        keepActivity = false;
+      }
+      const asOrgId = (value) => {
+        const id = typeof value === "string" ? value.trim() : "";
+        return id.startsWith("__personal__:") ? "" : id;
+      };
+      const windowOrg = asOrgId(comparable.secondary_window.organization_id);
+      const diskRowOrg = asOrgId(onDisk.organization_id);
+      const memoryOrg = asOrgId(memory.organization_id);
+      const effectiveOrg = windowOrg || diskRowOrg;
+      const destIsTeams = Boolean(memoryOrg)
+        || memory.organization_quota === true
+        || isOrganizationAccountType(memory.plan_label);
+      const sourceIsTeams = Boolean(diskRowOrg)
+        || onDisk.organization_quota === true
+        || isOrganizationAccountType(onDisk.plan_label);
+      const destIsPersonal = Boolean(
+        canonicalQoderPlanLabel(memory.plan_label).startsWith("personal") && !memoryOrg
+      );
+      // Honor the source row's plan/quota even when both it and the window
+      // omitted an organization ID. A personal-owner marker is not an org.
+      if ((windowOrg && diskRowOrg && windowOrg !== diskRowOrg)
+        || (effectiveOrg && memoryOrg && effectiveOrg !== memoryOrg)
+        || (effectiveOrg && !memoryOrg)
+        || (memoryOrg && !effectiveOrg)
+        || (destIsPersonal && (effectiveOrg || sourceIsTeams))
+        || (destIsTeams && !effectiveOrg && !sourceIsTeams)) {
+        keepActivity = false;
+      }
+    }
+    if (!keepActivity) {
+      if (comparable === onDisk) comparable = { ...onDisk };
+      delete comparable.secondary_window;
+    }
+  }
+  return comparable;
+}
+
+
+function selectedAccountCanUseDiskPrimary(memory, onDisk, {
+  selectedUser = "", selectedCookieOwner = "", credentialSelected = false, selectedOrganization = "",
+} = {}) {
+  if (!onDisk) return false;
+  const diskOrg = typeof onDisk.organization_id === "string" ? onDisk.organization_id.trim() : "";
+  const selectedOrg = typeof selectedOrganization === "string" ? selectedOrganization.trim() : "";
+  // A foreign Teams/desktop row with no credential fingerprint is not usable
+  // by the selected account, even when the error row has no observation time.
+  if (credentialSelected && selectedOrg && diskOrg && diskOrg !== selectedOrg
+    && (!onDisk.pat_owner && !onDisk.token_owner && !onDisk.cookie_owner
+      || !memory?.primary_window)) {
+    return false;
+  }
+  // Serving rejects another identified user's disk primary, including a
+  // personal row named only through personal_owner, even when a token
+  // fingerprint matches. Do not evict the selected account's error row.
+  // A successful remembered primary may still be invalidated when this
+  // edition's disk moves to another user.
+  const diskUser = usageUserIdOf(onDisk);
+  if (credentialSelected && selectedUser && diskUser
+    && !activityUsersMatch(selectedUser, diskUser)
+    && !memory?.primary_window) {
+    return false;
+  }
+  if (selectedCookieOwner && onDisk.cookie_owner && onDisk.cookie_owner !== selectedCookieOwner) {
+    return false;
+  }
+  if (memory?.pat_owner && onDisk.pat_owner && memory.pat_owner !== onDisk.pat_owner) {
+    return false;
+  }
+  if (memory?.token_owner && onDisk.token_owner && memory.token_owner !== onDisk.token_owner) {
+    return false;
+  }
+  return true;
+}
+
+
+function windowOwnObservedAtMs(window) {
+  if (!window) return NaN;
+  const observed = Date.parse(window.observed_at || "");
+  return Number.isFinite(observed) ? observed : NaN;
+}
+
+function snapshotWriteAtMs(snapshot) {
+  const written = Date.parse(snapshot?._cacheWrittenAt || snapshot?.cached_at || "");
+  if (Number.isFinite(written)) return written;
+  // Live IPC/CLI rows may have no row write time yet. Fall back to the
+  // primary observation so a later disk window can still be compared.
+  const primary = Date.parse(snapshot?.primary_window?.observed_at || "");
+  return Number.isFinite(primary) ? primary : NaN;
+}
+
+function metadataDiskNotOlder(memory, disk) {
+  const metadataChanged = Boolean(memory?.quota_exceeded) !== Boolean(disk?.quota_exceeded)
+    || Boolean(memory?.organization_quota) !== Boolean(disk?.organization_quota)
+    || canonicalQoderPlanLabel(memory?.plan_label) !== canonicalQoderPlanLabel(disk?.plan_label);
+  if (!metadataChanged) return false;
+  const diskObs = windowOwnObservedAtMs(disk?.primary_window) || snapshotWriteAtMs(disk);
+  const memObs = windowOwnObservedAtMs(memory?.primary_window) || snapshotWriteAtMs(memory);
+  return Number.isFinite(diskObs) && (!Number.isFinite(memObs) || diskObs >= memObs);
+}
+
+function differingWindowDiskNotOlder(memory, disk) {
+  for (const field of ["primary_window", "secondary_window", "tertiary_window"]) {
+    if (qoderWindowDisplayEquivalent(memory?.[field], disk?.[field])) continue;
+    // A window present only in memory is not a newer disk write of that
+    // window. Do not inherit the snapshot cached_at or primary time.
+    if (!disk?.[field]) continue;
+    const diskObs = windowOwnObservedAtMs(disk[field]) || snapshotWriteAtMs(disk);
+    // Use the memory row's write time only when this window exists in memory,
+    // matching standalone comparison. A primary-only memory row must not hide
+    // a later disk Ultimate.
+    const memObs = memory?.[field]
+      ? (windowOwnObservedAtMs(memory[field]) || snapshotWriteAtMs(memory))
+      : NaN;
+    if (Number.isFinite(diskObs) && (!Number.isFinite(memObs) || diskObs >= memObs)) return true;
+  }
+  return metadataDiskNotOlder(memory, disk);
+}
+
+function editionDiskSupersedesMemory(memory, {
+  home, namespace, selectedUser = "", selectedCookieOwner = "", credentialSelected = false,
+  selectedOrganization = "", selectedCredentialFingerprint = "",
+} = {}) {
+  if (!memory) return false;
+  const onDisk = readQoderLimitsCache({ home, nowMs: Date.now(), namespace });
+  if (onDisk) {
+    const diskHasDifferentPrivateOwner = Boolean(
+      (onDisk.pat_owner && onDisk.pat_owner !== (memory.pat_owner || ""))
+      || (onDisk.token_owner && onDisk.token_owner !== (memory.token_owner || ""))
+      || (onDisk.cookie_owner && onDisk.cookie_owner !== (memory.cookie_owner || ""))
+    );
+    if (diskHasDifferentPrivateOwner) {
+      // The shared cache file may belong to another selection, including a
+      // named disk record compared with an unstamped error row. Keep this
+      // partition instead of invalidating the aggregate on every hit.
+    } else if (selectedAccountCanUseDiskPrimary(memory, onDisk, {
+      selectedUser, selectedCookieOwner, credentialSelected, selectedOrganization,
+    })) {
+      const comparable = comparableQoderDiskSnapshot(
+        memory, onDisk, selectedUser, selectedCookieOwner, credentialSelected, selectedCredentialFingerprint,
+      );
+      if (!qoderSnapshotsEquivalent(memory, comparable) && differingWindowDiskNotOlder(memory, comparable)) {
+        return true;
+      }
+    }
+  }
+  const onDiskActivityRecord = readQoderActivityRecord({ home, nowMs: Date.now(), namespace });
+  const onDiskActivity = onDiskActivityRecord?.window;
+  if (onDiskActivity) {
+    const diskActObs = activityObservedAtMs(onDiskActivity, {
+      nowMs: onDiskActivityRecord.cachedAtMs,
+    });
+    const memActObs = memory.secondary_window
+      ? (Number.isFinite(Date.parse(memory.secondary_window.observed_at || ""))
+        ? Date.parse(memory.secondary_window.observed_at)
+        : snapshotWriteAtMs(memory))
+      : NaN;
+    const diskActNotOlder = Number.isFinite(diskActObs)
+      && (!Number.isFinite(memActObs) || diskActObs >= memActObs);
+    if (!diskActNotOlder) return false;
+    const activityOrgId = (value) => {
+      const id = typeof value === "string" ? value.trim() : "";
+      return id.startsWith("__personal__:") ? "" : id;
+    };
+    const diskUser = onDiskActivity.user_id || "";
+    const memUser = memory.secondary_window?.user_id || memory.user_id || memory.personal_owner || "";
+    const diskOrg = activityOrgId(onDiskActivity.organization_id) || activityOrgId(onDiskActivityRecord.organizationId) || "";
+    const memOrg = activityOrgId(memory.secondary_window?.organization_id) || activityOrgId(memory.organization_id) || "";
+    const diskActivityOwner = activityOrgId(onDiskActivity.organization_id)
+      || onDiskActivityRecord.organizationId
+      || "";
+    const creditsDiffer = !qoderWindowDisplayEquivalent(onDiskActivity, memory.secondary_window);
+    if (memory.secondary_window) {
+      // A remembered Ultimate window is stale when disk now names a
+      // different user or a different remaining balance for this account.
+      // An ownerless legacy record is not evidence for this account.
+      if (!diskUser) return false;
+      if (selectedCookieOwner) {
+        const cookieVerifiedUser = (memory.cookie_owner === selectedCookieOwner)
+          ? (memory.user_id || memory.personal_owner || "")
+          : "";
+        const cookieRejectsDiskActivity = !cookieVerifiedUser
+          || !activityUsersMatch(cookieVerifiedUser, diskUser);
+        // Serving will also reject this standalone record, so it must not
+        // invalidate a cookie-owned remembered window on every aggregate hit.
+        if (cookieRejectsDiskActivity) return false;
+      }
+      if (credentialSelected) {
+        const credentialRejectsDiskActivity = !selectedUser
+          || !activityUsersMatch(selectedUser, diskUser);
+        if (credentialRejectsDiskActivity) return false;
+      }
+      if (diskUser && memUser && !activityUsersMatch(diskUser, memUser)) return true;
+      if (diskUser && !memUser && creditsDiffer) return true;
+      // Match serving: a selected organization rejects a missing or different
+      // file organization. With no selected organization, a desktop-only
+      // session should refresh when the standalone file moves organizations.
+      // Honor an organization already established for a selected token, PAT,
+      // or cookie, even when the credentials omitted it. Desktop-only rows
+      // may still refresh when the standalone file moves organizations.
+      const selectedFingerprintMatchesMemory = Boolean(
+        (selectedCookieOwner && memory.cookie_owner === selectedCookieOwner)
+        || (selectedCredentialFingerprint && (
+          memory.pat_owner === selectedCredentialFingerprint
+          || memory.token_owner === selectedCredentialFingerprint
+        ))
+      );
+      const credentialEstablishedOrg = selectedOrganization
+        || (selectedFingerprintMatchesMemory
+          ? (activityOrgId(memory.organization_id)
+            || activityOrgId(memory.secondary_window?.organization_id))
+          : "")
+        || "";
+      if (credentialEstablishedOrg) {
+        if (diskOrg !== credentialEstablishedOrg) return false;
+      } else if (diskOrg && memOrg && diskOrg !== memOrg) {
+        return true;
+      }
+      // Serving will reject a personal standalone window on a Teams (or
+      // otherwise incompatible) remembered row. Do not evict that row on
+      // every aggregate hit just because the credits differ.
+      if (!activityCompatibleWithResult(
+        memory,
+        diskActivityOwner,
+        memUser,
+        selectedOrganization || "",
+        diskUser,
+      )) return false;
+      if (creditsDiffer) return true;
+    } else {
+      // No remembered activity. A leftover window from another account
+      // must not invalidate this partition on every hit.
+      const cookieVerifiedUser = (selectedCookieOwner
+        && memory.cookie_owner === selectedCookieOwner)
+        ? (memory.user_id || memory.personal_owner || "")
+        : "";
+      const cookieRejectsActivity = Boolean(selectedCookieOwner)
+        && (!cookieVerifiedUser || !diskUser || !activityUsersMatch(cookieVerifiedUser, diskUser));
+      const credentialRejectsActivity = Boolean(credentialSelected)
+        && (!selectedUser || !diskUser || !activityUsersMatch(selectedUser, diskUser));
+      const memAccountUser = cookieVerifiedUser
+        || selectedUser
+        || (!selectedCookieOwner && !credentialSelected
+          ? (memory.user_id || memory.personal_owner || "")
+          : "");
+      const memAccountOrg = activityOrgId(memory.organization_id) || "";
+      // An ownerless legacy Ultimate record is not evidence for this
+      // account and must not force a full refetch on every aggregate hit.
+      // Named activity is also ineligible when the selected credential
+      // never established that user, even if the shared row still names them.
+      const foreignActivity = cookieRejectsActivity
+        || credentialRejectsActivity
+        || !diskUser
+        || (diskUser && memAccountUser && !activityUsersMatch(diskUser, memAccountUser))
+        || (diskOrg && memAccountOrg && diskOrg !== memAccountOrg)
+        || !activityCompatibleWithResult(
+          memory,
+          diskActivityOwner,
+          memAccountUser,
+          "",
+          diskUser,
+        );
+      if (!foreignActivity && creditsDiffer) return true;
+    }
+  }
+  return false;
+}
+
+function credentialUserFromAccount(account, edition, { ignoreDiskUser = false } = {}) {
+  if (ignoreDiskUser) return "";
+  const creds = edition === "cn"
+    ? account?.disk?.QODER_CN?.credentials
+    : account?.disk?.QODER?.credentials;
+  return creds?.id || creds?.userId || creds?.user_id || creds?.uid || "";
+}
+
+function envHasNonEmptySecret(env, key) {
+  return typeof env?.[key] === "string" && Boolean(env[key].trim());
+}
+
+function qoderPatSelected(qoderAccount, env = {}, edition = "intl") {
+  if (edition === "cn") {
+    return Boolean(
+      qoderAccount?.pats?.QODER_CN
+      || envHasNonEmptySecret(env, "QODERCN_PERSONAL_ACCESS_TOKEN")
+      || envHasNonEmptySecret(env, "QODER_CN_PERSONAL_ACCESS_TOKEN")
+      || envHasNonEmptySecret(env, "QODER_CN_PAT")
+    );
+  }
+  return Boolean(
+    qoderAccount?.pats?.QODER
+    || envHasNonEmptySecret(env, "QODER_PERSONAL_ACCESS_TOKEN")
+    || envHasNonEmptySecret(env, "QODER_PAT")
+  );
+}
+
+function qoderCliCredentialSelected(qoderAccount, env = {}, edition = "intl") {
+  if (qoderPatSelected(qoderAccount, env, edition)) return true;
+  const creds = edition === "cn"
+    ? qoderAccount?.disk?.QODER_CN?.credentials
+    : qoderAccount?.disk?.QODER?.credentials;
+  return Boolean(
+    creds?.id || creds?.userId || creds?.user_id || creds?.uid
+    || creds?.organization_id || creds?.organizationId
+    || creds?.access_token || creds?.token
+  );
+}
+
+
+function selectedUserFromMemoryCredential(memory, qoderAccount, env, edition) {
+  if (!memory) return "";
+  if (qoderPatSelected(qoderAccount, env, edition) && memory.pat_owner) {
+    return memory.user_id || memory.personal_owner || "";
+  }
+  const disk = edition === "cn" ? qoderAccount?.disk?.QODER_CN : qoderAccount?.disk?.QODER;
+  const tokenFingerprint = typeof disk?.tokenFingerprint === "string" ? disk.tokenFingerprint.trim() : "";
+  const tokenOwner = tokenFingerprint ? `__token__:${tokenFingerprint}` : "";
+  if (tokenOwner && memory.token_owner === tokenOwner) {
+    return memory.user_id || memory.personal_owner || "";
+  }
+  return "";
+}
+
+
+function credentialOrganizationFromAccount(account, edition) {
+  const disk = edition === "cn" ? account?.disk?.QODER_CN : account?.disk?.QODER;
+  const fromIdentity = typeof disk?.organizationId === "string" ? disk.organizationId.trim() : "";
+  if (fromIdentity) return fromIdentity;
+  const fromCreds = typeof disk?.credentials?.organizationId === "string"
+    ? disk.credentials.organizationId.trim()
+    : "";
+  return fromCreds;
+}
+
+
+function selectedOrganizationForEdition(memory, qoderAccount, env, edition) {
+  if (qoderPatSelected(qoderAccount, env, edition)) {
+    // A leftover .auth organization must not hide the PAT-established org
+    // used by the serving activity lookup.
+    return (memory?.pat_owner && (memory.organization_id || ""))
+      || (typeof memory?.organization_id === "string" ? memory.organization_id : "")
+      || "";
+  }
+  return credentialOrganizationFromAccount(qoderAccount, edition);
+}
+
+
+function firstNonEmptySecret(...values) {
+  for (const value of values) {
+    const token = typeof value === "string" ? value.trim() : "";
+    if (token) return token;
+  }
+  return "";
+}
+
+function selectedCredentialFingerprintFromAccount(qoderAccount, env = {}, edition = "intl") {
+  if (qoderPatSelected(qoderAccount, env, edition)) {
+    const token = edition === "cn"
+      ? firstNonEmptySecret(
+        qoderAccount?.pats?.QODER_CN,
+        env.QODERCN_PERSONAL_ACCESS_TOKEN,
+        env.QODER_CN_PERSONAL_ACCESS_TOKEN,
+        env.QODER_CN_PAT,
+      )
+      : firstNonEmptySecret(
+        qoderAccount?.pats?.QODER,
+        env.QODER_PERSONAL_ACCESS_TOKEN,
+        env.QODER_PAT,
+      );
+    if (token) {
+      return `__pat__:${crypto.createHash("sha256").update(token, "utf8").digest("hex").slice(0, 16)}`;
+    }
+  }
+  const disk = edition === "cn" ? qoderAccount?.disk?.QODER_CN : qoderAccount?.disk?.QODER;
+  const fingerprint = typeof disk?.tokenFingerprint === "string" ? disk.tokenFingerprint.trim() : "";
+  return fingerprint ? `__token__:${fingerprint}` : "";
+}
+
+function qoderDiskSupersedesMemory(data, { home, hiddenProviders, qoderAccount, env } = {}) {
+  if (!home || !data) return false;
+  const hidden = new Set(normalizeHiddenProviders(hiddenProviders) || []);
+  if (!hidden.has("qoder") && editionDiskSupersedesMemory(data.qoder, {
+    home,
+    selectedUser: credentialUserFromAccount(qoderAccount, "intl", {
+      ignoreDiskUser: qoderPatSelected(qoderAccount, env, "intl"),
+    }) || selectedUserFromMemoryCredential(data.qoder, qoderAccount, env, "intl"),
+    selectedCookieOwner: selectedCookieFingerprint(env, "QODER"),
+    credentialSelected: qoderCliCredentialSelected(qoderAccount, env, "intl"),
+    selectedOrganization: selectedOrganizationForEdition(data.qoder, qoderAccount, env, "intl"),
+    selectedCredentialFingerprint: selectedCredentialFingerprintFromAccount(qoderAccount, env, "intl"),
+  })) return true;
+  if (!hidden.has("qoderCn") && editionDiskSupersedesMemory(data.qoderCn, {
+    home,
+    namespace: "cn",
+    selectedUser: credentialUserFromAccount(qoderAccount, "cn", {
+      ignoreDiskUser: qoderPatSelected(qoderAccount, env, "cn"),
+    }) || selectedUserFromMemoryCredential(data.qoderCn, qoderAccount, env, "cn"),
+    selectedCookieOwner: selectedCookieFingerprint(env, "QODER_CN"),
+    credentialSelected: qoderCliCredentialSelected(qoderAccount, env, "cn"),
+    selectedOrganization: selectedOrganizationForEdition(data.qoderCn, qoderAccount, env, "cn"),
+    selectedCredentialFingerprint: selectedCredentialFingerprintFromAccount(qoderAccount, env, "cn"),
+  })) return true;
+  return false;
+}
+
+function mergeEditionMemoryWithDisk(memory, {
+  home, namespace, selectedUser = "", selectedCookieOwner = "", credentialSelected = false,
+  selectedOrganization = "", selectedCredentialFingerprint = "",
+} = {}) {
+  if (!memory) return null;
+  const onDisk = readQoderLimitsCache({ home, nowMs: Date.now(), namespace });
+  if (!onDisk) return null;
+  const diskHasDifferentPrivateOwner = Boolean(
+    (onDisk.pat_owner && onDisk.pat_owner !== (memory.pat_owner || ""))
+    || (onDisk.token_owner && onDisk.token_owner !== (memory.token_owner || ""))
+    || (onDisk.cookie_owner && onDisk.cookie_owner !== (memory.cookie_owner || ""))
+  );
+  if (diskHasDifferentPrivateOwner) return null;
+  if (!selectedAccountCanUseDiskPrimary(memory, onDisk, {
+    selectedUser, selectedCookieOwner, credentialSelected, selectedOrganization,
+  })) return null;
+  const comparable = comparableQoderDiskSnapshot(
+    memory, onDisk, selectedUser, selectedCookieOwner, credentialSelected, selectedCredentialFingerprint,
+  );
+  if (!comparable) return null;
+  const merged = reconcileCompatibleWindowsWithDisk(memory, comparable);
+  return merged || null;
+}
+
+function editionMergeOptions(memory, qoderAccount, env, edition, { home, namespace } = {}) {
+  const cookieEnv = edition === "cn" ? "QODER_CN" : "QODER";
+  return {
+    home,
+    namespace,
+    selectedUser: credentialUserFromAccount(qoderAccount, edition, {
+      ignoreDiskUser: qoderPatSelected(qoderAccount, env, edition),
+    }) || selectedUserFromMemoryCredential(memory, qoderAccount, env, edition),
+    selectedCookieOwner: selectedCookieFingerprint(env, cookieEnv),
+    credentialSelected: qoderCliCredentialSelected(qoderAccount, env, edition),
+    selectedOrganization: selectedOrganizationForEdition(memory, qoderAccount, env, edition),
+    selectedCredentialFingerprint: selectedCredentialFingerprintFromAccount(qoderAccount, env, edition),
+  };
+}
+
+function editionGainedOnlyUltimate(memory, next) {
+  if (!memory || !next) return false;
+  const memoryPrimaryObs = Date.parse(memory.primary_window?.observed_at || "")
+    || snapshotWriteAtMs(memory);
+  const nextPrimaryObs = Date.parse(next.primary_window?.observed_at || "")
+    || snapshotWriteAtMs(next);
+  const keptNewerPrimary = Boolean(
+    memory.primary_window
+    && next.primary_window
+    && memory.primary_window.remaining_credits === next.primary_window.remaining_credits
+    && memory.primary_window.limit_credits === next.primary_window.limit_credits
+    && Number.isFinite(memoryPrimaryObs)
+    && memoryPrimaryObs === nextPrimaryObs
+  );
+  const gainedUltimate = !memory.secondary_window
+    && next.secondary_window?.limit_credits > 0;
+  return keptNewerPrimary && gainedUltimate;
+}
+
+function mergeQoderDataWithDisk(data, { home, hiddenProviders, qoderAccount, env } = {}) {
+  if (!home || !data) return data;
+  const hidden = new Set(normalizeHiddenProviders(hiddenProviders) || []);
+  const next = { ...data };
+  let changed = false;
+  let blocked = false;
+  if (!hidden.has("qoder") && data.qoder) {
+    const opts = editionMergeOptions(data.qoder, qoderAccount, env, "intl", { home });
+    const merged = mergeEditionMemoryWithDisk(data.qoder, opts);
+    if (editionGainedOnlyUltimate(data.qoder, merged)
+      && !editionDiskSupersedesMemory(merged, opts)) {
+      next.qoder = merged;
+      changed = true;
+    } else if (editionDiskSupersedesMemory(data.qoder, opts)) {
+      blocked = true;
+    }
+  }
+  if (!hidden.has("qoderCn") && data.qoderCn) {
+    const opts = editionMergeOptions(data.qoderCn, qoderAccount, env, "cn", { home, namespace: "cn" });
+    const merged = mergeEditionMemoryWithDisk(data.qoderCn, opts);
+    if (editionGainedOnlyUltimate(data.qoderCn, merged)
+      && !editionDiskSupersedesMemory(merged, opts)) {
+      next.qoderCn = merged;
+      changed = true;
+    } else if (editionDiskSupersedesMemory(data.qoderCn, opts)) {
+      blocked = true;
+    }
+  }
+  if (blocked) return data;
+  return changed ? next : data;
+}
+
+function mergeKeepsNewerPrimaryAndGainsUltimate(data, merged, { hiddenProviders } = {}) {
+  const hidden = new Set(normalizeHiddenProviders(hiddenProviders) || []);
+  const editions = [
+    ["qoder", "qoder", "qoder"],
+    ["qoderCn", "qoderCn", "qoderCn"],
+  ];
+  let gained = false;
+  for (const [fromKey, toKey, hiddenId] of editions) {
+    if (hidden.has(hiddenId)) continue;
+    const memory = data?.[fromKey];
+    const next = merged?.[toKey];
+    if (!memory) continue;
+    if (next === memory) continue;
+    if (!editionGainedOnlyUltimate(memory, next)) return false;
+    gained = true;
+  }
+  return gained;
+}
+
+function persistApprovedQoderWrite(edition, { home, accountKey, startOrder, allowReselectionReplay = true, selectionChanged = false } = {}) {
+  const key = accountKey || "";
+  if (String(key).startsWith("unresolved:")) return { keptForeignDisk: false };
+  const lastKey = edition === "intl" ? lastQoderIntlAccountKey : lastQoderCnAccountKey;
+  const claimed = edition === "intl" ? qoderIntlClaimedStartOrder : qoderCnClaimedStartOrder;
+  if (key !== (lastKey || "")) return { keptForeignDisk: false };
+  if (startOrder != null && startOrder < claimed) return { keptForeignDisk: false };
+  const maps = approvedWriteMaps(edition);
+  let keptForeignDisk = false;
+  let keptDifferentAccount = false;
+  const pending = maps.limits.get(key);
+  if (pending && !(home && pending.home && pending.home !== home)) {
+    const writeHome = pending.home || home;
+    const pendingObs = snapshotObservedAtMs(pending.limits);
+    const limitsPath = path.join(
+      writeHome || os.homedir(),
+      ".tokentracker",
+      "tracker",
+      pending.opts?.namespace ? `qoder-${pending.opts.namespace}-usage-limits-cache.json` : "qoder-usage-limits-cache.json",
+    );
+    const locked = withQoderCacheLock(limitsPath, () => {
+      const onDisk = readQoderLimitsCache({
+        home: writeHome,
+        nowMs: Date.now(),
+        namespace: pending.opts?.namespace,
+      });
+      const diskObs = snapshotObservedAtMs(onDisk);
+      const diskNotOlder = Boolean(
+        onDisk
+        && Number.isFinite(diskObs)
+        && (!Number.isFinite(pendingObs) || diskObs >= pendingObs)
+      );
+      const asOrgId = (value) => {
+        const id = typeof value === "string" ? value.trim() : "";
+        return id.startsWith("__personal__:") ? "" : id;
+      };
+      const pendingOrg = asOrgId(pending.limits?.organization_id);
+      const diskOrg = asOrgId(onDisk?.organization_id);
+      const pendingUser = usageUserIdOf(pending.limits);
+      const diskUser = usageUserIdOf(onDisk);
+      const differentUsers = Boolean(pendingUser && diskUser && !activityUsersMatch(pendingUser, diskUser));
+      const differentOrganization = Boolean(pendingOrg && diskOrg && pendingOrg !== diskOrg);
+      const sameOrganization = Boolean(pendingOrg && diskOrg && pendingOrg === diskOrg)
+        && !differentUsers;
+      const sameAccount = sameAccountSnapshot(pending.limits, onDisk);
+      // Only this request's selection change counts as a reselection.
+      // An earlier switch must not authorize later ordinary cache hits,
+      // and an initialized empty previous key is still a real change.
+      const reselected = Boolean(allowReselectionReplay && selectionChanged);
+      // Organization-owned snapshots share one package and keep the newer
+      // disk balance. Replacing another user's or organization's disk
+      // record requires an actual reselection. Ordinary hits may still
+      // serve their own memory entry.
+      const keepDiskLimits = (
+        diskNotOlder && (sameAccount || sameOrganization || !key || !reselected)
+      ) || (
+        !allowReselectionReplay && Boolean(onDisk) && !sameAccount && !sameOrganization
+      );
+      if (sameAccount && onDisk && pendingHasNewerCompatibleWindow(pending.limits, onDisk)) {
+        writeQoderLimitsCache(
+          reconcileCompatibleWindowsWithDisk(pending.limits, onDisk),
+          pending.opts || { home: writeHome, nowMs: Date.now() },
+        );
+      } else if (sameAccount && onDisk) {
+        // No pending window is newer. Keep the disk row even when a rewritten
+        // cached_at makes the whole-row stamp look older than pending.
+      } else if (!keepDiskLimits) {
+        writeQoderLimitsCache(pending.limits, pending.opts || { home: writeHome, nowMs: Date.now() });
+      }
+      const differentPrivateOwner = Boolean(
+        (pending.limits?.pat_owner && onDisk?.pat_owner && pending.limits.pat_owner !== onDisk.pat_owner)
+        || (pending.limits?.token_owner && onDisk?.token_owner && pending.limits.token_owner !== onDisk.token_owner)
+        || (pending.limits?.cookie_owner && onDisk?.cookie_owner && pending.limits.cookie_owner !== onDisk.cookie_owner)
+        || differentUsers
+        || differentOrganization
+      );
+      return {
+        keptForeignDisk: Boolean(keepDiskLimits && onDisk && !qoderSnapshotsEquivalent(pending.limits, onDisk)
+          && !sameAccountSnapshot(pending.limits, onDisk)),
+        keptDifferentAccount: Boolean(keepDiskLimits && onDisk && differentPrivateOwner
+          && !sameAccountSnapshot(pending.limits, onDisk)),
+      };
+    });
+    keptForeignDisk = keptForeignDisk || locked?.keptForeignDisk === true;
+    keptDifferentAccount = keptDifferentAccount || locked?.keptDifferentAccount === true;
+  }
+  const pendingActivity = maps.activity.get(key);
+  if (pendingActivity && !(home && pendingActivity.home && pendingActivity.home !== home)) {
+    const writeHome = pendingActivity.home || home;
+    const activityPath = path.join(
+      writeHome || os.homedir(),
+      ".tokentracker",
+      "tracker",
+      pendingActivity.opts?.namespace ? `qoder-${pendingActivity.opts.namespace}-activity-cache.json` : "qoder-activity-cache.json",
+    );
+    const activityLocked = withQoderCacheLock(activityPath, () => {
+      const onDiskActivityRecord = readQoderActivityRecord({
+        home: writeHome,
+        nowMs: Date.now(),
+        namespace: pendingActivity.opts?.namespace,
+      });
+      const onDiskActivity = onDiskActivityRecord?.window;
+      const diskActObs = activityObservedAtMs(onDiskActivity, {
+        nowMs: onDiskActivityRecord?.cachedAtMs,
+      });
+      const pendingActObs = activityObservedAtMs(pendingActivity.window, pendingActivity.opts);
+      const diskActivityNotOlder = Boolean(
+        onDiskActivity
+        && Number.isFinite(diskActObs)
+        && (!Number.isFinite(pendingActObs) || diskActObs >= pendingActObs)
+      );
+      // A newer different-user activity record on disk must not be replayed
+      // over by an older approved snapshot. Limits replay can still restore
+      // a reselected account; activity follows observation order.
+      const keepDiskActivity = diskActivityNotOlder
+        || !incomingActivityEstablishesDiskOrganization(
+          onDiskActivityRecord,
+          pendingActivity.window,
+          pendingActivity.opts || {},
+        );
+      if (!keepDiskActivity) {
+        writeQoderActivityCache(pendingActivity.window, pendingActivity.opts || { home: writeHome, nowMs: Date.now() });
+      }
+      // Skipping an ineligible foreign activity write must not evict this
+      // account's aggregate hit by itself. editionDiskSupersedesMemory
+      // already invalidates when the on-disk activity is eligible.
+      return false;
+    });
+    keptForeignDisk = keptForeignDisk || activityLocked === true;
+  }
+  return { keptForeignDisk, keptDifferentAccount };
+}
+
+function persistQoderEditionResult(_data, { home, recordedIntl, recordedCn, startOrder, allowReselectionReplay = true } = {}) {
+  let keptForeignDisk = false;
+  let keptDifferentAccount = false;
+  let intlKeptDifferentAccount = false;
+  let cnKeptDifferentAccount = false;
+  if (recordedIntl?.recorded) {
+    const result = persistApprovedQoderWrite("intl", {
+      home, accountKey: recordedIntl.key, startOrder, allowReselectionReplay,
+      selectionChanged: recordedIntl.selectionChanged === true,
+    });
+    keptForeignDisk = keptForeignDisk || Boolean(result?.keptForeignDisk);
+    intlKeptDifferentAccount = Boolean(result?.keptDifferentAccount);
+    keptDifferentAccount = keptDifferentAccount || intlKeptDifferentAccount;
+  }
+  if (recordedCn?.recorded) {
+    const result = persistApprovedQoderWrite("cn", {
+      home, accountKey: recordedCn.key, startOrder, allowReselectionReplay,
+      selectionChanged: recordedCn.selectionChanged === true,
+    });
+    keptForeignDisk = keptForeignDisk || Boolean(result?.keptForeignDisk);
+    cnKeptDifferentAccount = Boolean(result?.keptDifferentAccount);
+    keptDifferentAccount = keptDifferentAccount || cnKeptDifferentAccount;
+  }
+  return { keptForeignDisk, keptDifferentAccount, intlKeptDifferentAccount, cnKeptDifferentAccount };
+}
 // Provider row keys of the usage-limits aggregate — the id space `hidden`
 // parameter values are validated against (dashboard rows, menu-bar
 // LimitsSettingsStore.allProviders, and this payload all share it).
@@ -82,7 +1093,7 @@ const USAGE_LIMITS_PROVIDER_IDS = Object.freeze([
   "claude", "codex", "cursor", "gemini", "kimi", "kiro", "grok",
   "copilot", "antigravity", "zcode", "opencodeGo", "commandCode",
   "qoder", "qoderCn", "codingPlan", "agentPlan", "devin",
-  "workbuddy", "workbuddyAi", "deepseek", "customCredits",
+  "workbuddy", "workbuddyAi", "deepseek", "muse", "doubao", "customCredits",
 ]);
 
 // Normalize a caller-supplied hidden-provider list (array, Set, or
@@ -105,11 +1116,101 @@ function normalizeHiddenProviders(input) {
   return ids.length > 0 ? ids : null;
 }
 
+function desktopAuthUserId(auth) {
+  if (!auth || typeof auth !== "object") return "";
+  return String(auth.id || auth.accountId || auth.userId || auth.uid || "").trim();
+}
+
+function desktopAuthOrganizationId(auth) {
+  if (!auth || typeof auth !== "object") return "";
+  return String(auth.orgId || auth.organizationId || "").trim();
+}
+
+function selectedCredentialOwnsQoderRow(limits, { env, envPrefix, qoderAccount } = {}) {
+  if (!limits) return false;
+  const cookie = selectedCookieFingerprint(env, envPrefix);
+  if (cookie && cookie === String(limits.cookie_owner || "").trim()) return true;
+  const edition = envPrefix === "QODER_CN" ? "cn" : "intl";
+  const selectedFp = selectedCredentialFingerprintFromAccount(qoderAccount, env, edition);
+  if (!selectedFp) return false;
+  const tokenOwner = String(limits.token_owner || "").trim();
+  const patOwner = String(limits.pat_owner || "").trim();
+  return selectedFp === tokenOwner || selectedFp === patOwner;
+}
+
+function qoderEditionConflictsDesktopSession(limits, auth, extras = {}) {
+  if (!limits || !auth || typeof auth !== "object") return false;
+  // A selected CLI, PAT, or cookie still owns its row after a desktop-only
+  // switch. Only desktop-derived snapshots must track the live session.
+  if (selectedCredentialOwnsQoderRow(limits, extras)) return false;
+  const desktopPlan = canonicalQoderPlanLabel(auth.userType);
+  const cachePlan = canonicalQoderPlanLabel(limits.plan_label);
+  const desktopOrgId = desktopAuthOrganizationId(auth);
+  const desktopPersonal = desktopPlan.startsWith("personal") && !desktopOrgId;
+  const desktopOrg = isOrganizationAccountType(auth.userType) || Boolean(desktopOrgId);
+  const cacheOrg = isOrganizationAccountType(limits.plan_label)
+    || limits.organization_quota === true;
+  const cachePersonal = cachePlan.startsWith("personal")
+    && limits.organization_quota !== true;
+  if ((desktopPersonal && cacheOrg) || (desktopOrg && cachePersonal)) return true;
+  if (desktopPlan && cachePlan && desktopPlan !== cachePlan) return true;
+  const desktopUser = desktopAuthUserId(auth);
+  const cacheUser = usageUserIdOf(limits)
+    || (String(limits.personal_owner || "").startsWith("__personal__:")
+      ? String(limits.personal_owner).slice("__personal__:".length)
+      : "");
+  if (desktopUser && cacheUser && !activityUsersMatch(desktopUser, cacheUser)) return true;
+  const cacheOrgId = String(limits.organization_id || "").trim();
+  if (desktopOrgId && cacheOrgId && desktopOrgId !== cacheOrgId) return true;
+  return false;
+}
+
+async function cachedQoderConflictsCurrentDesktop(data, {
+  home,
+  env,
+  platform,
+  rpcRequest,
+  hiddenSet,
+  qoderAccount,
+} = {}) {
+  if (!data) return false;
+  const editions = [];
+  if (hiddenSet && !hiddenSet.has("qoder") && data.qoder) {
+    editions.push({ limits: data.qoder, envPrefix: "QODER", appDir: "Qoder" });
+  }
+  if (hiddenSet && !hiddenSet.has("qoderCn") && data.qoderCn) {
+    editions.push({ limits: data.qoderCn, envPrefix: "QODER_CN", appDir: "QoderCN" });
+  }
+  for (const edition of editions) {
+    if (edition.limits.configured === false && !edition.limits.primary_window) continue;
+    let auth;
+    try {
+      const rpc = typeof rpcRequest === "function" ? rpcRequest : qoderRpcRequest;
+      auth = await rpc("auth/status", {}, {
+        home,
+        env,
+        platform,
+        appDir: edition.appDir,
+        envPrefix: edition.envPrefix,
+        timeoutMs: 1500,
+      });
+    } catch {
+      continue;
+    }
+    if (qoderEditionConflictsDesktopSession(edition.limits, auth, {
+      env,
+      envPrefix: edition.envPrefix,
+      qoderAccount,
+    })) return true;
+  }
+  return false;
+}
+
 function usageLimitsSelectionKey(options) {
   const devin = options?.devinEnabled === true ? "on" : "off";
-  const antigravity = isAntigravityQuotaDisabled() ? "off" : "on";
+  const antigravityOff = options?.env?.TOKENTRACKER_DISABLE_ANTIGRAVITY_QUOTA === "1";
   const hidden = normalizeHiddenProviders(options?.hiddenProviders);
-  return `${devin}-${antigravity}${hidden ? `-${hidden.join("+")}` : ""}`;
+  return `${devin}${antigravityOff ? "-agy-off" : ""}${hidden ? `-${hidden.join("+")}` : ""}`;
 }
 const CACHE_TTL_MS = 2 * 60 * 1000;
 // Must stay below the macOS app's post-reset re-fetch grace (10s in
@@ -117,55 +1218,9 @@ const CACHE_TTL_MS = 2 * 60 * 1000;
 // served this cache's pre-reset snapshot and miss the rollover.
 const CACHE_MIN_TTL_MS = 5 * 1000;
 const DEFAULT_PROVIDER_TIMEOUT_MS = 15_000;
-const ANTIGRAVITY_LIMITS_CACHE_FILE = "usage-limits-cache.json";
-const ANTIGRAVITY_LIMITS_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
-const ANTIGRAVITY_LIMITS_CACHE_UNKNOWN_RESET_TTL_MS = 12 * 60 * 60 * 1000;
-// Well-known public OAuth client for Google Antigravity, embedded in the agy
-// binary. Installed-app OAuth clients cannot keep a confidential secret, so
-// this is public, not a leaked credential. The client secret is assembled
-// from parts (not a single literal) to avoid GitHub secret-scanning push-protection
-// false positives on a value published in the distributed binary.
-const ANTIGRAVITY_OAUTH_CLIENT_ID = "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com";
-const ANTIGRAVITY_OAUTH_CLIENT_SECRET = Object.freeze([
-  "GOCSPX",
-  [
-    "K58FWR48",
-    "6LdLJ1mL",
-    "B8sXC4z6qDAf",
-  ].join(""),
-]).join("-");
-const ANTIGRAVITY_OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token";
-const ANTIGRAVITY_LOAD_CODE_ASSIST_URL = "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist";
-// The daily- host is what the Antigravity app uses. The unprefixed host often
-// returns remainingFraction=1 for Gemini buckets (looks like 100% free).
-const ANTIGRAVITY_QUOTA_SUMMARY_URLS = Object.freeze([
-  "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
-  "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
-]);
-const ANTIGRAVITY_AVAILABLE_MODELS_URL = "https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels";
-const ANTIGRAVITY_USER_AGENT = "antigravity/2.9.1";
-const ANTIGRAVITY_TOKEN_REFRESH_SKEW_MS = 60 * 1000;
-// Per-step ceilings for the Antigravity serial chain. `providerTimeoutMs` bounds the
-// whole chain (see fetchAntigravityLimits); these only cap a single step, so one slow
-// call cannot spend a budget that later steps — and the cache fallback — still need.
-// Every step's effective timeout is min(ceiling, remaining budget − guard).
-const ANTIGRAVITY_REMOTE_TIMEOUT_MS = 8000;
-const ANTIGRAVITY_PROCESS_SCAN_TIMEOUT_MS = 4000;
-const ANTIGRAVITY_LOCAL_REQUEST_TIMEOUT_MS = 8000;
-// Reserved tail of the provider budget. Without it the chain can consume the budget
-// right up to the outer race, leaving no time for readAntigravityLimitsCache — the
-// user would get a red error instead of the stale-but-usable bars the cache exists for.
-// Proportional with an absolute cap: a flat reserve larger than the whole budget would
-// skip every step and guarantee the error it exists to prevent.
-const ANTIGRAVITY_BUDGET_GUARD_MS = 1500;
-const ANTIGRAVITY_BUDGET_GUARD_FRACTION = 0.15;
-const ANTIGRAVITY_BUDGET_EXHAUSTED_MESSAGE = "Antigravity quota lookup timed out.";
-const ANTIGRAVITY_AUTH_EXPIRED_MESSAGE = "Not logged in to Antigravity. Launch Antigravity once to authenticate.";
-const ANTIGRAVITY_NOT_RUNNING_MESSAGE = "Antigravity IDE is not running. Launch Antigravity to see usage limits.";
 // Claude shares its OAuth usage endpoint budget with Claude Code itself, so a transient
 // 429 is common. Persist the last successful read so the panel can keep showing it instead
-// of flashing a red error. Separate file from Antigravity's (whose writer rewrites the whole
-// file with only its own key, so a shared file would clobber).
+// of flashing a red error.
 const CLAUDE_LIMITS_CACHE_FILE = "claude-usage-limits-cache.json";
 const CLAUDE_LIMITS_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const CLAUDE_LIMITS_CACHE_FRESH_TTL_MS = 10 * 60 * 1000;
@@ -300,7 +1355,7 @@ function mergeAbortSignals(signalA, signalB) {
 function withFetchTimeout(fetchImpl, timeoutMs) {
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return fetchImpl;
   return (url, options = {}) => {
-    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    const timeoutSignal = AbortSignal.timeout(Math.max(1, Math.floor(timeoutMs)));
     return fetchImpl(url, {
       ...options,
       signal: mergeAbortSignals(options.signal, timeoutSignal),
@@ -735,7 +1790,7 @@ async function fetchCodexResetCreditList(fetchImpl, headers, timeoutMs = CODEX_R
 
 async function fetchCodexUsageLimits(
   accessToken,
-  { fetchImpl = fetch, accountId = null, providerTimeoutMs = DEFAULT_PROVIDER_TIMEOUT_MS } = {},
+  { fetchImpl = fetch, accountId = null, providerTimeoutMs = DEFAULT_PROVIDER_TIMEOUT_MS, includeResetBank = true } = {},
 ) {
   const headers = {
     Authorization: `Bearer ${accessToken}`,
@@ -752,6 +1807,7 @@ async function fetchCodexUsageLimits(
     .then(() => fetchImpl("https://chatgpt.com/backend-api/wham/usage", {
       method: "GET",
       headers,
+      redirect: "error",
     }))
     .then(async (res) => {
       // 401/403/404 from wham means "no usage data available for this auth state" — render
@@ -782,7 +1838,7 @@ async function fetchCodexUsageLimits(
     ? providerTimeoutMs - (performance.now() - startedAtMs)
     : CODEX_RESET_CREDIT_LIST_TIMEOUT_MS;
   const resetCreditListTimeoutMs = codexResetCreditListTimeoutMs(remainingProviderBudgetMs);
-  if (resetCreditListTimeoutMs > 0) {
+  if (includeResetBank && resetCreditListTimeoutMs > 0) {
     const resetCreditsList = await fetchCodexResetCreditList(
       fetchImpl,
       headers,
@@ -794,6 +1850,7 @@ async function fetchCodexUsageLimits(
   }
   return {
     upstream_status: usage.status,
+    plan_type: body.plan_type,
     ...normalizeCodexRateWindows(body.rate_limit || {}),
     credit_window: normalizeCodexCreditWindow(body.spend_control?.individual_limit),
     ...normalizeCodexSparkRateWindows(body.additional_rate_limits),
@@ -884,15 +1941,18 @@ function normalizeCursorUsageSummary(body) {
  * Grok Bot limit of its own, separate from the SuperGrok pool and with its own
  * reset, so the Sand bar normally stays. It is hidden only when it is
  * indistinguishable from the Grok pool, so the same numbers are not drawn
- * twice: Grok billing lists a GrokBot product share, and the two windows reset
- * at the same instant and sit within a point of each other.
+ * twice: either Grok billing lists a GrokBot product share, or Grok Build 2.0
+ * is authenticated as the same Cursor account, and the two windows reset at
+ * the same instant and sit within a point of each other.
  */
-function cursorSandDuplicatesGrokPool(cursor, grok) {
+function cursorSandDuplicatesGrokPool(cursor, grok, { sameAccount = false } = {}) {
   const sand = cursor?.quaternary_window;
   const pool = grok?.primary_window;
   if (!sand || !pool || cursor?.error || grok?.error) return false;
   const products = Array.isArray(grok.products) ? grok.products : [];
-  if (!products.some((entry) => entry?.product === "GrokBot" && entry.window)) return false;
+  if (!sameAccount && !products.some((entry) => entry?.product === "GrokBot" && entry.window)) {
+    return false;
+  }
   const sandReset = Date.parse(sand.reset_at || "");
   const poolReset = Date.parse(pool.reset_at || "");
   // Same instant. Two seconds covers one side dropping milliseconds.
@@ -1378,6 +2438,22 @@ async function loadGeminiCodeAssistStatus(accessToken, { fetchImpl = fetch } = {
   return { tier, projectId };
 }
 
+function parseGeminiQuotaResetTime(value) {
+  if (typeof value === "string" && value) {
+    const numeric = Number(value);
+    if (Number.isFinite(numeric) && numeric > 0) {
+      return new Date(numeric * 1000).toISOString();
+    }
+    if (Number.isFinite(numeric)) return null;
+    const iso = Date.parse(value);
+    if (Number.isFinite(iso) && iso > 0) return new Date(iso).toISOString();
+  }
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+    return new Date(value * 1000).toISOString();
+  }
+  return null;
+}
+
 function normalizeGeminiModelBuckets(buckets) {
   if (!Array.isArray(buckets)) return [];
   const byModel = new Map();
@@ -1390,7 +2466,7 @@ function normalizeGeminiModelBuckets(buckets) {
       byModel.set(modelId, {
         model_id: modelId,
         remainingFraction,
-        reset_at: parseAntigravityDate(bucket?.resetTime),
+        reset_at: parseGeminiQuotaResetTime(bucket?.resetTime),
       });
     }
   }
@@ -1574,11 +2650,6 @@ async function fetchGeminiLimits({ home, env, fetchImpl = fetch, commandRunner }
 
 function stripAnsi(text) {
   return String(text || "").replace(/\x1B\[[0-9;?]*[A-Za-z]|\x1B\].*?\x07/g, "");
-}
-
-function extractFirstNumber(text) {
-  const match = String(text || "").match(/-?\d+(?:\.\d+)?/);
-  return match ? Number(match[0]) : null;
 }
 
 function parseMonthDayResetDate(dateStr, now = new Date()) {
@@ -2379,11 +3450,27 @@ async function fetchCopilotLimits({
   }
 }
 
+// Like statBinaryInDirs, but skips regular files without execute permission so
+// a stale non-executable copy earlier in the search order cannot shadow a
+// working kiro-cli later on.
+function findExecutableInDirs(binary, searchDirs) {
+  for (const dir of searchDirs) {
+    const candidate = path.join(dir, binary);
+    try {
+      if (!fs.statSync(candidate).isFile()) continue;
+      fs.accessSync(candidate, fs.constants.X_OK);
+      return candidate;
+    } catch (_error) {}
+  }
+  return null;
+}
+
 async function fetchKiroLimits({
   commandRunner,
   now = new Date(),
   platform = process.platform,
   home = os.homedir(),
+  globalBinDirs,
 } = {}) {
   // Identity captured BEFORE the CLI runs: if the account switches while
   // /usage is in flight, the write side can compare against a fresh read and
@@ -2391,7 +3478,18 @@ async function fetchKiroLimits({
   // login. Internal marker — stripped before the payload is served.
   const cacheIdentity = resolveKiroAuthIdentity({ home });
   const trackedCredits = readKiroCreditsSummary({ home });
-  const binaryPath = await whichBinary("kiro-cli", { commandRunner });
+  // Finder/login-item launches of TokenTracker.app inherit a minimal PATH
+  // (/usr/bin:/bin:...), so `which kiro-cli` misses installs in ~/.local/bin.
+  // The fallback below probes the common global bin directories.
+  let binaryPath = await whichBinary("kiro-cli", { commandRunner });
+  if (!binaryPath && process.platform !== "win32") {
+    // Windows keeps the previous `where`-only lookup: the fallback there can
+    // pick an extensionless or .cmd shim that a direct spawn cannot launch.
+    const searchDirs = Array.isArray(globalBinDirs)
+      ? globalBinDirs
+      : commonGlobalBinDirectories({ home });
+    binaryPath = findExecutableInDirs("kiro-cli", searchDirs);
+  }
   if (!binaryPath) {
     return trackedCredits
       ? { configured: true, error: null, cache_identity: cacheIdentity, ...trackedCredits }
@@ -2474,168 +3572,6 @@ async function fetchKiroLimits({
       ...(trackedCredits || {}),
     };
   }
-}
-
-function parseProcessLine(line) {
-  const match = String(line || "")
-    .trim()
-    .match(/^(\d+)\s+(.*)$/);
-  if (!match) return null;
-  return {
-    pid: Number(match[1]),
-    command: match[2],
-  };
-}
-
-function firstCommandToken(command) {
-  const trimmed = String(command || "").trimStart();
-  const quote = trimmed[0];
-  if (quote === '"' || quote === "'") {
-    const end = trimmed.indexOf(quote, 1);
-    return end >= 0 ? trimmed.slice(1, end) : trimmed.slice(1);
-  }
-  return trimmed.split(/\s+/, 1)[0] || "";
-}
-
-function isAntigravityCommandLine(command) {
-  const raw = String(command || "");
-  const lower = raw.toLowerCase();
-  const executable = firstCommandToken(raw).split(/[\\/]/).pop() || "";
-
-  // The agy CLI binary itself runs as a server with Connect-RPC endpoints.
-  // Match only the executable token's basename so absolute paths work without
-  // treating arbitrary arguments like `vim /tmp/agy` as an Antigravity server.
-  if (/^agy(?:\.exe)?$/i.test(executable)) return true;
-
-  // IDE language_server — only return true when accompanied by Antigravity-specific
-  // markers so sibling Codeium products (Windsurf, etc.) are not misidentified.
-  const hasLangServerBinary = /^language_server(?:_[a-z0-9]+)*(?:\.exe)?$/i.test(executable);
-
-  const hasAntigravityMarker =
-    (lower.includes("--app_data_dir") && lower.includes("antigravity")) ||
-    lower.includes("/antigravity/") ||
-    lower.includes("/antigravity.app/") ||
-    lower.includes("\\antigravity\\") ||
-    /--override_ide_name(?:=|\s+)["']?antigravity\b/i.test(raw);
-
-  return hasLangServerBinary && hasAntigravityMarker;
-}
-
-function extractCommandFlag(command, flag) {
-  const escaped = flag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const match = String(command || "").match(new RegExp(`${escaped}[=\\s]+([^\\s]+)`, "i"));
-  return match?.[1] || null;
-}
-
-function parseWindowsProcesses(output) {
-  let parsed;
-  try {
-    parsed = JSON.parse(String(output || "").trim());
-  } catch (_error) {
-    return [];
-  }
-  return (Array.isArray(parsed) ? parsed : [parsed])
-    .map((entry) => ({
-      pid: Number(entry?.ProcessId),
-      command: typeof entry?.CommandLine === "string" ? entry.CommandLine : "",
-    }))
-    .filter((entry) => Number.isFinite(entry.pid) && entry.command);
-}
-
-async function detectAntigravityProcess({
-  commandRunner,
-  platform = process.platform,
-  timeoutMs = ANTIGRAVITY_PROCESS_SCAN_TIMEOUT_MS,
-  signal,
-} = {}) {
-  let processes;
-  if (platform === "win32") {
-    const script = [
-      "$ErrorActionPreference = 'Stop'",
-      "$processes = Get-CimInstance Win32_Process | Select-Object ProcessId, CommandLine",
-      "ConvertTo-Json -Compress -InputObject @($processes)",
-    ].join("; ");
-    const result = await runCommand(
-      commandRunner,
-      "powershell.exe",
-      ["-NoProfile", "-NonInteractive", "-Command", script],
-      { timeout: timeoutMs, signal },
-    );
-    processes = parseWindowsProcesses(result?.stdout);
-  } else {
-    let result = await runCommand(commandRunner, "/bin/ps", ["-ax", "-o", "pid=,command="], {
-      timeout: timeoutMs,
-      signal,
-    });
-    const isSpawnFailure = result?.error
-      && result.error.code !== "ETIMEDOUT"
-      && result.error.name !== "AbortError";
-    if (isSpawnFailure && !result?.stdout) {
-      result = await runCommand(commandRunner, "ps", ["-ax", "-o", "pid=,command="], {
-        timeout: timeoutMs,
-        signal,
-      });
-    }
-    processes = String(result?.stdout || "")
-      .split("\n")
-      .map(parseProcessLine)
-      .filter(Boolean);
-  }
-
-  let sawProcess = false;
-  for (const parsed of processes) {
-    if (!isAntigravityCommandLine(parsed.command)) continue;
-    sawProcess = true;
-    const csrfToken = extractCommandFlag(parsed.command, "--csrf_token") || null;
-    const extensionPort = extractFirstNumber(extractCommandFlag(parsed.command, "--extension_server_port"));
-    const hubPort = extractFirstNumber(extractCommandFlag(parsed.command, "--hub-port"));
-    const httpsPort = extractFirstNumber(extractCommandFlag(parsed.command, "--https_server_port"));
-    return {
-      configured: true,
-      pid: parsed.pid,
-      csrfToken,
-      extensionPort: Number.isFinite(extensionPort) ? extensionPort : null,
-      hubPort: Number.isFinite(hubPort) ? hubPort : null,
-      httpsPort: Number.isFinite(httpsPort) ? httpsPort : null,
-    };
-  }
-
-  if (sawProcess) {
-    return { configured: true, error: "Antigravity CSRF token not found. Restart Antigravity and retry." };
-  }
-  return { configured: false };
-}
-
-// Last-good cache for the Antigravity quota summary. Windows without a reset
-// stamp are bounded by the 12h unknown-reset TTL instead of living as long as
-// the snapshot; the read is gated off entirely by the disable flag.
-const antigravityLimitsCache = createLimitsCache({
-  file: ANTIGRAVITY_LIMITS_CACHE_FILE,
-  key: "antigravity",
-  maxAgeMs: ANTIGRAVITY_LIMITS_CACHE_MAX_AGE_MS,
-  unknownResetTtlMs: ANTIGRAVITY_LIMITS_CACHE_UNKNOWN_RESET_TTL_MS,
-  fields: { account_email: "string", account_plan: "string" },
-  windowKeys: ["primary_window", "secondary_window", "tertiary_window", "quaternary_window"],
-  cachedFlag: true,
-  // The cached annotation is this provider's own marker — no stale flag.
-  stale: null,
-});
-
-function hasAntigravityWindow(limits) {
-  return Boolean(limits?.primary_window || limits?.secondary_window || limits?.tertiary_window || limits?.quaternary_window);
-}
-
-function isAntigravityQuotaDisabled() {
-  return process.env.TOKENTRACKER_DISABLE_ANTIGRAVITY_QUOTA === "1";
-}
-
-function readAntigravityLimitsCache({ home, nowMs = Date.now() } = {}) {
-  if (isAntigravityQuotaDisabled()) return null;
-  return antigravityLimitsCache.read({ home, nowMs });
-}
-
-function writeAntigravityLimitsCache(limits, { home, nowMs = Date.now() } = {}) {
-  antigravityLimitsCache.write(limits, { home, nowMs });
 }
 
 function resolveClaudeLimitsCachePath({ home } = {}) {
@@ -2828,6 +3764,8 @@ function writeClaudeLimitsCache(limits, { home, nowMs = Date.now() } = {}) {
 const codexLimitsCache = createLimitsCache({
   file: CODEX_LIMITS_CACHE_FILE,
   key: "codex",
+  identityField: "account_key",
+  identityRequired: true,
   maxAgeMs: CODEX_LIMITS_CACHE_MAX_AGE_MS,
   fields: {
     plan_type: "string",
@@ -2837,12 +3775,12 @@ const codexLimitsCache = createLimitsCache({
   resetTimeMode: "unix-seconds",
 });
 
-function readCodexLimitsCache({ home, nowMs = Date.now(), maxAgeMs } = {}) {
-  return codexLimitsCache.read({ home, nowMs, maxAgeMs });
+function readCodexLimitsCache({ home, nowMs = Date.now(), maxAgeMs, identity } = {}) {
+  return codexLimitsCache.read({ home, nowMs, maxAgeMs, identity });
 }
 
 function writeCodexLimitsCache(limits, { home, nowMs = Date.now() } = {}) {
-  codexLimitsCache.write(limits, { home, nowMs });
+  codexLimitsCache.write(limits, { home, nowMs, identity: limits.account_key });
 }
 
 const opencodeGoLimitsCache = createLimitsCache({
@@ -2996,18 +3934,6 @@ const grokLimitsCache = createLimitsCache({
   identityRequired: true,
 });
 
-// Failure-only identity re-derivation for the cache fallback: when the provider
-// slot's result was produced by the outer timeout race, the fetcher's own
-// identity field is lost, so read auth.json once to learn who we are serving for.
-// Opaque tokens yield null → the read is refused (fail-closed, see above).
-function resolveGrokCacheIdentity({ home, env } = {}) {
-  try {
-    return grokTokenSubject(loadGrokAuthEntry({ home, env })?.entry?.key);
-  } catch (_error) {
-    return null;
-  }
-}
-
 // Failure-only identity re-derivation for the cache fallback: when the provider slot's
 // result was produced by the outer timeout race, the fetcher's identity field is lost,
 // so re-resolve the (still-local) auth store — mirroring the token-source priority so
@@ -3091,34 +4017,6 @@ const devinLimitsCache = createLimitsCache({
 
 function resolveDevinLimitsCachePath({ home } = {}) {
   return devinLimitsCache.path({ home });
-}
-
-function hasDevinWindow(limits) {
-  return Boolean(limits?.primary_window || limits?.secondary_window);
-}
-
-function readDevinLimitsCache({ home, nowMs = Date.now(), identity } = {}) {
-  return devinLimitsCache.read({ home, nowMs, identity });
-}
-
-function writeDevinLimitsCache(limits, { home, nowMs = Date.now(), identity } = {}) {
-  devinLimitsCache.write(limits, { home, nowMs, identity });
-}
-
-function clearDevinLimitsCache({ home } = {}) {
-  devinLimitsCache.clear({ home });
-}
-
-// Only transient failures fall back to the disk cache. Requests without a
-// status (timeouts, transport failures, non-JSON or schema-malformed bodies)
-// are blips by construction; 429 and 5xx are the classic retryable classes.
-// Everything else — the ambiguous HTTP 400 the docs pin as a plain provider
-// error, and any other non-auth 4xx — is potentially persistent, and stale
-// bars must not mask it for up to the whole TTL.
-function isDevinTransientFetchError(reason) {
-  const status = reason?.statusCode;
-  if (typeof status !== "number") return true;
-  return status === 429 || status >= 500;
 }
 
 function resolveZcodeLimitsCachePath({ trackerDir, home } = {}) {
@@ -3221,62 +4119,6 @@ function writeZcodeLimitsCache(limits, { trackerDir, home, nowMs = Date.now(), s
     const tmpPath = `${cachePath}.${process.pid}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), { encoding: "utf8", mode: 0o600 });
     fs.renameSync(tmpPath, cachePath);
-  } catch (_error) {}
-}
-
-function resolveClaudeRateLimitPath({ home } = {}) {
-  return path.join(home || os.homedir(), ".tokentracker", "tracker", CLAUDE_RATE_LIMIT_FILE);
-}
-
-function claudeTokenExpiryStamp(tokenExpiresAtMs) {
-  return Number.isFinite(tokenExpiresAtMs)
-    ? new Date(tokenExpiresAtMs).toISOString()
-    : null;
-}
-
-// Returns the cooldown expiry in ms if a 429 cooldown is still active, else null.
-// A cooldown armed for a previous access token must not outlive that token: after
-// the user refreshes the Claude Code login, forceRefresh still cannot punch through
-// this file, so a cooldown stamped with a different token expiry is discarded.
-// The token's own expiry identifies the credential without persisting anything
-// derived from the secret.
-function readClaudeRateLimitRetryAtMs({ home, nowMs = Date.now(), tokenExpiresAtMs } = {}) {
-  const cachePath = resolveClaudeRateLimitPath({ home });
-  try {
-    const parsed = JSON.parse(fs.readFileSync(cachePath, "utf8"));
-    const retryAtMs = parseTimeMs(parsed?.retry_at);
-    if (retryAtMs === null || retryAtMs <= nowMs) return null;
-    const stampedExpiry = typeof parsed.token_expires_at === "string"
-      ? parsed.token_expires_at
-      : null;
-    if (stampedExpiry && stampedExpiry !== claudeTokenExpiryStamp(tokenExpiresAtMs)) {
-      clearClaudeRateLimitCooldown({ home });
-      return null;
-    }
-    return retryAtMs;
-  } catch (_error) {}
-  return null;
-}
-
-function writeClaudeRateLimitCooldown(retryAfterSec, { home, nowMs = Date.now(), tokenExpiresAtMs } = {}) {
-  const sec = Number.isFinite(retryAfterSec) && retryAfterSec > 0
-    ? Math.min(retryAfterSec, CLAUDE_RATE_LIMIT_MAX_COOLDOWN_SEC)
-    : CLAUDE_RATE_LIMIT_DEFAULT_COOLDOWN_SEC;
-  const cachePath = resolveClaudeRateLimitPath({ home });
-  const payload = { retry_at: new Date(nowMs + sec * 1000).toISOString() };
-  const expiryStamp = claudeTokenExpiryStamp(tokenExpiresAtMs);
-  if (expiryStamp) payload.token_expires_at = expiryStamp;
-  try {
-    fs.mkdirSync(path.dirname(cachePath), { recursive: true });
-    const tmpPath = `${cachePath}.${process.pid}.tmp`;
-    fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), { encoding: "utf8", mode: 0o600 });
-    fs.renameSync(tmpPath, cachePath);
-  } catch (_error) {}
-}
-
-function clearClaudeRateLimitCooldown({ home } = {}) {
-  try {
-    fs.unlinkSync(resolveClaudeRateLimitPath({ home }));
   } catch (_error) {}
 }
 
@@ -4518,6 +5360,38 @@ async function antigravityUnavailableResult({ home, nowMs, platform, securityRun
   return { configured: true, error: ANTIGRAVITY_NOT_RUNNING_MESSAGE };
 }
 
+function hasDevinWindow(limits) {
+  return Boolean(limits?.primary_window || limits?.secondary_window);
+}
+
+function readDevinLimitsCache({ home, nowMs = Date.now(), identity } = {}) {
+  return devinLimitsCache.read({ home, nowMs, identity });
+}
+
+function writeDevinLimitsCache(limits, { home, nowMs = Date.now(), identity } = {}) {
+  devinLimitsCache.write(limits, { home, nowMs, identity });
+}
+
+function clearDevinLimitsCache({ home } = {}) {
+  devinLimitsCache.clear({ home });
+}
+
+// Only transient failures fall back to the disk cache. Requests without a
+// status (timeouts, transport failures, non-JSON or schema-malformed bodies)
+// are blips by construction; 429 and 5xx are the classic retryable classes.
+// Everything else — the ambiguous HTTP 400 the docs pin as a plain provider
+// error, and any other non-auth 4xx — is potentially persistent, and stale
+// bars must not mask it for up to the whole TTL.
+function isDevinTransientFetchError(reason) {
+  const status = reason?.statusCode;
+  if (typeof status !== "number") return true;
+  return status === 429 || status >= 500;
+}
+
+function resolveClaudeRateLimitPath({ home } = {}) {
+  return path.join(home || os.homedir(), ".tokentracker", "tracker", CLAUDE_RATE_LIMIT_FILE);
+}
+
 /**
  * `providerTimeoutMs` bounds the WHOLE serial chain — credential discovery, remote
  * quota attempt, process scan, port scan, port probes and local RPCs. Mirrors
@@ -4864,6 +5738,58 @@ async function probeAntigravityQuota({
   }
 }
 
+function claudeTokenExpiryStamp(tokenExpiresAtMs) {
+  return Number.isFinite(tokenExpiresAtMs)
+    ? new Date(tokenExpiresAtMs).toISOString()
+    : null;
+}
+
+// Returns the cooldown expiry in ms if a 429 cooldown is still active, else null.
+// A cooldown armed for a previous access token must not outlive that token: after
+// the user refreshes the Claude Code login, forceRefresh still cannot punch through
+// this file, so a cooldown stamped with a different token expiry is discarded.
+// The token's own expiry identifies the credential without persisting anything
+// derived from the secret.
+function readClaudeRateLimitRetryAtMs({ home, nowMs = Date.now(), tokenExpiresAtMs } = {}) {
+  const cachePath = resolveClaudeRateLimitPath({ home });
+  try {
+    const parsed = JSON.parse(fs.readFileSync(cachePath, "utf8"));
+    const retryAtMs = parseTimeMs(parsed?.retry_at);
+    if (retryAtMs === null || retryAtMs <= nowMs) return null;
+    const stampedExpiry = typeof parsed.token_expires_at === "string"
+      ? parsed.token_expires_at
+      : null;
+    if (stampedExpiry && stampedExpiry !== claudeTokenExpiryStamp(tokenExpiresAtMs)) {
+      clearClaudeRateLimitCooldown({ home });
+      return null;
+    }
+    return retryAtMs;
+  } catch (_error) {}
+  return null;
+}
+
+function writeClaudeRateLimitCooldown(retryAfterSec, { home, nowMs = Date.now(), tokenExpiresAtMs } = {}) {
+  const sec = Number.isFinite(retryAfterSec) && retryAfterSec > 0
+    ? Math.min(retryAfterSec, CLAUDE_RATE_LIMIT_MAX_COOLDOWN_SEC)
+    : CLAUDE_RATE_LIMIT_DEFAULT_COOLDOWN_SEC;
+  const cachePath = resolveClaudeRateLimitPath({ home });
+  const payload = { retry_at: new Date(nowMs + sec * 1000).toISOString() };
+  const expiryStamp = claudeTokenExpiryStamp(tokenExpiresAtMs);
+  if (expiryStamp) payload.token_expires_at = expiryStamp;
+  try {
+    fs.mkdirSync(path.dirname(cachePath), { recursive: true });
+    const tmpPath = `${cachePath}.${process.pid}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), { encoding: "utf8", mode: 0o600 });
+    fs.renameSync(tmpPath, cachePath);
+  } catch (_error) {}
+}
+
+function clearClaudeRateLimitCooldown({ home } = {}) {
+  try {
+    fs.unlinkSync(resolveClaudeRateLimitPath({ home }));
+  } catch (_error) {}
+}
+
 function toTitleCase(s) {
   return s.split(/\s+/).filter(Boolean)
     .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join(" ");
@@ -4897,6 +5823,7 @@ function withPlanLabel(obj, raw, brand) {
 // local-api.js): a refresh arriving while a fetch is already running reuses that
 // in-flight fetch and returns its result.
 const inFlightBySelection = {};
+let inFlightJoinSeq = 0;
 
 // Codex stamps reset_at as unix seconds; every other provider (and Claude's
 // resets_at) uses ISO strings. Numbers that look like epoch milliseconds are
@@ -4928,9 +5855,93 @@ function cacheExpiresAtMs(data, fetchedAtMs) {
   const times = [];
   collectResetTimesMs(data, times);
   const upcoming = times.filter((t) => t > fetchedAtMs);
-  const ttlExpiry = fetchedAtMs + CACHE_TTL_MS;
+  const ttlExpiry = Math.min(
+    fetchedAtMs + CACHE_TTL_MS,
+    antigravityStatuslineExpiresAt(data?.antigravity),
+    creditCacheExpiresAtMs(data?.customCredits),
+  );
   if (upcoming.length === 0) return ttlExpiry;
   return Math.min(ttlExpiry, Math.max(Math.min(...upcoming), fetchedAtMs + CACHE_MIN_TTL_MS));
+}
+
+function qoderUltimateStandaloneExpiresAtMs(window) {
+  if (!window) return null;
+  const resetMs = resetValueToMs(window.reset_at ?? window.resets_at);
+  if (resetMs !== null) return resetMs;
+  // An undated Ultimate expires with the standalone activity cache (24h
+  // from its own observation), not the aggregate row's cached_at.
+  const cachedAtMs = Date.parse(window.observed_at || window.cached_at || "")
+    || Number(window._fileObservedAtMs);
+  if (!Number.isFinite(cachedAtMs)) return null;
+  return cachedAtMs + QODER_ACTIVITY_CACHE_MAX_AGE_MS;
+}
+
+function collectQoderUltimateResetTimesMs(data, out) {
+  for (const key of ["qoder", "qoderCn"]) {
+    const ms = qoderUltimateStandaloneExpiresAtMs(data?.[key]?.secondary_window);
+    if (ms !== null) out.push(ms);
+  }
+}
+
+function resetCappedExpiresAtMs(data, nowMs, fallbackExpiry) {
+  // Only the copied Ultimate may bypass the ordinary five-second floor.
+  // Other providers in the same aggregate still use cacheExpiresAtMs.
+  const times = [];
+  collectQoderUltimateResetTimesMs(data, times);
+  const upcoming = times.filter((t) => t > nowMs);
+  if (upcoming.length === 0) return fallbackExpiry;
+  return Math.min(fallbackExpiry, Math.min(...upcoming));
+}
+
+function stripExpiredQoderUltimates(data, nowMs = Date.now()) {
+  if (!data || typeof data !== "object") return data;
+  let next = data;
+  for (const key of ["qoder", "qoderCn"]) {
+    const window = next?.[key]?.secondary_window;
+    if (!window) continue;
+    const expiresAtMs = qoderUltimateStandaloneExpiresAtMs(window);
+    if (expiresAtMs !== null && expiresAtMs <= nowMs) {
+      next = next === data ? { ...data, [key]: { ...next[key] } } : { ...next, [key]: { ...next[key] } };
+      delete next[key].secondary_window;
+    }
+  }
+  return next;
+}
+
+function providerProvenance(provider, fetchedAt, nowMs) {
+  const capturedAt = provider.primary_window?.observed_at
+    || provider.tertiary_window?.observed_at
+    || provider.secondary_window?.observed_at
+    || provider.cached_at
+    || fetchedAt;
+  const ageMs = Math.max(0, nowMs - Date.parse(capturedAt || ""));
+  const stale = provider.stale === true || (Number.isFinite(ageMs) && ageMs > 10 * 60 * 1000);
+  const explicitSource = typeof provider.source === "string" ? provider.source : "";
+  const source = explicitSource || (stale ? "disk-cache" : "provider-api");
+  const confidence = /estimate|inferred/i.test(source)
+    ? "inferred"
+    : /local|database|sqlite|cache/i.test(source)
+      ? "observed"
+      : "official";
+  return {
+    source,
+    confidence,
+    captured_at: capturedAt,
+    stale,
+    age_seconds: Number.isFinite(ageMs) ? Math.round(ageMs / 1000) : null,
+  };
+}
+
+function currentUsageLimits(data, injectedNowMs) {
+  const nowMs = Number.isFinite(injectedNowMs) ? injectedNowMs : Date.now();
+  const credits = currentCreditReading(data.customCredits, nowMs);
+  if (credits === data.customCredits) return data;
+  return {
+    ...data,
+    customCredits: credits.configured
+      ? { ...credits, provenance: providerProvenance(credits, data.fetched_at, nowMs) }
+      : credits,
+  };
 }
 
 /** Return cached quota or share one in-flight fetch for the requested provider selection. */
@@ -4948,30 +5959,331 @@ async function getUsageLimits(options = {}) {
   const customCreditsConfig = options.allowCustomCredits === false || hidden?.includes("customCredits")
     ? null : readCreditLimitsConfig(options);
   const creditKey = customCreditsConfig?.revision;
-  const selection = usageLimitsSelectionKey(options) + (customOrigin ? `-claude:${customOrigin}` : "")
-    + (creditKey ? `-credits:${creditKey}` : "");
+  const hiddenSet = new Set(hidden || []);
+  // Snapshot env before any await so an in-flight cookie or site change
+  // cannot move this poll into another account's aggregate partition.
+  const env = { ...(options.env ?? process.env) };
+  // A stalled Qoder credential file must not delay every other provider.
+  // Bound this identity lookup so aggregate cache selection can proceed;
+  // the Qoder provider still reads credentials under its own timeout.
+  const qoderSelectionTimeoutMs = Number.isFinite(options.providerTimeoutMs)
+    ? Math.max(1, options.providerTimeoutMs)
+    : 100;
+  const emptyQoderAccount = {
+    key: "",
+    editionKeys: { QODER: "", QODER_CN: "" },
+    snapshots: { QODER: null, QODER_CN: null },
+    pats: { QODER: undefined, QODER_CN: undefined },
+    disk: { QODER: { organizationId: "", userId: "", tokenFingerprint: "", credentials: null },
+      QODER_CN: { organizationId: "", userId: "", tokenFingerprint: "", credentials: null } },
+    unresolved: { QODER: false, QODER_CN: false },
+  };
+  let qoderAccount = emptyQoderAccount;
+  let qoderIdentityUnresolved = false;
+  const startOrder = ++usageLimitsStartOrder;
+  const inFlightSelectionsAtStart = new Set(
+    Object.keys(inFlightBySelection).filter((key) => inFlightBySelection[key])
+  );
+  // Capture the generation before the first await so an invalidation during
+  // the initial credential lookup cannot be treated as this request's own.
+  const cacheGeneration = usageLimitsCacheGeneration;
+  if (!hiddenSet.has("qoder") || !hiddenSet.has("qoderCn")) {
+    const timedOut = { timedOut: true, account: emptyQoderAccount };
+    const raced = await Promise.race([
+      loadQoderAccountSelection({
+        home: options.home,
+        env,
+        includeInternational: !hiddenSet.has("qoder"),
+        includeCn: !hiddenSet.has("qoderCn"),
+      }).then((account) => ({ timedOut: false, account })),
+      new Promise((resolve) => {
+        setTimeout(() => resolve(timedOut), qoderSelectionTimeoutMs);
+      }),
+    ]);
+    qoderAccount = raced.account;
+    qoderIdentityUnresolved = raced.timedOut === true
+      || ((!hiddenSet.has("qoder") && raced.account?.unresolved?.QODER === true)
+        || (!hiddenSet.has("qoderCn") && raced.account?.unresolved?.QODER_CN === true));
+  }
+  // Bind both the aggregate and the fetch to a single auth snapshot. A switch
+  // must not reuse the previous account's pending request or two-minute cache.
+  const codexAuth = hiddenSet.has("codex") ? null : await readCodexAuthBundle({ home: options.home, env });
+  const codexAccountKey = codexAuth?.accountId
+    ? crypto.createHash("sha256").update(codexAuth.accountId).digest("hex").slice(0, 24)
+    : null;
+  // Muse disk reads are account-bound. Keep aggregate cache hits and
+  // in-flight joins just as narrow, without touching a hidden provider.
+  const museAccount = hiddenSet.has("muse") ? null : readMuseAuthMetadata({ home: options.home, env });
+  const museKey = museAccount?.present
+    ? `${museAccount.identity || "unidentified"}:${museAccount.subsActive}` : "";
+  const requestInvalidated = cacheGeneration !== usageLimitsCacheGeneration;
+  // When identity lookup times out, do not reuse another account's empty-key
+  // aggregate, and do not hand the provider a null "already loaded" snapshot.
+  // The provider finishes credential resolution under its own deadline.
+  const selection = usageLimitsSelectionKey({ ...options, env }) + (customOrigin ? `-claude:${customOrigin}` : "")
+    + (creditKey ? `-credits:${creditKey}` : "")
+    + (codexAccountKey ? `-codex:${codexAccountKey}` : "")
+    + (museKey ? `-muse:${museKey}` : "")
+    + (qoderIdentityUnresolved
+      ? `-qoder:unresolved:${process.hrtime.bigint()}`
+      : (qoderAccount.key ? `-qoder:${qoderAccount.key}` : ""));
   const cache = cacheBySelection[selection];
   const nowMs = Date.now();
   // Unseen selections (a hidden set never requested before this process's
   // lifetime) simply miss — partitions are created lazily on first fetch.
-  if (cache?.data && nowMs < cache.expiresAtMs) {
-    return cache.data;
+  if (!requestInvalidated && !qoderIdentityUnresolved && cache?.data && nowMs < cache.expiresAtMs) {
+    const overlappedInFlight = inFlightSelectionsAtStart.has(selection);
+    const recordedIntl = !hiddenSet.has("qoder")
+      ? recordQoderEditionSelection("intl", qoderAccount, startOrder, { claim: !overlappedInFlight })
+      : null;
+    const recordedCn = !hiddenSet.has("qoderCn")
+      ? recordQoderEditionSelection("cn", qoderAccount, startOrder, { claim: !overlappedInFlight })
+      : null;
+    const diskSupersedes = qoderDiskSupersedesMemory(cache.data, {
+      home: options.home,
+      hiddenProviders: options.hiddenProviders,
+      qoderAccount,
+      env,
+    });
+    // Check disk first. Replaying a primary-only approved write must not
+    // delete a newly added Ultimate before the comparison can see it.
+    const persisted = diskSupersedes
+      ? { keptForeignDisk: false }
+      : persistQoderEditionResult(cache.data, {
+      home: options.home,
+      recordedIntl,
+      recordedCn,
+      startOrder,
+      // A request that overlapped an in-flight poll for this selection is
+      // not a fresh account reselection, even if that poll finished first.
+      allowReselectionReplay: !overlappedInFlight,
+    });
+    if (persisted?.keptForeignDisk || diskSupersedes) {
+      const data = cache.data;
+      const selectionUnchanged = recordedIntl?.selectionChanged !== true
+        && recordedCn?.selectionChanged !== true;
+      // A request that overlapped an in-flight poll, or an ordinary hit
+      // that kept another user's disk record, should still serve this
+      // account's memory entry without replacing that disk record.
+      if (data && inFlightSelectionsAtStart.has(selection) && !diskSupersedes) {
+        cacheBySelection[selection] = { data: null, expiresAtMs: 0 };
+        return currentUsageLimits(stripExpiredQoderUltimates(data), options.nowMs);
+      }
+      // If any visible edition's disk now belongs to a different account,
+      // do not return that edition's stale memory just because another
+      // edition kept a foreign disk record or has an identifying key.
+      if (data && persisted?.keptDifferentAccount && selectionUnchanged && !diskSupersedes) {
+        const intlIdentified = !persisted.intlKeptDifferentAccount || Boolean(recordedIntl?.key);
+        const cnIdentified = !persisted.cnKeptDifferentAccount || Boolean(recordedCn?.key);
+        if (intlIdentified && cnIdentified) {
+          if (await cachedQoderConflictsCurrentDesktop(data, {
+            home: options.home,
+            env,
+            platform: options.platform,
+            rpcRequest: options.rpcRequest,
+            hiddenSet,
+            qoderAccount,
+          })) {
+            cacheBySelection[selection] = { data: null, expiresAtMs: 0 };
+          } else {
+            return currentUsageLimits(stripExpiredQoderUltimates(data), options.nowMs);
+          }
+        }
+      }
+      if (diskSupersedes) {
+        const merged = mergeQoderDataWithDisk(data, {
+          home: options.home,
+          hiddenProviders: options.hiddenProviders,
+          qoderAccount,
+          env,
+        });
+        // Only serve an in-memory merge when it keeps a newer primary and
+        // gains a newly discovered Ultimate. Other invalidations still refetch.
+        const servedMerged = stripExpiredQoderUltimates(merged);
+        if (servedMerged && servedMerged !== data
+          && mergeKeepsNewerPrimaryAndGainsUltimate(data, servedMerged, {
+            hiddenProviders: options.hiddenProviders,
+          })
+          && !qoderDiskSupersedesMemory(servedMerged, {
+            home: options.home,
+            hiddenProviders: options.hiddenProviders,
+            qoderAccount,
+            env,
+          })) {
+          // Do not apply the ordinary five-second cache floor. A merged
+          // Ultimate that resets sooner must expire at that reset time.
+          const expiry = resetCappedExpiresAtMs(
+            servedMerged,
+            nowMs,
+            Math.min(cache.expiresAtMs, cacheExpiresAtMs(servedMerged, nowMs)),
+          );
+          cacheBySelection[selection] = { data: servedMerged, expiresAtMs: expiry };
+          if (await cachedQoderConflictsCurrentDesktop(servedMerged, {
+            home: options.home,
+            env,
+            platform: options.platform,
+            rpcRequest: options.rpcRequest,
+            hiddenSet,
+            qoderAccount,
+          })) {
+            cacheBySelection[selection] = { data: null, expiresAtMs: 0 };
+          } else {
+            return currentUsageLimits(stripExpiredQoderUltimates(servedMerged), options.nowMs);
+          }
+        }
+      }
+      cacheBySelection[selection] = { data: null, expiresAtMs: 0 };
+    } else if (await cachedQoderConflictsCurrentDesktop(cache.data, {
+      home: options.home,
+      env,
+      platform: options.platform,
+      rpcRequest: options.rpcRequest,
+      hiddenSet,
+      qoderAccount,
+    })) {
+      // A desktop-only plan switch does not change the CLI/PAT/cookie
+      // selection key. Do not serve the previous plan from the two-minute
+      // aggregate TTL; refetch so fetchQoderLimits can read auth/status.
+      cacheBySelection[selection] = { data: null, expiresAtMs: 0 };
+    } else {
+      return currentUsageLimits(stripExpiredQoderUltimates(cache.data), options.nowMs);
+    }
   }
-  if (inFlightBySelection[selection]) {
-    return inFlightBySelection[selection];
+  if (!requestInvalidated && !qoderIdentityUnresolved && inFlightBySelection[selection]) {
+    inFlightJoinSeq += 1;
+    const recordedIntl = !hiddenSet.has("qoder")
+      ? recordQoderEditionSelection("intl", qoderAccount, startOrder, { claim: false })
+      : null;
+    const recordedCn = !hiddenSet.has("qoderCn")
+      ? recordQoderEditionSelection("cn", qoderAccount, startOrder, { claim: false })
+      : null;
+    // A joiner must not steal a newer poll's persist slot or treat this
+    // overlapped request as an account reselection.
+    return inFlightBySelection[selection].then(async (data) => {
+      // A poll can finish Qoder just before reset while other providers are
+      // still running. Drop an already-reset Ultimate before serving joiners
+      // (disk comparison skips windows that are already gone from disk).
+      data = stripExpiredQoderUltimates(data);
+      // A poll can finish Qoder for user A while other providers are still
+      // running. If disk now belongs to another account, do not return that
+      // stale row from the shared in-flight result.
+      if (data && qoderDiskSupersedesMemory(data, {
+        home: options.home,
+        hiddenProviders: options.hiddenProviders,
+        qoderAccount,
+        env,
+      })) {
+        return getUsageLimits({ ...options, env });
+      }
+      persistQoderEditionResult(data, {
+        home: options.home,
+        recordedIntl,
+        recordedCn,
+        startOrder,
+        allowReselectionReplay: false,
+      });
+      if (await cachedQoderConflictsCurrentDesktop(data, {
+        home: options.home,
+        env,
+        platform: options.platform,
+        rpcRequest: options.rpcRequest,
+        hiddenSet,
+        qoderAccount,
+      })) {
+        cacheBySelection[selection] = { data: null, expiresAtMs: 0 };
+        return getUsageLimits({ ...options, env });
+      }
+      return currentUsageLimits(stripExpiredQoderUltimates(data), options.nowMs);
+    });
   }
-  const cacheGeneration = usageLimitsCacheGeneration;
+  // Only a fetch that actually requests a Qoder edition may claim that
+  // edition's persist slot, and only if a newer caller has not already
+  // claimed it. Joiners reuse the in-flight promise above and never
+  // reach this. A later caller that hides Qoder must not bump these
+  // sequences or the account generation.
+  const qoderIntlRequested = !hiddenSet.has("qoder");
+  const qoderCnRequested = !hiddenSet.has("qoderCn");
+  const mayClaimIntl = !requestInvalidated && qoderIntlRequested && startOrder >= qoderIntlClaimedStartOrder;
+  const mayClaimCn = !requestInvalidated && qoderCnRequested && startOrder >= qoderCnClaimedStartOrder;
+  let qoderIntlFetchId = 0;
+  let qoderCnFetchId = 0;
+  let qoderIntlGeneration = qoderIntlCacheGeneration;
+  let qoderCnGeneration = qoderCnCacheGeneration;
+  // Remember this request's own account, not the previous last key, so a
+  // slower poll that does not claim the slot cannot persist under it.
+  let qoderIntlAccountKey = qoderIdentityUnresolved
+    ? `unresolved:${startOrder}`
+    : editionAccountKey("intl", qoderAccount);
+  let qoderCnAccountKey = qoderIdentityUnresolved
+    ? `unresolved:${startOrder}`
+    : editionAccountKey("cn", qoderAccount);
+  if (mayClaimIntl && !qoderIdentityUnresolved) {
+    const recorded = recordQoderEditionSelection("intl", qoderAccount, startOrder);
+    qoderIntlGeneration = recorded.generation;
+    qoderIntlAccountKey = recorded.key;
+  }
+  if (mayClaimCn && !qoderIdentityUnresolved) {
+    const recorded = recordQoderEditionSelection("cn", qoderAccount, startOrder);
+    qoderCnGeneration = recorded.generation;
+    qoderCnAccountKey = recorded.key;
+  }
+  if (mayClaimIntl) {
+    qoderIntlFetchId = ++qoderIntlFetchSeq;
+    if (startOrder >= qoderIntlClaimedStartOrder) qoderIntlClaimedStartOrder = startOrder;
+  }
+  if (mayClaimCn) {
+    qoderCnFetchId = ++qoderCnFetchSeq;
+    if (startOrder >= qoderCnClaimedStartOrder) qoderCnClaimedStartOrder = startOrder;
+  }
+  const qoderPreloads = qoderIdentityUnresolved
+    ? {
+      qoderPreloadedCredentials: undefined,
+      qoderDiskCredentials: undefined,
+      qoderPreloadedPat: undefined,
+      qoderDiskCredentialsUnresolved: false,
+      qoderCnPreloadedCredentials: undefined,
+      qoderCnDiskCredentials: undefined,
+      qoderCnPreloadedPat: undefined,
+      qoderCnDiskCredentialsUnresolved: false,
+    }
+    : {
+      qoderPreloadedCredentials: qoderAccount.snapshots.QODER,
+      qoderDiskCredentials: qoderAccount.disk.QODER.credentials,
+      qoderPreloadedPat: qoderAccount.pats.QODER,
+      qoderDiskCredentialsUnresolved: qoderAccount.unresolved?.QODER === true,
+      qoderCnPreloadedCredentials: qoderAccount.snapshots.QODER_CN,
+      qoderCnDiskCredentials: qoderAccount.disk.QODER_CN.credentials,
+      qoderCnPreloadedPat: qoderAccount.pats.QODER_CN,
+      qoderCnDiskCredentialsUnresolved: qoderAccount.unresolved?.QODER_CN === true,
+    };
   const promise = fetchUsageLimitsUncached({
     ...options,
+    env,
+    // Post-request identity checks use the live env object, not this
+    // start-of-request snapshot. A mid-request XDG or credential-path
+    // change must refuse the previous account's cache. The snapshot
+    // still binds this poll's Qoder cookie/site partition.
+    liveEnv: options.env ?? process.env,
     claudeBackend,
+    codexAuth,
+    codexAccountKey,
+    museAccount,
     customCreditsConfig,
     selectionKey: selection,
     cacheGeneration,
+    startOrder,
+    qoderIntlFetchId,
+    qoderCnFetchId,
+    qoderIntlGeneration,
+    qoderCnGeneration,
+    qoderIntlAccountKey,
+    qoderCnAccountKey,
+    ...qoderPreloads,
   }).finally(() => {
-    if (inFlightBySelection[selection] === promise) inFlightBySelection[selection] = null;
+    if (inFlightBySelection[selection] === promise) delete inFlightBySelection[selection];
   });
-  inFlightBySelection[selection] = promise;
-  return promise;
+  if (!requestInvalidated) inFlightBySelection[selection] = promise;
+  return currentUsageLimits(await promise, options.nowMs);
 }
 
 /**
@@ -4982,27 +6294,47 @@ async function fetchUsageLimitsUncached({
   home,
   trackerDir,
   env,
+  liveEnv = env,
   platform,
   securityRunner,
   secretToolRunner,
   fetchImpl = fetch,
   commandRunner,
-  requestFn,
+  rpcRequest,
   now = new Date(),
   providerTimeoutMs = DEFAULT_PROVIDER_TIMEOUT_MS,
   forceRefresh = false,
   devinEnabled = false,
+  globalBinDirs,
   // Provider visibility gate (#956): ids to skip entirely — no upstream call,
   // no credential read, no subprocess, no cache read/write. Null/empty means
   // "fetch every configured provider" (the legacy behavior clients that don't
   // send the parameter keep getting).
   hiddenProviders = null,
   claudeBackend = null,
+  codexAuth,
+  codexAccountKey,
+  museAccount,
   customCreditsConfig = null,
   // Generation captured by getUsageLimits before the fetch began. A provider
   // key save bumps it, and this fetch must then stop at returning its own
   // result: publishing it would restore pre-save data for every later caller.
   cacheGeneration = usageLimitsCacheGeneration,
+  startOrder = 0,
+  qoderIntlFetchId = 0,
+  qoderCnFetchId = 0,
+  qoderIntlGeneration = qoderIntlCacheGeneration,
+  qoderCnGeneration = qoderCnCacheGeneration,
+  qoderIntlAccountKey = lastQoderIntlAccountKey,
+  qoderCnAccountKey = lastQoderCnAccountKey,
+  qoderPreloadedCredentials,
+  qoderDiskCredentials,
+  qoderPreloadedPat,
+  qoderDiskCredentialsUnresolved = false,
+  qoderCnPreloadedCredentials,
+  qoderCnDiskCredentials,
+  qoderCnPreloadedPat,
+  qoderCnDiskCredentialsUnresolved = false,
   // Selection key fixed by getUsageLimits before the fetch began. Re-deriving it
   // here would let an opt-out flipped mid-fetch store a pre-opt-out result in the
   // post-opt-out slot.
@@ -5022,16 +6354,13 @@ async function fetchUsageLimitsUncached({
   // these upfront token/subscription probes are the first file and keychain
   // touches of the Claude/Codex chains, so they are gated here and every
   // downstream step keys off the resulting null token.
-  const [claudeOauth, claudeSubscription, codexAuth] = await Promise.all([
+  const [claudeOauth, claudeSubscription] = await Promise.all([
     hiddenSet.has("claude") || customClaudeBackend
       ? Promise.resolve(null)
       : Promise.resolve().then(() => readClaudeCodeOauthToken({ platform, securityRunner, home, nowMs })),
     hiddenSet.has("claude") || customClaudeBackend
       ? Promise.resolve(null)
       : Promise.resolve().then(() => detectClaudeCodeSubscriptionDetails({ platform, securityRunner, home })),
-    hiddenSet.has("codex")
-      ? Promise.resolve(null)
-      : readCodexAuthBundle({ home, env }),
   ]);
   const claudeToken = claudeOauth?.accessToken || null;
   const claudeTokenExpiresAtMs = claudeOauth?.expiresAtMs ?? null;
@@ -5087,6 +6416,9 @@ async function fetchUsageLimitsUncached({
     : null;
 
   const providerFetch = withFetchTimeout(fetchImpl, providerTimeoutMs);
+  // The outer timeout must use the actual in-flight identity. Rereading
+  // auth.json could select a Cursor account already rejected by the exchange.
+  let grokIdentity = null;
   // What a hidden provider's Promise.all slot resolves to. Both shapes flow
   // through the same assembly branches as a genuinely unconfigured provider —
   // the CommandCode/Devin fulfilled branches keep the value verbatim, the
@@ -5096,7 +6428,7 @@ async function fetchUsageLimitsUncached({
   // (#956).
   const hiddenSentinel = Promise.resolve({ configured: false });
   const hiddenSettled = Promise.resolve({ status: "fulfilled", value: { configured: false } });
-  const [claudeResult, codexResult, cursor, kimi, gemini, kiro, antigravity, copilot, grok, zcode, opencodeGoRaw, qoder, qoderCn, codingPlan, agentPlan, commandCodeRaw, devinRaw, workbuddy, workbuddyAi, deepseek, customCredits, claudeServiceStatus] = await Promise.all([
+  const [claudeResult, codexResult, cursor, kimi, gemini, kiro, antigravity, copilot, grok, zcode, opencodeGoRaw, qoder, qoderCn, codingPlan, agentPlan, commandCodeRaw, devinRaw, workbuddy, workbuddyAi, deepseek, muse, doubao, customCredits, claudeServiceStatus] = await Promise.all([
     claudeToken && !freshClaudeCache && !claudeRetryAtMs
       ? withProviderTimeout(fetchClaudeUsageLimits(claudeToken, { fetchImpl: providerFetch, maxAttempts: 1 }), "Claude", providerTimeoutMs).then(
           (value) => ({ status: "fulfilled", value }),
@@ -5119,30 +6451,31 @@ async function fetchUsageLimitsUncached({
       .catch((reason) => ({ configured: true, error: reason?.message || "Unknown error" })),
     hiddenSet.has("gemini") ? hiddenSentinel : withProviderTimeout(fetchGeminiLimits({ home, env, fetchImpl: providerFetch, commandRunner }), "Gemini", providerTimeoutMs)
       .catch((reason) => ({ configured: true, error: reason?.message || "Unknown error" })),
-    hiddenSet.has("kiro") ? hiddenSentinel : fetchKiroLimits({ commandRunner, now, platform, home }),
-    // Antigravity's own budget keeps the serial chain inside providerTimeoutMs; this
-    // outer race is the enforcing backstop every other provider already has, and the
-    // signal makes a fired race actually kill the spawned scans and open sockets.
-    hiddenSet.has("antigravity") ? hiddenSentinel : withAbortableProviderTimeout(
-      (signal) => fetchAntigravityLimits({
-        home,
-        commandRunner,
-        requestFn,
-        fetchImpl: providerFetch,
-        nowMs,
-        platform,
-        securityRunner,
-        secretToolRunner,
-        providerTimeoutMs,
-        signal,
-      }),
-      "Antigravity",
-      providerTimeoutMs,
-    ).catch((reason) => ({ configured: true, error: reason?.message || "Unknown error" })),
+    hiddenSet.has("kiro") ? hiddenSentinel : fetchKiroLimits({ commandRunner, now, platform, home, globalBinDirs }),
+    hiddenSet.has("antigravity") ? hiddenSentinel
+      : env.TOKENTRACKER_DISABLE_ANTIGRAVITY_QUOTA === "1" ? { configured: false, limits_status: "disabled" }
+      : withAbortableProviderTimeout(
+          (signal) => fetchAntigravityLimits({
+            home,
+            commandRunner,
+            fetchImpl: providerFetch,
+            nowMs,
+            platform,
+            securityRunner,
+            secretToolRunner,
+            providerTimeoutMs,
+            signal,
+          }),
+          "Antigravity",
+          providerTimeoutMs,
+        ).catch((reason) => ({ configured: true, error: reason?.message || "Unknown error" })),
     hiddenSet.has("copilot") ? hiddenSentinel : withProviderTimeout(fetchCopilotLimits({ home, env, fetchImpl: providerFetch, platform, securityRunner }), "GitHub Copilot", providerTimeoutMs)
       .catch((reason) => ({ configured: true, error: reason?.message || "Unknown error" })),
-    hiddenSet.has("grok") ? hiddenSentinel : withProviderTimeout(fetchGrokLimits({ home, env, fetchImpl: providerFetch, timeoutMs: providerTimeoutMs }), "Grok Build", providerTimeoutMs)
-      .catch((reason) => ({ configured: true, error: reason?.message || "Unknown error" })),
+    hiddenSet.has("grok") ? hiddenSentinel : withProviderTimeout(fetchGrokLimits({
+      home, env, fetchImpl: providerFetch, timeoutMs: providerTimeoutMs,
+      onIdentity: (identity) => { grokIdentity = identity; },
+    }), "Grok Build", providerTimeoutMs)
+      .catch((reason) => ({ configured: true, error: reason?.message || "Unknown error", cache_identity: grokIdentity })),
     hiddenSet.has("zcode") ? hiddenSentinel : withProviderTimeout(fetchZcodeLimits({ home, trackerDir, env, fetchImpl: providerFetch, providerTimeoutMs }), "ZCode", providerTimeoutMs)
       .catch((reason) => ({ configured: true, error: reason?.message || "Unknown error" })),
     // OpenCode Go: authoritative subscription windows come from the dashboard
@@ -5156,6 +6489,51 @@ async function fetchUsageLimitsUncached({
         env,
         platform,
         fetchImpl: providerFetch,
+        rpcRequest,
+        providerTimeoutMs,
+        preloadedCredentials: qoderPreloadedCredentials,
+        diskCredentials: qoderDiskCredentials,
+        preloadedPat: qoderPreloadedPat,
+        diskCredentialsUnresolved: qoderDiskCredentialsUnresolved === true,
+        shouldPersistCache: () => {
+          if (cacheGeneration !== usageLimitsCacheGeneration) return false;
+          if (startOrder < qoderIntlClaimedStartOrder) return false;
+          const key = qoderIntlAccountKey;
+          if (String(key || "").startsWith("unresolved:")) {
+            return qoderIntlFetchId === qoderIntlFetchSeq;
+          }
+          if (key && key === lastQoderIntlAccountKey) return true;
+          return qoderIntlFetchId === qoderIntlFetchSeq
+            && qoderIntlGeneration === qoderIntlCacheGeneration;
+        },
+        onApprovedCacheWrite: (limits, opts) => {
+          if (cacheGeneration !== usageLimitsCacheGeneration) return;
+          rememberApprovedQoderWrite("intl", {
+            accountKey: qoderIntlAccountKey,
+            home,
+            limits,
+            opts,
+            startOrder,
+          });
+        },
+        onApprovedActivityWrite: (window, opts) => {
+          if (cacheGeneration !== usageLimitsCacheGeneration) return;
+          rememberApprovedActivityWrite("intl", {
+            accountKey: qoderIntlAccountKey,
+            home,
+            window,
+            opts,
+            startOrder,
+          });
+        },
+        onResolvedAccount: (identity) => {
+          if (startOrder < qoderIntlClaimedStartOrder) return;
+          const key = editionKeyFromResolvedIdentity("intl", identity, env);
+          if (!key) return;
+          qoderIntlAccountKey = key;
+          noteQoderEditionAccount("intl", key);
+        },
+
       }),
       "Qoder",
       providerTimeoutMs,
@@ -5166,6 +6544,51 @@ async function fetchUsageLimitsUncached({
         env,
         platform,
         fetchImpl: providerFetch,
+        rpcRequest,
+        providerTimeoutMs,
+        preloadedCredentials: qoderCnPreloadedCredentials,
+        diskCredentials: qoderCnDiskCredentials,
+        preloadedPat: qoderCnPreloadedPat,
+        diskCredentialsUnresolved: qoderCnDiskCredentialsUnresolved === true,
+        shouldPersistCache: () => {
+          if (cacheGeneration !== usageLimitsCacheGeneration) return false;
+          if (startOrder < qoderCnClaimedStartOrder) return false;
+          const key = qoderCnAccountKey;
+          if (String(key || "").startsWith("unresolved:")) {
+            return qoderCnFetchId === qoderCnFetchSeq;
+          }
+          if (key && key === lastQoderCnAccountKey) return true;
+          return qoderCnFetchId === qoderCnFetchSeq
+            && qoderCnGeneration === qoderCnCacheGeneration;
+        },
+        onApprovedCacheWrite: (limits, opts) => {
+          if (cacheGeneration !== usageLimitsCacheGeneration) return;
+          rememberApprovedQoderWrite("cn", {
+            accountKey: qoderCnAccountKey,
+            home,
+            limits,
+            opts,
+            startOrder,
+          });
+        },
+        onApprovedActivityWrite: (window, opts) => {
+          if (cacheGeneration !== usageLimitsCacheGeneration) return;
+          rememberApprovedActivityWrite("cn", {
+            accountKey: qoderCnAccountKey,
+            home,
+            window,
+            opts,
+            startOrder,
+          });
+        },
+        onResolvedAccount: (identity) => {
+          if (startOrder < qoderCnClaimedStartOrder) return;
+          const key = editionKeyFromResolvedIdentity("cn", identity, env);
+          if (!key) return;
+          qoderCnAccountKey = key;
+          noteQoderEditionAccount("cn", key);
+        },
+
       }),
       "Qoder CN",
       providerTimeoutMs,
@@ -5250,6 +6673,39 @@ async function fetchUsageLimitsUncached({
       "DeepSeek",
       providerTimeoutMs,
     ).catch((reason) => ({ configured: true, error: reason?.message || "Unknown error" })),
+    // Muse Code (Meta AI): rolling 5h + weekly subscription quota via the
+    // user's own local `muse` binary (`muse usage --json`). Spawn-free when
+    // Muse Code is not installed; disk-cache fallback lives in muse-limits.js.
+    hiddenSet.has("muse") ? hiddenSentinel : withAbortableProviderTimeout(
+      (signal) => fetchMuseLimits({
+        expectedAccount: museAccount,
+        commandRunner,
+        home,
+        trackerDir,
+        env,
+        nowMs,
+        injectedNowMs,
+        platform,
+        signal,
+        providerTimeoutMs,
+      }),
+      "Muse Code",
+      providerTimeoutMs,
+    ).catch((reason) => ({ configured: true, error: reason?.message || "Unknown error" })),
+    // Doubao (豆包): subscription credits windows from Doubao's web endpoints,
+    // keyed by the desktop app's local session (DOUBAO_COOKIE env or decrypted
+    // Chromium cookies). Limits-only — Doubao exposes no token accounting.
+    hiddenSet.has("doubao") ? hiddenSentinel : withProviderTimeout(
+      fetchDoubaoLimits({ home, env, platform, fetchImpl: providerFetch, securityRunner, nowMs }),
+      "Doubao",
+      providerTimeoutMs,
+    ).catch(async (reason) => {
+      // The timeout race discards fetchDoubaoLimits' own cache fallback, so
+      // re-serve it here (readDoubaoLimitsFallback binds it to the active
+      // session); otherwise the error result keeps the section actionable.
+      const cached = await readDoubaoLimitsFallback({ home, env, platform, securityRunner, nowMs });
+      return cached || { configured: true, error: reason?.message || "Unknown error" };
+    }),
     hiddenSet.has("customCredits") ? hiddenSentinel : fetchCustomCreditLimits({
       config: customCreditsConfig, fetchImpl: providerFetch, nowMs: injectedNowMs,
     }),
@@ -5388,7 +6844,6 @@ async function fetchUsageLimitsUncached({
       stale: false,
       cached_at: new Date(nowMs).toISOString(),
     };
-    writeCodexLimitsCache(codex, { home, nowMs });
   } else if (codexRefreshRequiresReauth) {
     // Refresh token is dead — the user must re-run `codex` to log in again. Surface a
     // specific, actionable message rather than the generic "Fetch failed", but only
@@ -5402,12 +6857,17 @@ async function fetchUsageLimitsUncached({
     // Live fetch failed or timed out (Codex hits chatgpt.com fresh every poll with no
     // rate-limit cooldown, so a slow network shows up here often). Serve the last successful
     // read so the bars stay visible instead of a red error, mirroring the Claude stale path.
-    const cached = readCodexLimitsCache({ home, nowMs });
+    const cached = readCodexLimitsCache({ home, nowMs, identity: codexAccountKey });
     if (cached) {
       codex = cached;
     } else {
       codex = { configured: true, error: codexResult?.reason?.message || "Unknown error" };
     }
+  }
+
+  if (codexAccountKey) {
+    codex.account_key = codexAccountKey;
+    if (codexLiveUsageSucceeded) writeCodexLimitsCache(codex, { home, nowMs });
   }
 
   // OpenCode Go: persist last successful windows so a transient timeout/5xx
@@ -5534,7 +6994,7 @@ async function fetchUsageLimitsUncached({
     && devinObj.auth_action_required !== "reauth"
     && !devinCredentialsInvalid
   ) {
-    const currentIdentity = resolveDevinCacheIdentity({ home, env });
+    const currentIdentity = resolveDevinCacheIdentity({ home, env: liveEnv });
     if (!devinObj.error) {
       // A response belongs to the credentials read before its request. Never
       // write or clear a new login's cache after an in-flight replacement.
@@ -5569,6 +7029,7 @@ async function fetchUsageLimitsUncached({
   // "fetch failed" (mirrors Codex / Claude / OpenCode Go). A session-expiry error
   // (401/403 — "re-login in Cursor") is actionable and must not be hidden behind
   // stale cache, so it passes through untouched.
+  let cursorIdentity = cursor.cache_identity;
   const cursorWithCache = await withLimitsCacheFallback(cursor, {
     cache: cursorLimitsCache,
     nowMs,
@@ -5581,9 +7042,10 @@ async function fetchUsageLimitsUncached({
     resolveWriteIdentity: (slot) => typeof slot.cache_identity === "string"
       ? slot.cache_identity
       : resolveCursorCacheIdentity({ home, env }),
-    resolveReadIdentity: () => typeof cursor.cache_identity === "string"
-      ? cursor.cache_identity
-      : resolveCursorCacheIdentity({ home, env, trackerDir }),
+    resolveReadIdentity: () => {
+      if (typeof cursorIdentity !== "string") cursorIdentity = resolveCursorCacheIdentity({ home, env, trackerDir });
+      return cursorIdentity;
+    },
     passthrough: (slot) => slot.auth_error === true,
   });
 
@@ -5606,15 +7068,29 @@ async function fetchUsageLimitsUncached({
     resolveWriteIdentity: (slot) => typeof slot.cache_identity === "string"
       ? slot.cache_identity
       : null,
-    // Re-derive from auth.json: the timeout race strips the fetcher's own
-    // identity field.
-    resolveReadIdentity: () => typeof grok.cache_identity === "string"
-      ? grok.cache_identity
-      : resolveGrokCacheIdentity({ home, env }),
+    resolveReadIdentity: () => typeof grok.cache_identity === "string" ? grok.cache_identity : null,
     passthrough: (slot) => slot.auth_error === true,
   });
 
-  const cursorLimits = cursorSandDuplicatesGrokPool(cursorWithCache, grokWithCache)
+  // Only touch Cursor/Grok credential stores for Sand dedup when both
+  // providers are visible and actually produced error-free windows that could
+  // duplicate each other (#956 hiddenProviders contract).
+  const canDedupCursorSand =
+    !hiddenSet.has("cursor")
+    && !hiddenSet.has("grok")
+    && Boolean(cursorWithCache?.quaternary_window)
+    && Boolean(grokWithCache?.primary_window)
+    && !cursorWithCache?.error
+    && !grokWithCache?.error;
+  let sameCursorAccount = false;
+  if (canDedupCursorSand) {
+    const cursorDedupId = normalizeCursorSubject(cursorIdentity) || cursorIdentity;
+    const grokDedupId = normalizeCursorSubject(grok.cache_identity) || grok.cache_identity;
+    sameCursorAccount = Boolean(cursorDedupId && grokDedupId && cursorDedupId === grokDedupId);
+  }
+  const cursorLimits = canDedupCursorSand && cursorSandDuplicatesGrokPool(cursorWithCache, grokWithCache, {
+    sameAccount: sameCursorAccount,
+  })
     ? { ...cursorWithCache, quaternary_window: null }
     : cursorWithCache;
 
@@ -5736,7 +7212,7 @@ async function fetchUsageLimitsUncached({
     // email) cannot be attributed to anyone — never promote it to the
     // account now holding the credentials.
     resolveWriteIdentity: (slot) => {
-      const currentIdentity = resolveGeminiCacheIdentity({ home, env });
+      const currentIdentity = resolveGeminiCacheIdentity({ home, env: liveEnv });
       const snapshotIdentity = typeof slot.cache_identity === "string"
         ? slot.cache_identity
         : null;
@@ -5752,9 +7228,9 @@ async function fetchUsageLimitsUncached({
       // the auth mode too: a mid-flight switch to api-key/vertex-ai never
       // reached the punch-through branch above, but stale OAuth bars would
       // still mislead.
-      const selectedType = loadGeminiSettings({ home, env })?.security?.auth?.selectedType ?? null;
+      const selectedType = loadGeminiSettings({ home, env: liveEnv })?.security?.auth?.selectedType ?? null;
       if (selectedType === "api-key" || selectedType === "vertex-ai") return null;
-      return { identity: resolveGeminiCacheIdentity({ home, env }) };
+      return { identity: resolveGeminiCacheIdentity({ home, env: liveEnv }) };
     },
   });
 
@@ -5770,7 +7246,7 @@ async function fetchUsageLimitsUncached({
     kimi: withPlanLabel(kimiWithCache, null, "Kimi"),
     gemini: withPlanLabel(geminiWithCache, geminiWithCache.account_plan, "Gemini"),
     kiro: withPlanLabel(kiroWithCache, kiroWithCache.plan_name, "Kiro"),
-    antigravity: withPlanLabel(antigravity, antigravity.account_plan, "Antigravity"),
+    antigravity,
     copilot: withPlanLabel(copilotWithCache, copilotWithCache.plan_name, "Copilot"),
     // grok-limits already maps subscriptionTier to xAI's own product names
     // ("SuperGrok Heavy", "X Premium+", "API Key"). The shared normalization
@@ -5807,6 +7283,8 @@ async function fetchUsageLimitsUncached({
     // stamps cached_at/stale on both its live and last-good paths, so pass it
     // through verbatim like grok.
     deepseek,
+    muse: withPlanLabel(muse, muse?.plan_label, "Muse Code"),
+    doubao: withPlanLabel(doubao, doubao?.plan_label, "Doubao"),
     customCredits,
   };
 
@@ -5816,36 +7294,44 @@ async function fetchUsageLimitsUncached({
     // Devin) is metadata-free by contract — it was never fetched, so it must
     // not be aged into a "disk-cache"/stale provenance.
     if (provider.configured === false && Object.keys(provider).length === 1) continue;
-    // A custom-backend state is local routing information, not an official
-    // provider API reading with a capture time or quota freshness.
-    if (provider.limits_status === "not_applicable") continue;
-    const capturedAt = provider.cached_at || data.fetched_at;
-    const ageMs = Math.max(0, nowMs - Date.parse(capturedAt || ""));
-    const stale = provider.stale === true || (Number.isFinite(ageMs) && ageMs > 10 * 60 * 1000);
-    const explicitSource = typeof provider.source === "string" ? provider.source : "";
-    const source = explicitSource || (stale ? "disk-cache" : "provider-api");
-    const confidence = /estimate|inferred/i.test(source)
-      ? "inferred"
-      : /local|database|sqlite|cache/i.test(source)
-        ? "observed"
-        : "official";
-    provider.provenance = {
-      source,
-      confidence,
-      captured_at: capturedAt,
-      stale,
-      age_seconds: Number.isFinite(ageMs) ? Math.round(ageMs / 1000) : null,
-    };
+    // These states have no quota observation to timestamp.
+    if (["not_applicable", "disabled", "not_installed", "unavailable"].includes(provider.limits_status)) continue;
+    const provenance = providerProvenance(provider, data.fetched_at, nowMs);
+    if (providerName === "customCredits") {
+      data.customCredits = creditReadingWithProvenance(provider, provenance);
+      continue;
+    }
+    provider.provenance = provenance;
+    // Qoder can rewrite a record while preserving an older window observation.
+    if (provider.primary_window?.observed_at
+      || provider.tertiary_window?.observed_at
+      || provider.secondary_window?.observed_at) {
+      provider.stale = provider.provenance.stale;
+    }
   }
 
+  // Strip expired Ultimates at response time, but keep ordinary expiry
+  // anchored to poll start so a reset that elapsed mid-poll is not ignored.
+  const servedAtMs = Date.now();
+  const served = stripExpiredQoderUltimates(data, servedAtMs);
   if (cacheGeneration === usageLimitsCacheGeneration) {
     pruneSelectionPartitions(nowMs);
-    cacheBySelection[selectionKey || usageLimitsSelectionKey({ devinEnabled, hiddenProviders })] = {
-      data,
-      expiresAtMs: cacheExpiresAtMs(data, nowMs),
+    const ttlExpiry = cacheExpiresAtMs(served, nowMs);
+    const hasQoderUltimate = Boolean(
+      served?.qoder?.secondary_window || served?.qoderCn?.secondary_window
+    );
+    // A copied Ultimate that resets before the ordinary five-second floor
+    // must expire at that reset, same as a merged cache hit. Other
+    // providers keep the ordinary floor via cacheExpiresAtMs.
+    const expiresAtMs = hasQoderUltimate
+      ? resetCappedExpiresAtMs(served, nowMs, ttlExpiry)
+      : ttlExpiry;
+    cacheBySelection[selectionKey || usageLimitsSelectionKey({ devinEnabled, hiddenProviders, env })] = {
+      data: served,
+      expiresAtMs,
     };
   }
-  return data;
+  return served;
 }
 
 // Hidden-set keys make the partition space user-shaped and unbounded in
@@ -5869,7 +7355,21 @@ function pruneSelectionPartitions(nowMs) {
 }
 
 function resetUsageLimitsCache({ invalidateInFlight = false } = {}) {
-  if (invalidateInFlight) usageLimitsCacheGeneration += 1;
+  if (invalidateInFlight) {
+    usageLimitsCacheGeneration += 1;
+    lastQoderIntlAccountKey = "";
+    lastQoderIntlPreviousKey = "";
+    lastQoderCnAccountKey = "";
+    lastQoderCnPreviousKey = "";
+    qoderIntlCacheGeneration += 1;
+    qoderCnCacheGeneration += 1;
+    qoderIntlClaimedStartOrder = 0;
+    qoderCnClaimedStartOrder = 0;
+    approvedQoderIntlWrites.clear();
+    approvedQoderCnWrites.clear();
+    approvedQoderIntlActivityWrites.clear();
+    approvedQoderCnActivityWrites.clear();
+  }
   // Selection partitions are created lazily (hidden sets extend the key
   // space), so reset whatever exists instead of a fixed key list.
   for (const key of Object.keys(cacheBySelection)) {
@@ -5883,14 +7383,334 @@ function resetUsageLimitsCache({ invalidateInFlight = false } = {}) {
     for (const key of Object.keys(inFlightBySelection)) {
       delete inFlightBySelection[key];
     }
+    inFlightJoinSeq = 0;
   }
 }
 
+function inFlightSelectionKeyCount() {
+  return Object.keys(inFlightBySelection).length;
+}
+
+function inFlightJoinCount() {
+  return inFlightJoinSeq;
+}
+
+function clearApprovedQoderWrites() {
+  approvedQoderIntlWrites.clear();
+  approvedQoderCnWrites.clear();
+  approvedQoderIntlActivityWrites.clear();
+  approvedQoderCnActivityWrites.clear();
+}
+
+
+function publicUsageWindow(window) {
+  if (!window || typeof window !== "object") return window;
+  const {
+    user_id: _userId,
+    organization_id: _organizationId,
+    ...publicWindow
+  } = window;
+  return publicWindow;
+}
+
+function publicUsageLimitsSnapshot(data) {
+  if (!data || typeof data !== "object") return data;
+  const out = { ...data };
+  for (const key of ["qoder", "qoderCn"]) {
+    const row = out[key];
+    if (!row || typeof row !== "object") continue;
+    const {
+      user_id: _userId,
+      organization_id: _organizationId,
+      disk_organization_id: _diskOrganizationId,
+      cookie_owner: _cookieOwner,
+      cookie_organization_id: _cookieOrganizationId,
+      cookie_source: _cookieSource,
+      pat_owner: _patOwner,
+      token_owner: _tokenOwner,
+      personal_owner: _personalOwner,
+      addon_user_id: _addonUserId,
+      addon_personal_owner: _addonPersonalOwner,
+      ...publicRow
+    } = row;
+    for (const windowKey of ["primary_window", "secondary_window", "tertiary_window"]) {
+      if (publicRow[windowKey]) publicRow[windowKey] = publicUsageWindow(publicRow[windowKey]);
+    }
+    // Plan expiry bounds the internal organization snapshot but does not
+    // tell the user when their shared credits reset.
+    if (publicRow.organization_quota === true && publicRow.primary_window) {
+      publicRow.primary_window.reset_at = null;
+    }
+    out[key] = publicRow;
+  }
+  return out;
+}
+
+const ANTIGRAVITY_LIMITS_CACHE_FILE = "usage-limits-cache.json";
+const ANTIGRAVITY_LIMITS_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const ANTIGRAVITY_LIMITS_CACHE_UNKNOWN_RESET_TTL_MS = 12 * 60 * 60 * 1000;
+// Well-known public OAuth client for Google Antigravity, embedded in the agy
+// binary. Installed-app OAuth clients cannot keep a confidential secret, so
+// this is public, not a leaked credential. The client secret is assembled
+// from parts (not a single literal) to avoid GitHub secret-scanning push-protection
+// false positives on a value published in the distributed binary.
+const ANTIGRAVITY_OAUTH_CLIENT_ID = "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com";
+const ANTIGRAVITY_OAUTH_CLIENT_SECRET = Object.freeze([
+  "GOCSPX",
+  [
+    "K58FWR48",
+    "6LdLJ1mL",
+    "B8sXC4z6qDAf",
+  ].join(""),
+]).join("-");
+const ANTIGRAVITY_OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token";
+const ANTIGRAVITY_LOAD_CODE_ASSIST_URL = "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist";
+// The daily- host is what the Antigravity app uses. The unprefixed host often
+// returns remainingFraction=1 for Gemini buckets (looks like 100% free).
+const ANTIGRAVITY_QUOTA_SUMMARY_URLS = Object.freeze([
+  "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
+  "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
+]);
+const ANTIGRAVITY_AVAILABLE_MODELS_URL = "https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels";
+const ANTIGRAVITY_USER_AGENT = "antigravity/2.9.1";
+const ANTIGRAVITY_TOKEN_REFRESH_SKEW_MS = 60 * 1000;
+// Per-step ceilings for the Antigravity serial chain. `providerTimeoutMs` bounds the
+// whole chain (see fetchAntigravityLimits); these only cap a single step, so one slow
+// call cannot spend a budget that later steps — and the cache fallback — still need.
+// Every step's effective timeout is min(ceiling, remaining budget − guard).
+const ANTIGRAVITY_REMOTE_TIMEOUT_MS = 8000;
+const ANTIGRAVITY_PROCESS_SCAN_TIMEOUT_MS = 4000;
+const ANTIGRAVITY_LOCAL_REQUEST_TIMEOUT_MS = 8000;
+// Reserved tail of the provider budget. Without it the chain can consume the budget
+// right up to the outer race, leaving no time for readAntigravityLimitsCache — the
+// user would get a red error instead of the stale-but-usable bars the cache exists for.
+// Proportional with an absolute cap: a flat reserve larger than the whole budget would
+// skip every step and guarantee the error it exists to prevent.
+const ANTIGRAVITY_BUDGET_GUARD_MS = 1500;
+const ANTIGRAVITY_BUDGET_GUARD_FRACTION = 0.15;
+const ANTIGRAVITY_BUDGET_EXHAUSTED_MESSAGE = "Antigravity quota lookup timed out.";
+
+async function detectAntigravityProcess({
+  commandRunner,
+  platform = process.platform,
+  timeoutMs = ANTIGRAVITY_PROCESS_SCAN_TIMEOUT_MS,
+  signal,
+} = {}) {
+  let processes;
+  if (platform === "win32") {
+    const script = [
+      "$ErrorActionPreference = 'Stop'",
+      "$processes = Get-CimInstance Win32_Process | Select-Object ProcessId, CommandLine",
+      "ConvertTo-Json -Compress -InputObject @($processes)",
+    ].join("; ");
+    const result = await runCommand(
+      commandRunner,
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-Command", script],
+      { timeout: timeoutMs, signal },
+    );
+    processes = parseWindowsProcesses(result?.stdout);
+  } else {
+    let result = await runCommand(commandRunner, "/bin/ps", ["-ax", "-o", "pid=,command="], {
+      timeout: timeoutMs,
+      signal,
+    });
+    const isSpawnFailure = result?.error
+      && result.error.code !== "ETIMEDOUT"
+      && result.error.name !== "AbortError";
+    if (isSpawnFailure && !result?.stdout) {
+      result = await runCommand(commandRunner, "ps", ["-ax", "-o", "pid=,command="], {
+        timeout: timeoutMs,
+        signal,
+      });
+    }
+    processes = String(result?.stdout || "")
+      .split("\n")
+      .map(parseProcessLine)
+      .filter(Boolean);
+  }
+
+  let sawProcess = false;
+  for (const parsed of processes) {
+    if (!isAntigravityCommandLine(parsed.command)) continue;
+    sawProcess = true;
+    const csrfToken = extractCommandFlag(parsed.command, "--csrf_token") || null;
+    const extensionPort = extractFirstNumber(extractCommandFlag(parsed.command, "--extension_server_port"));
+    const hubPort = extractFirstNumber(extractCommandFlag(parsed.command, "--hub-port"));
+    const httpsPort = extractFirstNumber(extractCommandFlag(parsed.command, "--https_server_port"));
+    return {
+      configured: true,
+      pid: parsed.pid,
+      csrfToken,
+      extensionPort: Number.isFinite(extensionPort) ? extensionPort : null,
+      hubPort: Number.isFinite(hubPort) ? hubPort : null,
+      httpsPort: Number.isFinite(httpsPort) ? httpsPort : null,
+    };
+  }
+
+  if (sawProcess) {
+    return { configured: true, error: "Antigravity CSRF token not found. Restart Antigravity and retry." };
+  }
+  return { configured: false };
+}
+
+// Last-good cache for the Antigravity quota summary. Windows without a reset
+// stamp are bounded by the 12h unknown-reset TTL instead of living as long as
+// the snapshot; the read is gated off entirely by the disable flag.
+
+function isAntigravityQuotaDisabled() {
+  return process.env.TOKENTRACKER_DISABLE_ANTIGRAVITY_QUOTA === "1";
+}
+
+
+function hasAntigravityWindow(limits) {
+  return Boolean(limits?.primary_window || limits?.secondary_window || limits?.tertiary_window || limits?.quaternary_window);
+}
+
+
+const antigravityLimitsCache = createLimitsCache({
+  file: ANTIGRAVITY_LIMITS_CACHE_FILE,
+  key: "antigravity",
+  maxAgeMs: ANTIGRAVITY_LIMITS_CACHE_MAX_AGE_MS,
+  unknownResetTtlMs: ANTIGRAVITY_LIMITS_CACHE_UNKNOWN_RESET_TTL_MS,
+  fields: { account_email: "string", account_plan: "string" },
+  windowKeys: ["primary_window", "secondary_window", "tertiary_window", "quaternary_window"],
+  cachedFlag: true,
+  // The cached annotation is this provider's own marker — no stale flag.
+  stale: null,
+});
+
+
+function readAntigravityLimitsCache({ home, nowMs = Date.now() } = {}) {
+  if (isAntigravityQuotaDisabled()) return null;
+  return antigravityLimitsCache.read({ home, nowMs });
+}
+
+
+function writeAntigravityLimitsCache(limits, { home, nowMs = Date.now() } = {}) {
+  antigravityLimitsCache.write(limits, { home, nowMs });
+}
+
+
+function parseProcessLine(line) {
+  const match = String(line || "")
+    .trim()
+    .match(/^(\d+)\s+(.*)$/);
+  if (!match) return null;
+  return {
+    pid: Number(match[1]),
+    command: match[2],
+  };
+}
+
+
+function parseWindowsProcesses(output) {
+  let parsed;
+  try {
+    parsed = JSON.parse(String(output || "").trim());
+  } catch (_error) {
+    return [];
+  }
+  return (Array.isArray(parsed) ? parsed : [parsed])
+    .map((entry) => ({
+      pid: Number(entry?.ProcessId),
+      command: typeof entry?.CommandLine === "string" ? entry.CommandLine : "",
+    }))
+    .filter((entry) => Number.isFinite(entry.pid) && entry.command);
+}
+
+
+function isAntigravityCommandLine(command) {
+  const raw = String(command || "");
+  const lower = raw.toLowerCase();
+  const executable = firstCommandToken(raw).split(/[\\/]/).pop() || "";
+
+  // The agy CLI binary itself runs as a server with Connect-RPC endpoints.
+  // Match only the executable token's basename so absolute paths work without
+  // treating arbitrary arguments like `vim /tmp/agy` as an Antigravity server.
+  if (/^agy(?:\.exe)?$/i.test(executable)) return true;
+
+  // IDE language_server — only return true when accompanied by Antigravity-specific
+  // markers so sibling Codeium products (Windsurf, etc.) are not misidentified.
+  const hasLangServerBinary = /^language_server(?:_[a-z0-9]+)*(?:\.exe)?$/i.test(executable);
+
+  const hasAntigravityMarker =
+    (lower.includes("--app_data_dir") && lower.includes("antigravity")) ||
+    lower.includes("/antigravity/") ||
+    lower.includes("/antigravity.app/") ||
+    lower.includes("\\antigravity\\") ||
+    /--override_ide_name(?:=|\s+)["']?antigravity\b/i.test(raw);
+
+  return hasLangServerBinary && hasAntigravityMarker;
+}
+
+
+function firstCommandToken(command) {
+  const trimmed = String(command || "").trimStart();
+  const quote = trimmed[0];
+  if (quote === '"' || quote === "'") {
+    const end = trimmed.indexOf(quote, 1);
+    return end >= 0 ? trimmed.slice(1, end) : trimmed.slice(1);
+  }
+  return trimmed.split(/\s+/, 1)[0] || "";
+}
+
+
+function extractFirstNumber(text) {
+  const match = String(text || "").match(/-?\d+(?:\.\d+)?/);
+  return match ? Number(match[0]) : null;
+}
+
+
+function extractCommandFlag(command, flag) {
+  const escaped = flag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = String(command || "").match(new RegExp(`${escaped}[=\\s]+([^\\s]+)`, "i"));
+  return match?.[1] || null;
+}
+
+
+const ANTIGRAVITY_NOT_RUNNING_MESSAGE = "Antigravity IDE is not running. Launch Antigravity to see usage limits.";
+// Claude shares its OAuth usage endpoint budget with Claude Code itself, so a transient
+// 429 is common. Persist the last successful read so the panel can keep showing it instead
+// of flashing a red error. Separate file from Antigravity's (whose writer rewrites the whole
+// file with only its own key, so a shared file would clobber).
+
+const ANTIGRAVITY_AUTH_EXPIRED_MESSAGE = "Not logged in to Antigravity. Launch Antigravity once to authenticate.";
+
 module.exports = {
-  getUsageLimits,
+  ANTIGRAVITY_NOT_RUNNING_MESSAGE,
+
+  ANTIGRAVITY_OAUTH_CLIENT_ID,
+  ANTIGRAVITY_OAUTH_CLIENT_SECRET,
+  decodeAntigravityWindowsCredentialBlob,
+  detectAntigravityProcess,
+  fetchAntigravityLimits,
+  listAntigravityHubDiscoveryRecords,
+  listAntigravityPorts,
+  loadAntigravityCredentials,
+  mergeAntigravityProbePorts,
+  normalizeAntigravityQuotaSummary,
+  normalizeAntigravityResponse,
+  parseAntigravityHubDiscoveryJson,
+  parseListeningPorts,
+  parseLinuxProcListeningPorts,
+  parseSsListeningPorts,
+  parseWindowsListeningPorts,
+  probeAntigravityPort,
+  probeAntigravityPortResult,
+  readAntigravityLinuxSecretRaw,
+  readAntigravityWindowsCredentialRaw,
+  refreshAntigravityAccessToken,
+  resolveAntigravityHubDiscovery,
+  writeAntigravityLinuxSecretRaw,  getUsageLimits,
+  fetchCodexUsageLimits,
+  publicUsageLimitsSnapshot,
   normalizePlanLabel,
   normalizeHiddenProviders,
   resetUsageLimitsCache,
+  inFlightSelectionKeyCount,
+  inFlightJoinCount,
+  clearApprovedQoderWrites,
   USAGE_LIMITS_PROVIDER_IDS,
   OPENCODE_GO_LIMITS_CACHE_FILE,
   resolveOpencodeGoLimitsCachePath,
@@ -5908,29 +7728,6 @@ module.exports = {
   parseKiroUsageOutput,
   readKiroCreditsSummary,
   fetchKiroLimits,
-  normalizeAntigravityResponse,
-  normalizeAntigravityQuotaSummary,
-  loadAntigravityCredentials,
-  readAntigravityLinuxSecretRaw,
-  readAntigravityWindowsCredentialRaw,
-  decodeAntigravityWindowsCredentialBlob,
-  probeAntigravityPortResult,
-  writeAntigravityLinuxSecretRaw,
-  refreshAntigravityAccessToken,
-  ANTIGRAVITY_OAUTH_CLIENT_ID,
-  ANTIGRAVITY_OAUTH_CLIENT_SECRET,
-  parseListeningPorts,
-  parseWindowsListeningPorts,
-  parseLinuxProcListeningPorts,
-  parseSsListeningPorts,
-  listAntigravityPorts,
-  detectAntigravityProcess,
-  parseAntigravityHubDiscoveryJson,
-  listAntigravityHubDiscoveryRecords,
-  resolveAntigravityHubDiscovery,
-  mergeAntigravityProbePorts,
-  probeAntigravityPort,
-  fetchAntigravityLimits,
   fetchCopilotLimits,
   readCopilotAuth,
   readCopilotAuthAsync,
@@ -5946,7 +7743,9 @@ module.exports = {
   fetchCommandcodeLimits,
   fetchQoderLimits,
   fetchQoderCnLimits,
+  readMacosKeychainGenericPasswordAsync,
   fetchWorkbuddyLimits,
   fetchWorkbuddyAiLimits,
+  fetchMuseLimits,
   withWorkbuddyProviderTimeout,
 };

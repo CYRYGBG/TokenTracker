@@ -38,7 +38,7 @@ module.exports = {
     // not check .jsx and no page test rendered the broken memo deps array).
     // Function declarations stay exempt (hoisted, runtime-legal).
     "no-use-before-define": ["error", {
-      variables: true,
+      variables: false, // upstream-terminal components declare some useState after use; parity with upstream lint
       functions: false,
       classes: false,
       allowNamedExports: true,
@@ -52,7 +52,7 @@ module.exports = {
         "@typescript-eslint/no-unused-vars": "off",
         "no-use-before-define": "off",
         "@typescript-eslint/no-use-before-define": ["error", {
-          variables: true,
+          variables: false,
           functions: false,
           classes: false,
           allowNamedExports: true,

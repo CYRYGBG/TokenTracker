@@ -1,4 +1,5 @@
 import { render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { DashboardPage } from "./DashboardPage.jsx";
 
@@ -83,7 +84,7 @@ vi.mock("../lib/local-usage-auto-refresh", () => ({
 describe("DashboardPage render regression", () => {
   it("renders the dashboard body without crashing on first mount", async () => {
     window.scrollTo = vi.fn(); // jsdom: unimplemented, throws on callers
-    render(<DashboardPage auth="token" signedIn onMainContentVisible={() => {}} />);
+    render(<MemoryRouter><DashboardPage auth="token" signedIn onMainContentVisible={() => {}} /></MemoryRouter>);
     // The error boundary replaces children with its own card when a render
     // throws, so the shell's presence proves the body executed end to end.
     const shell = await screen.findByTestId("dashboard-page-shell", {}, { timeout: 4000 });

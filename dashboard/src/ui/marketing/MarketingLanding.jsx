@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { cn } from "../../lib/cn";
-import { getDashboardEntryPath } from "../../lib/host-mode";
+import { getDashboardEntryPath, isLocalDashboardHost } from "../../lib/host-mode";
 import { HeaderGithubStar } from "../components/HeaderGithubStar.jsx";
 import { InsforgeUserHeaderControls } from "../../components/InsforgeUserHeaderControls.jsx";
 import { useInsforgeAuth } from "../../contexts/InsforgeAuthContext.jsx";
@@ -47,13 +47,11 @@ export function MarketingLanding({
     return () => window.removeEventListener("scroll", onScroll);
   }, []);
 
-  const isLocalMode =
-    typeof window !== "undefined" &&
-    (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
+  const isLocalMode = isLocalDashboardHost();
   const { signedIn, loading: authLoading } = useInsforgeAuth();
   const { openLoginModal } = useLoginModal();
 
-  const stats = useCommunityStats();
+  const stats = useCommunityStats({ includeTop: true });
   const tokenFallback = Number(copy("landing.v3.stats.fallback_tokens")) || 0;
   const devsFallback = Number(copy("landing.v3.stats.fallback_devs")) || 0;
   const githubLabel = copy("landing.cta.secondary");
@@ -132,7 +130,7 @@ export function MarketingLanding({
                 <button
                   type="button"
                   onClick={openLoginModal}
-                  className="inline-flex h-8 min-w-[80px] select-none items-center justify-center rounded-[8px] bg-white px-3.5 text-xs font-bold text-oai-gray-950 shadow-sm transition-all duration-200 hover:bg-oai-gray-100 active:scale-[0.98]"
+                  className="tt-sign-in inline-flex h-8 min-w-[80px] select-none items-center justify-center rounded-[8px] bg-white px-3.5 text-xs font-bold text-oai-gray-950 shadow-sm transition-all duration-200 hover:bg-oai-gray-100 active:scale-[0.98]"
                 >
                   {copy("header.auth.sign_in_aria")}
                 </button>

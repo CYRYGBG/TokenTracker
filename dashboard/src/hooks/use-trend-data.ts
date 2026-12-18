@@ -13,6 +13,7 @@ import {
 } from "../lib/api";
 import { useLatestRequestGuard } from "./use-latest-request-guard";
 import { touchLocalStorageCacheKey } from "../lib/local-storage-lru";
+import { isLocalDashboardHost } from "../lib/host-mode";
 
 const DEFAULT_MONTHS = 24;
 type AnyRecord = Record<string, any>;
@@ -32,6 +33,7 @@ export function useTrendData({
   cacheKey,
   timeZone,
   tzOffsetMinutes,
+  timeWindow = "",
   now,
   sharedRows,
   sharedRange,
@@ -40,9 +42,10 @@ export function useTrendData({
   accountRevision = 0,
   accountViewResolving = false,
   deviceId = null,
+  profile = null,
 }: any = {}) {
   const useCloud = Boolean(accountView && accountAccessToken);
-  const scopeKey = useCloud ? "cloud" : "local";
+  const scopeKey = useCloud ? "cloud" : timeWindow ? `local.${timeWindow}` : "local";
   const [rows, setRows] = useState<any[]>([]);
   const [range, setRange] = useState<{ from?: any; to?: any }>(() => ({ from, to }));
   const [source, setSource] = useState<string>("edge");
@@ -75,7 +78,7 @@ export function useTrendData({
     if (!cacheKey) return null;
     const host = safeHost(baseUrl) || "default";
     const tzKey = getTimeZoneCacheKey({ timeZone, offsetMinutes: tzOffsetMinutes });
-    const deviceScope = `${deviceId || "all"}${useCloud || !accountRevision ? "" : `.r${accountRevision}`}`;
+    const deviceScope = `${deviceId || "all"}${profile ? `.p-${profile}` : ""}${useCloud || !accountRevision ? "" : `.r${accountRevision}`}`;
     if (mode === "hourly") {
       const dayKey = to || from || "day";
       return `tokentracker.trend.${cacheKey}.${scopeKey}.${host}.hourly.${dayKey}.${tzKey}.${deviceScope}`;
@@ -124,8 +127,7 @@ export function useTrendData({
     }
   }, [storageKey]);
 
-  const isLocalMode = typeof window !== "undefined" &&
-    (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
+  const isLocalMode = isLocalDashboardHost();
 
   const beginRequest = useLatestRequestGuard([
     baseUrl,
@@ -138,8 +140,10 @@ export function useTrendData({
     accountAccessToken,
     accountRevision,
     deviceId,
+    profile,
     timeZone,
     tzOffsetMinutes,
+    timeWindow,
     sharedEnabled,
     sharedRows,
     sharedFrom,
@@ -212,8 +216,10 @@ export function useTrendData({
           accessToken: tokenForFetch,
           day,
           device: deviceId,
+          profile: useCloud ? null : profile,
           timeZone,
           tzOffsetMinutes,
+          ...(timeWindow && !useCloud ? { timeWindow } : {}),
         });
       } else if (mode === "monthly") {
         response = await monthlyFetcher({
@@ -222,8 +228,10 @@ export function useTrendData({
           months,
           to,
           device: deviceId,
+          profile: useCloud ? null : profile,
           timeZone,
           tzOffsetMinutes,
+          ...(timeWindow && !useCloud ? { timeWindow } : {}),
         });
       } else {
         response = await dailyFetcher({
@@ -232,8 +240,10 @@ export function useTrendData({
           from,
           to,
           device: deviceId,
+          profile: useCloud ? null : profile,
           timeZone,
           tzOffsetMinutes,
+          ...(timeWindow && !useCloud ? { timeWindow } : {}),
         });
       }
 
@@ -362,6 +372,7 @@ export function useTrendData({
     timeZone,
     to,
     tzOffsetMinutes,
+    timeWindow,
     now,
     clearCache,
     writeCache,
@@ -370,6 +381,7 @@ export function useTrendData({
     accountAccessToken,
     accountRevision,
     deviceId,
+    profile,
     beginRequest,
   ]);
 

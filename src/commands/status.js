@@ -45,6 +45,7 @@ const {
 } = require("../lib/openclaw-session-plugin");
 const { resolveTrackerPaths } = require("../lib/tracker-paths");
 const {
+  resolveAntigravityBrainDirs,
   resolveKimiWireFiles,
   resolveKimiCodeWireFiles,
   resolveKiroCliDbPath,
@@ -120,9 +121,10 @@ const {
 const wsl = require("../lib/wsl-probe");
 const {
   T3_ANTIGRAVITY_REL,
-  discoverT3AntigravityBrainDirs,
+  discoverAntigravityHostBrainDirs,
   formatAntigravityHostStatus,
 } = require("../lib/antigravity-discovery");
+const { resolveOpencodeNativeRoots } = require("../lib/opencode-discovery");
 const { getWslMode, isInvalidWslMode, shouldProbeWsl, discoverWslHome } = wsl;
 const { resolveInstallPaths, resolveZcodeNativeDbPath, resolveMimoNativeDbPath } = require("../lib/install-resolver");
 const {
@@ -130,6 +132,7 @@ const {
   describeScanRootState,
   hasAnyScanChild,
   resolveEnvRoot,
+  loadProfileNames,
   resolveScanRoots,
 } = require("../lib/scan-roots");
 const { probeGrokHookState, resolveGrokHome } = require("../lib/grok-hook");
@@ -258,6 +261,7 @@ async function cmdStatus(argv = []) {
     env: process.env,
     config,
     base: { codex: [codexHome], claude: [path.join(home, ".claude")] },
+    profileNames: await loadProfileNames(trackerDir),
   });
   const extraScanRoots = [];
   for (const provider of ["codex", "claude"]) {
@@ -277,6 +281,20 @@ async function cmdStatus(argv = []) {
   const scanRootsLine = extraScanRoots.length > 0
     ? `- Extra scan roots: ${extraScanRoots.map(describeExtraScanRoot).join(" | ")}`
     : null;
+  // splitScanRoots: name the profiles that are filed apart, and say what that
+  // means — their rows stay on this machine (never uploaded), and Codex roots
+  // cannot be split yet, so a request for it is reported instead of ignored.
+  const splitProfileSources = scanRoots.claude.filter((entry) => entry.profile).map((entry) => entry.source);
+  // Only an explicit { codex: true } is worth a note: "true" means every provider that supports it.
+  const codexSplitAskedFor = Boolean(config?.splitScanRoots) && typeof config.splitScanRoots === "object"
+    && config.splitScanRoots.codex === true;
+  const splitProfilesLines = [];
+  if (splitProfileSources.length > 0) {
+    splitProfilesLines.push(`- Split profiles: ${splitProfileSources.join(", ")} (local only: not uploaded to Cloud; history counted before the split stays under claude)`);
+  }
+  if (codexSplitAskedFor) {
+    splitProfilesLines.push("- Split profiles: Codex is not supported yet; its roots are merged into codex");
+  }
   const { cursors } = await readCursorStateSummary({ trackerDir, cursorsPath });
   const codexRecordOnlyWarning = formatRecordOnlyWarning(countRecordOnlyFiles(cursors));
   // Written by sync whenever it had to skip a run. Present here so a stalled
@@ -646,25 +664,39 @@ async function cmdStatus(argv = []) {
   const claudeScienceDbPath = claudeScienceActive.join(" | ");
 
   // OpenCode (JSON files + SQLite DB) — passive scan of storage/message/ and opencode.db.
-  const opencodeStorageNativeValue = process.env.OPENCODE_HOME || path.join(xdgDataHome, "opencode");
-  const wslOpencodeStorageDir = process.platform === "win32" && shouldProbeWsl(process.env)
+  const nativeOpencodeRoots = resolveOpencodeNativeRoots({
+    home,
+    env: process.env,
+    platform: process.platform,
+  });
+  const wslOpencodeDir = process.platform === "win32" && shouldProbeWsl(process.env)
     ? discoverWslHome(".local/share/opencode")
     : null;
-  const opencodeStoragePaths = resolveInstallPaths({
-    nativeValue: opencodeStorageNativeValue,
-    wslValue: wslOpencodeStorageDir,
+  const opencodePrimaryPaths = resolveInstallPaths({
+    nativeValue: nativeOpencodeRoots.primary,
+    wslValue: wslOpencodeDir,
   });
-  const opencodeStorageActive = formatResolvedPaths(opencodeStoragePaths);
-
-  const opencodeDbNativeValue = process.env.OPENCODE_HOME || path.join(xdgDataHome, "opencode");
-  const wslOpencodeDbDir = process.platform === "win32" && shouldProbeWsl(process.env)
-    ? discoverWslHome(".local/share/opencode")
-    : null;
-  const opencodeDbPaths = resolveInstallPaths({
-    nativeValue: opencodeDbNativeValue,
-    wslValue: wslOpencodeDbDir,
-  });
-  const opencodeDbActive = formatResolvedPaths(opencodeDbPaths, "opencode.db");
+  const opencodeStorageActive = formatResolvedPaths(opencodePrimaryPaths);
+  const opencodeDbActive = formatResolvedPaths(opencodePrimaryPaths, "opencode.db");
+  const probeNativeOpencode = process.platform !== "win32" || wsl.shouldProbeNative(process.env);
+  if (probeNativeOpencode) {
+    const seenStorage = new Set(
+      opencodePrimaryPaths.native ? [path.resolve(opencodePrimaryPaths.native)] : [],
+    );
+    for (const extraRoot of nativeOpencodeRoots.extra) {
+      const resolvedExtra = path.resolve(extraRoot);
+      if (seenStorage.has(resolvedExtra)) continue;
+      seenStorage.add(resolvedExtra);
+      const storageDir = path.join(resolvedExtra, "storage");
+      try {
+        if (fssync.existsSync(storageDir)) opencodeStorageActive.push(`native: ${resolvedExtra}`);
+      } catch (_e) {}
+      const extraDbPath = path.join(resolvedExtra, "opencode.db");
+      try {
+        if (fssync.existsSync(extraDbPath)) opencodeDbActive.push(`native: ${extraDbPath}`);
+      } catch (_e) {}
+    }
+  }
   const opencodeInstalled = opencodeStorageActive.length > 0 || opencodeDbActive.length > 0;
 
   // Every Code (passive sessions scan)
@@ -687,26 +719,18 @@ async function cmdStatus(argv = []) {
   const geminiCliActive = formatResolvedPaths(geminiPaths, "tmp");
   const geminiCliInstalled = geminiCliActive.length > 0;
 
-  // Antigravity (passive brains scan)
+  // Antigravity (brain transcripts or db-only native conversations)
   const antigravityActive = [];
   if (geminiPaths.native) {
-    const dirs = [
-      path.join(geminiPaths.native, "antigravity", "brain"),
-      path.join(geminiPaths.native, "antigravity-ide", "brain"),
-      path.join(geminiPaths.native, "antigravity-insiders", "brain"),
-      path.join(geminiPaths.native, "antigravity-cli", "brain"),
-    ];
+    const dirs = resolveAntigravityBrainDirs(geminiPaths.native)
+      .flatMap(dir => [dir, path.join(path.dirname(dir), "conversations")]);
     if (dirs.some(d => { try { return fssync.existsSync(d); } catch (_) { return false; } })) {
       antigravityActive.push(`native: ${geminiPaths.native}`);
     }
   }
   if (geminiPaths.wsl) {
-    const dirs = [
-      path.join(geminiPaths.wsl, "antigravity", "brain"),
-      path.join(geminiPaths.wsl, "antigravity-ide", "brain"),
-      path.join(geminiPaths.wsl, "antigravity-insiders", "brain"),
-      path.join(geminiPaths.wsl, "antigravity-cli", "brain"),
-    ];
+    const dirs = resolveAntigravityBrainDirs(geminiPaths.wsl)
+      .flatMap(dir => [dir, path.join(path.dirname(dir), "conversations")]);
     if (dirs.some(d => { try { return fssync.existsSync(d); } catch (_) { return false; } })) {
       antigravityActive.push(`WSL: ${geminiPaths.wsl}`);
     }
@@ -716,16 +740,17 @@ async function cmdStatus(argv = []) {
     const wslT3Home = discoverWslHome(".t3");
     if (wslT3Home) extraT3Parents.push(path.join(wslT3Home, T3_ANTIGRAVITY_REL));
   }
-  const antigravityHost = await discoverT3AntigravityBrainDirs({
+  const antigravityHost = await discoverAntigravityHostBrainDirs({
     home,
     env: process.env,
     parents: extraT3Parents,
   });
   const antigravityHostLines = formatAntigravityHostStatus(antigravityHost.reports);
+  const antigravityHostNotes = [];
   for (const line of antigravityHostLines) {
-    if (line.startsWith("T3: ")) antigravityActive.push(line);
+    if (line.startsWith("T3: ") || line.startsWith("Orca: ")) antigravityActive.push(line);
+    else antigravityHostNotes.push(line);
   }
-  const antigravityHostNotes = antigravityHostLines.filter((line) => !line.startsWith("T3: "));
   const antigravityInstalled = antigravityActive.length > 0;
 
   // Codex CLI (passive sessions scan). Mirrors the sync resolution exactly
@@ -834,6 +859,10 @@ async function cmdStatus(argv = []) {
   const opensquillaInstalled = opensquillaDbPaths.length > 0;
   const unslothDbPath = resolveUnslothDbPath(process.env);
   const unslothInstalled = Boolean(unslothDbPath && fssync.existsSync(unslothDbPath));
+  const ollamaProxyConfig = require("../lib/ollama-proxy").readOllamaProxyConfig(trackerDir);
+  // Only envs whose hook is actually in place count as tracked.
+  const { findMlxSitePackages, isMlxHookCurrent } = require("../lib/mlx-hook");
+  const mlxEnvs = findMlxSitePackages({ home }).filter((env) => isMlxHookCurrent(env));
 
   // Devin CLI (Cognition) — passive reader of message_nodes usage metrics.
   const devinDbPath = resolveDevinDbPath(process.env);
@@ -1218,6 +1247,8 @@ async function cmdStatus(argv = []) {
         unsloth: unslothInstalled
           ? { installed: true, detail: unslothDbPath }
           : { installed: false },
+        ollama: { installed: ollamaProxyConfig.enabled, detail: ollamaProxyConfig.upstream },
+        mlx: mlxEnvs.length > 0 ? { installed: true, detail: mlxEnvs.join(" | ") } : { installed: false },
         opensquilla: opensquillaInstalled
           ? { installed: true, detail: opensquillaDbPaths.join(" | ") }
           : { installed: false },
@@ -1294,6 +1325,7 @@ async function cmdStatus(argv = []) {
       `- Last notify-triggered sync: ${lastNotifySpawn || "never"}`,
       syncSkipLine,
       scanRootsLine,
+      ...splitProfilesLines,
       `- Codex notify: ${notifyConfigured ? JSON.stringify(codexNotify) : "unset"}`,
       `- AStudio notify: ${acodeConfigured ? JSON.stringify(acodeNotify) : "unset"}`,
       `- Every Code notify: ${everyCodeConfigured ? JSON.stringify(everyCodeNotify) : "unset"}`,
@@ -1385,7 +1417,7 @@ async function cmdStatus(argv = []) {
         ? `- Gemini CLI: sessions found (${geminiCliActive.join(" | ")})`
         : null,
       antigravityInstalled
-        ? `- Antigravity: brain found (${antigravityActive.join(" | ")})`
+        ? `- Antigravity: sessions found (${antigravityActive.join(" | ")})`
         : null,
       ...antigravityHostNotes.map((line) => `- Antigravity: ${line}`),
       (!geminiCliInstalled && !antigravityInstalled && geminiInstalledStatus)
@@ -1435,6 +1467,12 @@ async function cmdStatus(argv = []) {
         : null,
       unslothInstalled
         ? `- Unsloth Studio: passive reader (${unslothDbPath})`
+        : null,
+      ollamaProxyConfig.enabled
+        ? "- Ollama: usage proxy on :11434 (`ollama-proxy status` for details)"
+        : null,
+      mlxEnvs.length > 0
+        ? `- MLX-LM: usage hook (${mlxEnvs.length} Python env${mlxEnvs.length !== 1 ? "s" : ""})`
         : null,
       opensquillaInstalled
         ? "- OpenSquilla: passive reader (" + opensquillaDbPaths.join(" | ") + ")"

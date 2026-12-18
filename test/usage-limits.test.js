@@ -1,45 +1,46 @@
 const assert = require("node:assert/strict");
 const { describe, it, afterEach } = require("node:test");
 const fs = require("node:fs");
-const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 const binaryProbe = process.platform === "win32" ? "where" : "which";
 
 const {
-  cacheExpiresAtMs,
-  extractGeminiOauthClientCredentials,
-  getUsageLimits,
-  normalizePlanLabel,
-  loadKimiCredentials,
-  normalizeCursorUsageSummary,
-  normalizeCursorSandUsageStatus,
-  normalizeGeminiQuotaResponse,
-  normalizeKimiUsageResponse,
-  parseKiroUsageOutput,
-  fetchKiroLimits,
-  runCommand,
-  resetUsageLimitsCache,
-  normalizeAntigravityResponse,
-  normalizeAntigravityQuotaSummary,
-  loadAntigravityCredentials,
-  readAntigravityLinuxSecretRaw,
   ANTIGRAVITY_OAUTH_CLIENT_ID,
+  USAGE_LIMITS_PROVIDER_IDS,
+  ANTIGRAVITY_NOT_RUNNING_MESSAGE,
   ANTIGRAVITY_OAUTH_CLIENT_SECRET,
-  parseListeningPorts,
-  parseWindowsListeningPorts,
-  parseLinuxProcListeningPorts,
-  parseSsListeningPorts,
-  listAntigravityPorts,
+  cacheExpiresAtMs,
+  describeCopilotOtelStatus,
   detectAntigravityProcess,
-  parseAntigravityHubDiscoveryJson,
-  listAntigravityHubDiscoveryRecords,
-  resolveAntigravityHubDiscovery,
-  mergeAntigravityProbePorts,
-  probeAntigravityPort,
+  extractGeminiOauthClientCredentials,
   fetchAntigravityLimits,
   fetchCopilotLimits,
-  describeCopilotOtelStatus,
+  fetchKiroLimits,
+  getUsageLimits,
+  listAntigravityHubDiscoveryRecords,
+  listAntigravityPorts,
+  loadAntigravityCredentials,
+  loadKimiCredentials,
+  mergeAntigravityProbePorts,
+  normalizeAntigravityQuotaSummary,
+  normalizeAntigravityResponse,
+  normalizeCursorSandUsageStatus,
+  normalizeCursorUsageSummary,
+  normalizeGeminiQuotaResponse,
+  normalizeKimiUsageResponse,
+  normalizePlanLabel,
+  parseAntigravityHubDiscoveryJson,
+  parseKiroUsageOutput,
+  parseLinuxProcListeningPorts,
+  parseListeningPorts,
+  parseSsListeningPorts,
+  parseWindowsListeningPorts,
+  probeAntigravityPort,
+  readAntigravityLinuxSecretRaw,
+  resetUsageLimitsCache,
+  resolveAntigravityHubDiscovery,
+  runCommand,
 } = require("./helpers/usage-limits");
 const { writeArkCodingPlanLimitsCache } = require("../src/lib/ark-coding-plan-limits");
 
@@ -56,6 +57,169 @@ function urlHostMatches(value, domain) {
   }
   return host === domain || host.endsWith(`.${domain}`);
 }
+
+
+function antigravityQuotaSummaryPayload() {
+  return {
+    groups: [
+      {
+        displayName: "Claude and GPT models",
+        buckets: [
+          { bucketId: "3p-weekly", remainingFraction: 0.58, resetTime: "2026-09-07T00:00:00Z" },
+          { bucketId: "3p-5h", remainingFraction: 0.82, resetTime: "2026-08-31T10:00:00Z" },
+        ],
+      },
+      {
+        displayName: "Gemini Models",
+        buckets: [
+          { bucketId: "gemini-weekly", remainingFraction: 0.4, resetTime: "2026-09-07T00:00:00Z" },
+          { bucketId: "gemini-5h", remainingFraction: 0.9, resetTime: "2026-08-31T10:00:00Z" },
+        ],
+      },
+    ],
+  };
+}
+
+/** Return fixture quota responses and optionally record the OAuth request body. */
+
+function antigravityRemoteFetchImpl({
+  quota = antigravityQuotaSummaryPayload(),
+  refresh = { access_token: "ya29.agy-refreshed", expires_in: 3600 },
+  load = { paidTier: { name: "Google AI Pro", id: "pro" } },
+  quotaStatus = 200,
+  calls = [],
+  recordedRequests = [],
+} = {}) {
+  return async (url, options = {}) => {
+    const href = String(url);
+    calls.push(href);
+    if (recordedRequests) recordedRequests.push({ url: href, options });
+    if (href.includes("oauth2.googleapis.com/token")) {
+      return { ok: true, status: 200, async json() { return refresh; } };
+    }
+    if (href.includes("loadCodeAssist")) {
+      return { ok: true, status: 200, async json() { return load; } };
+    }
+    if (href.includes("retrieveUserQuotaSummary")) {
+      return {
+        ok: quotaStatus === 200,
+        status: quotaStatus,
+        async json() { return quota; },
+      };
+    }
+    return { ok: false, status: 404, async json() { return {}; } };
+  };
+}
+
+describe("getUsageLimits antigravity cache", () => {
+  it("reads remaining quota from Cloud Code when OAuth credentials exist", async () => {
+    resetUsageLimitsCache();
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-limits-antigravity-remote-"));
+    try {
+      writeAntigravityOauthToken(tmp);
+      const fetchCalls = [];
+      const result = await getUsageLimits({
+        home: tmp,
+        platform: "linux",
+        providerTimeoutMs: 1000,
+        securityRunner() { return { status: 1, stdout: "" }; },
+        commandRunner() { return { status: 1, stdout: "" }; },
+        fetchImpl: antigravityRemoteFetchImpl({ calls: fetchCalls }),
+      });
+
+      assert.equal(result.antigravity.configured, true);
+      assert.equal(result.antigravity.error, null);
+      assert.equal(result.antigravity.cached, undefined);
+      assert.equal(result.antigravity.primary_window.used_percent, 42);
+      assert.equal(result.antigravity.secondary_window.used_percent, 18);
+      assert.equal(result.antigravity.tertiary_window.used_percent, 60);
+      assert.equal(result.antigravity.quaternary_window.used_percent, 10);
+      assert.ok(fetchCalls.some((url) => urlHostMatches(url, "daily-cloudcode-pa.googleapis.com")));
+    } finally {
+      resetUsageLimitsCache();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("shows message when no language server, no credentials, and no cache", async () => {
+    resetUsageLimitsCache();
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-limits-antigravity-noprocess-"));
+    try {
+      fs.mkdirSync(path.join(tmp, ".gemini", "antigravity-cli"), { recursive: true });
+
+      const result = await getUsageLimits({
+        home: tmp,
+        platform: "linux",
+        providerTimeoutMs: 1000,
+        securityRunner() { return { status: 1, stdout: "" }; },
+        commandRunner() { return { status: 1, stdout: "" }; },
+        fetchImpl() { return new Promise(() => {}); },
+      });
+
+      assert.equal(result.antigravity.configured, true);
+      assert.ok(result.antigravity.error.includes("not running"), `expected "not running" message, got: ${result.antigravity.error}`);
+    } finally {
+      resetUsageLimitsCache();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("serves cached data when no language server is running", async () => {
+    resetUsageLimitsCache();
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-limits-antigravity-cache-"));
+    try {
+      const trackerDir = path.join(tmp, ".tokentracker", "tracker");
+      fs.mkdirSync(trackerDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(trackerDir, "usage-limits-cache.json"),
+        JSON.stringify({
+          antigravity: {
+            primary_window: { used_percent: 42, reset_at: "2099-05-22T00:00:00.000Z" },
+            cached_at: new Date(Date.now() - 60_000).toISOString(),
+          },
+        }),
+        "utf8",
+      );
+
+      const result = await getUsageLimits({
+        home: tmp,
+        platform: "linux",
+        providerTimeoutMs: 1000,
+        securityRunner() { return { status: 1, stdout: "" }; },
+        commandRunner() { return { status: 1, stdout: "" }; },
+        fetchImpl() { return new Promise(() => {}); },
+      });
+
+      assert.equal(result.antigravity.configured, true);
+      assert.equal(result.antigravity.cached, true);
+      assert.equal(result.antigravity.primary_window.used_percent, 42);
+    } finally {
+      resetUsageLimitsCache();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+function writeAntigravityOauthToken(tmp, token = {}) {
+  const credPath = path.join(tmp, ".gemini", "jetski-standalone-oauth-token");
+  fs.mkdirSync(path.dirname(credPath), { recursive: true });
+  fs.writeFileSync(
+    credPath,
+    JSON.stringify({
+      token: {
+        access_token: "ya29.agy-live",
+        refresh_token: "1//agy-refresh",
+        expiry: "2099-01-01T00:00:00Z",
+        token_type: "Bearer",
+        ...token,
+      },
+      auth_method: "consumer",
+    }),
+    { encoding: "utf8", mode: 0o600 },
+  );
+  return credPath;
+}
+
 
 describe("extractGeminiOauthClientCredentials", () => {
   it("finds OAuth constants from bundled Gemini CLI chunk files", async () => {
@@ -205,166 +369,6 @@ describe("getUsageLimits gemini no-creds", () => {
       });
 
       assert.notEqual(result.gemini.configured, false);
-    } finally {
-      resetUsageLimitsCache();
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
-  });
-});
-
-function writeAntigravityOauthToken(tmp, token = {}) {
-  const credPath = path.join(tmp, ".gemini", "jetski-standalone-oauth-token");
-  fs.mkdirSync(path.dirname(credPath), { recursive: true });
-  fs.writeFileSync(
-    credPath,
-    JSON.stringify({
-      token: {
-        access_token: "ya29.agy-live",
-        refresh_token: "1//agy-refresh",
-        expiry: "2099-01-01T00:00:00Z",
-        token_type: "Bearer",
-        ...token,
-      },
-      auth_method: "consumer",
-    }),
-    { encoding: "utf8", mode: 0o600 },
-  );
-  return credPath;
-}
-
-function antigravityQuotaSummaryPayload() {
-  return {
-    groups: [
-      {
-        displayName: "Claude and GPT models",
-        buckets: [
-          { bucketId: "3p-weekly", remainingFraction: 0.58, resetTime: "2026-09-07T00:00:00Z" },
-          { bucketId: "3p-5h", remainingFraction: 0.82, resetTime: "2026-08-31T10:00:00Z" },
-        ],
-      },
-      {
-        displayName: "Gemini Models",
-        buckets: [
-          { bucketId: "gemini-weekly", remainingFraction: 0.4, resetTime: "2026-09-07T00:00:00Z" },
-          { bucketId: "gemini-5h", remainingFraction: 0.9, resetTime: "2026-08-31T10:00:00Z" },
-        ],
-      },
-    ],
-  };
-}
-
-/** Return fixture quota responses and optionally record the OAuth request body. */
-function antigravityRemoteFetchImpl({
-  quota = antigravityQuotaSummaryPayload(),
-  refresh = { access_token: "ya29.agy-refreshed", expires_in: 3600 },
-  load = { paidTier: { name: "Google AI Pro", id: "pro" } },
-  quotaStatus = 200,
-  calls = [],
-  recordedRequests = [],
-} = {}) {
-  return async (url, options = {}) => {
-    const href = String(url);
-    calls.push(href);
-    if (recordedRequests) recordedRequests.push({ url: href, options });
-    if (href.includes("oauth2.googleapis.com/token")) {
-      return { ok: true, status: 200, async json() { return refresh; } };
-    }
-    if (href.includes("loadCodeAssist")) {
-      return { ok: true, status: 200, async json() { return load; } };
-    }
-    if (href.includes("retrieveUserQuotaSummary")) {
-      return {
-        ok: quotaStatus === 200,
-        status: quotaStatus,
-        async json() { return quota; },
-      };
-    }
-    return { ok: false, status: 404, async json() { return {}; } };
-  };
-}
-
-describe("getUsageLimits antigravity cache", () => {
-  it("reads remaining quota from Cloud Code when OAuth credentials exist", async () => {
-    resetUsageLimitsCache();
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-limits-antigravity-remote-"));
-    try {
-      writeAntigravityOauthToken(tmp);
-      const fetchCalls = [];
-      const result = await getUsageLimits({
-        home: tmp,
-        platform: "linux",
-        providerTimeoutMs: 1000,
-        securityRunner() { return { status: 1, stdout: "" }; },
-        commandRunner() { return { status: 1, stdout: "" }; },
-        fetchImpl: antigravityRemoteFetchImpl({ calls: fetchCalls }),
-      });
-
-      assert.equal(result.antigravity.configured, true);
-      assert.equal(result.antigravity.error, null);
-      assert.equal(result.antigravity.cached, undefined);
-      assert.equal(result.antigravity.primary_window.used_percent, 42);
-      assert.equal(result.antigravity.secondary_window.used_percent, 18);
-      assert.equal(result.antigravity.tertiary_window.used_percent, 60);
-      assert.equal(result.antigravity.quaternary_window.used_percent, 10);
-      assert.ok(fetchCalls.some((url) => urlHostMatches(url, "daily-cloudcode-pa.googleapis.com")));
-    } finally {
-      resetUsageLimitsCache();
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
-  });
-
-  it("shows message when no language server, no credentials, and no cache", async () => {
-    resetUsageLimitsCache();
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-limits-antigravity-noprocess-"));
-    try {
-      fs.mkdirSync(path.join(tmp, ".gemini", "antigravity-cli"), { recursive: true });
-
-      const result = await getUsageLimits({
-        home: tmp,
-        platform: "linux",
-        providerTimeoutMs: 1000,
-        securityRunner() { return { status: 1, stdout: "" }; },
-        commandRunner() { return { status: 1, stdout: "" }; },
-        fetchImpl() { return new Promise(() => {}); },
-      });
-
-      assert.equal(result.antigravity.configured, true);
-      assert.ok(result.antigravity.error.includes("not running"), `expected "not running" message, got: ${result.antigravity.error}`);
-    } finally {
-      resetUsageLimitsCache();
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
-  });
-
-  it("serves cached data when no language server is running", async () => {
-    resetUsageLimitsCache();
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-limits-antigravity-cache-"));
-    try {
-      const trackerDir = path.join(tmp, ".tokentracker", "tracker");
-      fs.mkdirSync(trackerDir, { recursive: true });
-      fs.writeFileSync(
-        path.join(trackerDir, "usage-limits-cache.json"),
-        JSON.stringify({
-          antigravity: {
-            primary_window: { used_percent: 42, reset_at: "2099-05-22T00:00:00.000Z" },
-            cached_at: new Date(Date.now() - 60_000).toISOString(),
-          },
-        }),
-        "utf8",
-      );
-
-      const result = await getUsageLimits({
-        home: tmp,
-        platform: "linux",
-        providerTimeoutMs: 1000,
-        securityRunner() { return { status: 1, stdout: "" }; },
-        commandRunner() { return { status: 1, stdout: "" }; },
-        fetchImpl() { return new Promise(() => {}); },
-      });
-
-      assert.equal(result.antigravity.configured, true);
-      assert.equal(result.antigravity.cached, true);
-      assert.equal(result.antigravity.primary_window.used_percent, 42);
     } finally {
       resetUsageLimitsCache();
       fs.rmSync(tmp, { recursive: true, force: true });
@@ -3878,6 +3882,7 @@ Estimated Usage | resets on 2026-08-01 | KIRO PRO
 
       const result = await fetchKiroLimits({
         home: tmp,
+        globalBinDirs: [],
         commandRunner(command, args) {
           assert.equal(command, binaryProbe);
           assert.deepEqual(args, ["kiro-cli"]);
@@ -3890,6 +3895,97 @@ Estimated Usage | resets on 2026-08-01 | KIRO PRO
       assert.equal(result.tracked_credits, 12.75);
       assert.equal(result.tracked_credit_records, 4);
       assert.equal(result.tracked_credit_sessions, 2);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("finds kiro-cli in ~/.local/bin when a GUI launch has a minimal PATH (#1245)", {
+    // Windows keeps the `where`-only lookup, so the directory fallback is POSIX-only.
+    skip: process.platform === "win32",
+  }, async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-kiro-local-bin-"));
+    try {
+      const localBin = path.join(tmp, ".local", "bin");
+      fs.mkdirSync(localBin, { recursive: true });
+      const kiroPath = path.join(localBin, "kiro-cli");
+      fs.writeFileSync(kiroPath, "#!/bin/sh\n", { encoding: "utf8", mode: 0o755 });
+      const calls = [];
+      const commandRunner = (command, args) => {
+        calls.push([command, ...args]);
+        // Minimal GUI PATH: `which kiro-cli` finds nothing.
+        if (command === binaryProbe) return { status: 1, stdout: "", stderr: "" };
+        if (command === kiroPath && args[0] === "--version") {
+          return { status: 0, stdout: "kiro-cli 3.10.0\n", stderr: "" };
+        }
+        if (command === "/usr/bin/script" && args.includes(kiroPath)) {
+          return { status: 0, stdout: kiro371UsageOutput, stderr: "" };
+        }
+        throw new Error(`unexpected command: ${command} ${args.join(" ")}`);
+      };
+
+      const result = await fetchKiroLimits({
+        commandRunner,
+        now,
+        platform: "darwin",
+        home: tmp,
+        // Only probe the fixture dir so a host install (Homebrew, /usr/local) cannot interfere.
+        globalBinDirs: [localBin],
+      });
+
+      const { commonGlobalBinDirectories } = require("../src/lib/command-runner");
+      assert.ok(
+        commonGlobalBinDirectories({ home: tmp, platform: "darwin" }).includes(localBin),
+        "production search dirs should include ~/.local/bin",
+      );
+      assert.equal(result.error, null);
+      assert.equal(result.plan_name, "KIRO PRO");
+      assert.ok(result.primary_window, "quota window should be populated");
+      assert.ok(
+        calls.some(([command, ...args]) => command === "/usr/bin/script" && args.includes(kiroPath)),
+        "usage should be read through the ~/.local/bin kiro-cli",
+      );
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("skips a non-executable kiro-cli earlier in the search order (#1245)", {
+    skip: process.platform === "win32" || (typeof process.getuid === "function" && process.getuid() === 0 && "root ignores execute bits"),
+  }, async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-kiro-nonexec-"));
+    try {
+      const staleDir = path.join(tmp, "stale-bin");
+      const localBin = path.join(tmp, ".local", "bin");
+      fs.mkdirSync(staleDir, { recursive: true });
+      fs.mkdirSync(localBin, { recursive: true });
+      fs.writeFileSync(path.join(staleDir, "kiro-cli"), "not executable\n", { encoding: "utf8", mode: 0o644 });
+      const kiroPath = path.join(localBin, "kiro-cli");
+      fs.writeFileSync(kiroPath, "#!/bin/sh\n", { encoding: "utf8", mode: 0o755 });
+      const used = [];
+      const commandRunner = (command, args) => {
+        if (command === binaryProbe) return { status: 1, stdout: "", stderr: "" };
+        used.push(command === "/usr/bin/script" ? args.find((a) => String(a).endsWith("kiro-cli")) : command);
+        if (command === kiroPath && args[0] === "--version") {
+          return { status: 0, stdout: "kiro-cli 3.10.0\n", stderr: "" };
+        }
+        if (command === "/usr/bin/script" && args.includes(kiroPath)) {
+          return { status: 0, stdout: kiro371UsageOutput, stderr: "" };
+        }
+        throw new Error(`unexpected command: ${command} ${args.join(" ")}`);
+      };
+
+      const result = await fetchKiroLimits({
+        commandRunner,
+        now,
+        platform: "darwin",
+        home: tmp,
+        globalBinDirs: [staleDir, localBin],
+      });
+
+      assert.equal(result.error, null);
+      assert.ok(used.length > 0);
+      assert.ok(used.every((p) => p === kiroPath), `expected only ${kiroPath}, got ${used.join(", ")}`);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
@@ -3955,264 +4051,83 @@ describe("normalizeGeminiQuotaResponse", () => {
   });
 });
 
-describe("normalizeAntigravityResponse", () => {
-  it("groups chat models into Claude & GPT and Gemini families, picking weekly (most-used) and 5h (least-used) per group", () => {
-    const result = normalizeAntigravityResponse({
-      code: 0,
-      userStatus: {
-        email: "agent@example.com",
-        planStatus: {
-          planInfo: {
-            planDisplayName: "Antigravity Pro",
-          },
-        },
-        cascadeModelConfigData: {
-          clientModelConfigs: [
-            // Claude group: Opus (14% remaining = weekly), Sonnet (100% = 5h)
-            {
-              label: "Claude Opus",
-              modelOrAlias: { model: "claude-opus-4" },
-              quotaInfo: {
-                remainingFraction: 0.14,
-                resetTime: "2026-07-05T00:00:00.000Z",
-              },
-            },
-            {
-              label: "Claude Sonnet",
-              modelOrAlias: { model: "claude-sonnet-4" },
-              quotaInfo: {
-                remainingFraction: 1.0,
-                resetTime: "2026-06-28T10:00:00.000Z",
-              },
-            },
-            // Gemini group: Pro (45% remaining = weekly), Flash (100% = 5h)
-            {
-              label: "Gemini Pro",
-              modelOrAlias: { model: "gemini-pro" },
-              quotaInfo: {
-                remainingFraction: 0.45,
-                resetTime: "2026-07-05T00:00:00.000Z",
-              },
-            },
-            {
-              label: "Gemini Flash",
-              modelOrAlias: { model: "gemini-flash" },
-              quotaInfo: {
-                remainingFraction: 1.0,
-                resetTime: "2026-06-28T10:00:00.000Z",
-              },
-            },
-          ],
-        },
-      },
-    });
-
-    assert.equal(result.account_email, "agent@example.com");
-    assert.equal(result.account_plan, "Antigravity Pro");
-    // Claude weekly: Opus at 0.14 → 86% used
-    assert.equal(result.primary_window.used_percent, 86);
-    // Claude 5h: Sonnet at 1.0 → 0% used
-    assert.equal(result.secondary_window.used_percent, 0);
-    // Gemini weekly: Pro at 0.45 → 55% used
-    assert.equal(result.tertiary_window.used_percent, 55);
-    // Gemini 5h: Flash at 1.0 → 0% used
-    assert.equal(result.quaternary_window.used_percent, 0);
+describe("normalizePlanLabel", () => {
+  it("Title-cases a bare paid tier", () => {
+    assert.equal(normalizePlanLabel("max", "Claude"), "Max");
   });
 
-  it("supports GetCommandModelConfigs fallback payloads", () => {
-    const result = normalizeAntigravityResponse({
-      code: "ok",
-      clientModelConfigs: [
-        {
-          label: "Claude Sonnet",
-          modelOrAlias: { model: "claude-sonnet-4" },
-          quotaInfo: {
-            remainingFraction: 0.5,
-            resetTime: "1712311200",
-          },
-        },
-      ],
-    }, { fallbackToConfigs: true });
+  it("returns null for the free tier", () => {
+    assert.equal(normalizePlanLabel("free", "Cursor"), null);
+  });
 
-    assert.equal(result.account_email, null);
-    assert.equal(result.account_plan, null);
-    assert.equal(result.primary_window.used_percent, 50);
-    assert.equal(result.primary_window.reset_at, "2024-04-05T10:00:00.000Z");
+  it("strips a leading brand word and Title-cases the rest", () => {
+    assert.equal(normalizePlanLabel("KIRO PROFESSIONAL", "Kiro"), "Professional");
+  });
+
+  it("Title-cases a lowercase tier", () => {
+    assert.equal(normalizePlanLabel("business", "Codex"), "Business");
+  });
+
+  it("normalizes machine-readable separators in provider plan ids", () => {
+    assert.equal(normalizePlanLabel("personal_standard", "Qoder"), "Personal Standard");
+  });
+
+  it("returns null for a null tier", () => {
+    assert.equal(normalizePlanLabel(null, "Codex"), null);
+  });
+
+  it("returns null when the tier is just the brand placeholder", () => {
+    assert.equal(normalizePlanLabel("Kiro", "Kiro"), null);
   });
 });
 
-describe("normalizeAntigravityQuotaSummary", () => {
-  it("accepts the Cloud Code HTTP payload with top-level groups", () => {
-    const result = normalizeAntigravityQuotaSummary(antigravityQuotaSummaryPayload());
-    assert.equal(result.primary_window.used_percent, 42);
-    assert.equal(result.secondary_window.used_percent, 18);
-    assert.equal(result.tertiary_window.used_percent, 60);
-    assert.equal(result.quaternary_window.used_percent, 10);
-    assert.equal(result.primary_window.reset_at, "2026-09-07T00:00:00.000Z");
-  });
-
-  it("still accepts the local Connect-RPC wrapper", () => {
-    const result = normalizeAntigravityQuotaSummary({
-      code: 0,
-      response: antigravityQuotaSummaryPayload(),
-    });
-    assert.equal(result.primary_window.used_percent, 42);
-    assert.equal(result.quaternary_window.used_percent, 10);
-  });
-});
-
-describe("loadAntigravityCredentials", () => {
-  it("reads jetski-standalone-oauth-token nested token objects", async () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-agy-creds-jetski-"));
+describe("getUsageLimits plan_label", () => {
+  it("populates plan_label for a paid Claude account", async () => {
+    resetUsageLimitsCache();
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-limits-plan-paid-"));
     try {
-      writeAntigravityOauthToken(tmp);
-      const creds = await loadAntigravityCredentials({ home: tmp, platform: "linux" });
-      assert.equal(creds.accessToken, "ya29.agy-live");
-      assert.equal(creds.refreshToken, "1//agy-refresh");
-      assert.equal(creds.source, "file");
-      assert.match(creds.path, /jetski-standalone-oauth-token$/);
-    } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
-  });
-
-  it("reads antigravity-cli/antigravity-oauth-token", async () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-agy-creds-cli-"));
-    try {
-      const credPath = path.join(tmp, ".gemini", "antigravity-cli", "antigravity-oauth-token");
-      fs.mkdirSync(path.dirname(credPath), { recursive: true });
-      fs.writeFileSync(credPath, JSON.stringify({
-        token: { access_token: "ya29.cli", refresh_token: "1//cli", expiry: "2099-01-01T00:00:00Z" },
-      }), "utf8");
-      const creds = await loadAntigravityCredentials({ home: tmp, platform: "linux" });
-      assert.equal(creds.accessToken, "ya29.cli");
-      assert.equal(creds.source, "file");
-    } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
-  });
-
-  it("does not treat Gemini CLI oauth_creds.json as Antigravity credentials", async () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-agy-creds-gemini-"));
-    try {
-      const geminiDir = path.join(tmp, ".gemini");
-      fs.mkdirSync(geminiDir, { recursive: true });
+      const claudeDir = path.join(tmp, ".claude");
+      fs.mkdirSync(claudeDir, { recursive: true });
       fs.writeFileSync(
-        path.join(geminiDir, "oauth_creds.json"),
-        JSON.stringify({ access_token: "ya29.gemini-cli", refresh_token: "1//gemini", expiry_date: Date.now() + 3_600_000 }),
-        "utf8",
+        path.join(claudeDir, ".credentials.json"),
+        JSON.stringify({
+          claudeAiOauth: {
+            accessToken: "paid-claude-token",
+            subscriptionType: "max",
+            rateLimitTier: "tier-1",
+          },
+        }),
       );
-      const creds = await loadAntigravityCredentials({ home: tmp, platform: "linux" });
-      assert.equal(creds, null);
-    } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
-  });
 
-  it("reads the macOS Keychain via securityRunner", async () => {
-    const payload = JSON.stringify({
-      token: {
-        access_token: "ya29.keychain",
-        refresh_token: "1//keychain",
-        expiry: "2099-01-01T00:00:00Z",
-      },
-    });
-    const creds = await loadAntigravityCredentials({
-      home: path.join(os.tmpdir(), "tokentracker-agy-no-home"),
-      platform: "darwin",
-      securityRunner(bin, args) {
-        assert.equal(bin, "/usr/bin/security");
-        assert.ok(args.includes("gemini"));
-        assert.ok(args.includes("antigravity"));
-        return { status: 0, stdout: `${payload}\n` };
-      },
-    });
-    assert.equal(creds.accessToken, "ya29.keychain");
-    assert.equal(creds.source, "keychain");
-  });
-
-  it("prefers a fresh keychain token over an expired file", async () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-agy-creds-fresh-kc-"));
-    try {
-      writeAntigravityOauthToken(tmp, { expiry: "2020-01-01T00:00:00Z" });
-      const creds = await loadAntigravityCredentials({
-        home: tmp,
-        platform: "darwin",
-        nowMs: Date.parse("2026-08-31T00:00:00.000Z"),
-        securityRunner() {
-          return {
-            status: 0,
-            stdout: JSON.stringify({
-              token: {
-                access_token: "ya29.keychain-fresh",
-                refresh_token: "1//keychain-fresh",
-                expiry: "2099-01-01T00:00:00Z",
-              },
-            }),
-          };
-        },
-      });
-      assert.equal(creds.source, "keychain");
-      assert.equal(creds.path, null);
-      assert.equal(creds.accessToken, "ya29.keychain-fresh");
-    } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
-  });
-
-  it("prefers a fresh file over an expired keychain token", async () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-agy-creds-fresh-file-"));
-    try {
-      const credPath = writeAntigravityOauthToken(tmp);
-      const creds = await loadAntigravityCredentials({
-        home: tmp,
-        platform: "darwin",
-        nowMs: Date.parse("2026-08-31T00:00:00.000Z"),
-        securityRunner() {
-          return {
-            status: 0,
-            stdout: JSON.stringify({
-              token: {
-                access_token: "ya29.keychain-stale",
-                refresh_token: "1//keychain-stale",
-                expiry: "2020-01-01T00:00:00Z",
-              },
-            }),
-          };
-        },
-      });
-      assert.equal(creds.source, "file");
-      assert.equal(creds.path, credPath);
-      assert.equal(creds.accessToken, "ya29.agy-live");
-    } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
-  });
-
-  it("picks the newest expired credential when every candidate is stale", async () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-agy-creds-all-stale-"));
-    try {
-      writeAntigravityOauthToken(tmp, {
-        access_token: "ya29.older-file",
-        expiry: "2020-01-01T00:00:00Z",
-      });
-      const newerPath = path.join(tmp, ".gemini", "antigravity-cli", "antigravity-oauth-token");
-      fs.mkdirSync(path.dirname(newerPath), { recursive: true });
-      fs.writeFileSync(newerPath, JSON.stringify({
-        token: {
-          access_token: "ya29.newer-file",
-          refresh_token: "1//newer-file",
-          expiry: "2024-06-01T00:00:00Z",
-        },
-      }), "utf8");
-      const creds = await loadAntigravityCredentials({
+      const result = await getUsageLimits({
         home: tmp,
         platform: "linux",
-        nowMs: Date.parse("2026-08-31T00:00:00.000Z"),
+        providerTimeoutMs: 1000,
+        securityRunner() {
+          return { status: 1, stdout: "" };
+        },
+        commandRunner() {
+          return { status: 1, stdout: "" };
+        },
+        fetchImpl(url) {
+          if (typeof url === "string" && url === "https://api.anthropic.com/api/oauth/usage") {
+            return Promise.resolve({
+              ok: true,
+              status: 200,
+              json: async () => ({
+                five_hour: { utilization: 0.4 },
+                seven_day: { utilization: 0.12 },
+                seven_day_opus: null,
+              }),
+            });
+          }
+          return pendingUnlessCodexReset(url);
+        },
       });
-      assert.equal(creds.source, "file");
-      assert.equal(creds.path, newerPath);
-      assert.equal(creds.accessToken, "ya29.newer-file");
+
+      assert.equal(result.claude.configured, true);
+      assert.equal(result.claude.error, null);
+      assert.equal(result.claude.plan_label, "Max");
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
@@ -4295,6 +4210,9 @@ describe("loadAntigravityCredentials", () => {
         return { status: 0, stdout: raw, stderr: "" };
       };
       const calls = [];
+      // Earlier budget tests may leave a hung in-flight fetch on the same
+      // selection partition; drop it so this test observes its own fetch.
+      resetUsageLimitsCache({ invalidateInFlight: true });
       const result = await getUsageLimits({
         home: tmp,
         platform: "linux",
@@ -6903,6 +6821,249 @@ describe("OpenCode Go limits cache credential provenance", () => {
       );
       assert.equal(disk.opencodeGo.primary_window?.used_percent, 7);
     } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("cursorSandDuplicatesGrokPool", () => {
+  const { cursorSandDuplicatesGrokPool } = require("../src/lib/usage-limits");
+
+  it("hides Cursor Sand when Grok 2.0 shares the same Cursor account and weekly pool", () => {
+    const cursor = {
+      quaternary_window: { used_percent: 54.8, reset_at: "2026-12-09T16:32:09.185Z" },
+    };
+    const grokV2 = {
+      primary_window: { used_percent: 54.78, reset_at: "2026-12-09T16:32:09.185Z" },
+      products: [],
+    };
+    assert.equal(cursorSandDuplicatesGrokPool(cursor, grokV2, { sameAccount: true }), true);
+    // Without sameAccount (and without GrokBot product share), keep Sand visible.
+    assert.equal(cursorSandDuplicatesGrokPool(cursor, grokV2), false);
+    // Different reset instant still keeps Sand visible even on the same account.
+    assert.equal(
+      cursorSandDuplicatesGrokPool(
+        cursor,
+        { ...grokV2, primary_window: { used_percent: 54.78, reset_at: "2026-12-16T16:32:09.185Z" } },
+        { sameAccount: true },
+      ),
+      false,
+    );
+  });
+
+  it("does not read Cursor state DB or Grok auth.json for Sand dedup when cursor or grok is hidden (#956)", async () => {
+    const { resolveCursorPaths } = require("../src/lib/cursor-config");
+    const { resolveGrokHome } = require("../src/lib/grok-limits");
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-hidden-dedup-"));
+    const trackerDir = path.join(tmp, ".tokentracker", "tracker");
+    const encodeJwt = (payload) => {
+      const b64 = (obj) => Buffer.from(JSON.stringify(obj)).toString("base64url");
+      return `${b64({ alg: "none" })}.${b64(payload)}.sig`;
+    };
+    const encodeVarint = (num) => {
+      let value = BigInt(num);
+      const bytes = [];
+      while (value >= 0x80n) {
+        bytes.push(Number((value & 0x7fn) | 0x80n));
+        value >>= 7n;
+      }
+      bytes.push(Number(value));
+      return Buffer.from(bytes);
+    };
+    const encodeProtoTimestamp = (ms) => {
+      const sec = encodeVarint(Math.floor(ms / 1000));
+      return Buffer.concat([Buffer.from([0x08]), sec]);
+    };
+    const encodeSandUsageProto = (startMs, endMs, pct) => {
+      const startMsg = encodeProtoTimestamp(startMs);
+      const endMsg = encodeProtoTimestamp(endMs);
+      const pctBuf = Buffer.alloc(8);
+      pctBuf.writeDoubleLE(pct, 0);
+      return Buffer.concat([
+        Buffer.from([0x0a, startMsg.length]),
+        startMsg,
+        Buffer.from([0x12, endMsg.length]),
+        endMsg,
+        Buffer.from([0x19]),
+        pctBuf,
+      ]);
+    };
+    const origExistsSync = fs.existsSync;
+    const origReadFileSync = fs.readFileSync;
+    try {
+      const env = {};
+      const platform = "linux";
+      const { stateDbPath, cliConfigPath } = resolveCursorPaths({ home: tmp, platform, env });
+      const cursorSessionPath = path.join(trackerDir, "cursor-session.json");
+      const grokAuthPath = path.join(resolveGrokHome({ home: tmp, env }), "auth.json");
+      const sharedSubject = "google-oauth2|user_01HIDDEN_DEDUP";
+      const jwt = encodeJwt({ sub: sharedSubject, exp: Math.floor(Date.now() / 1000) + 3600 });
+
+      // Populate local Cursor and Grok files so any unguarded dedup lookup hits them.
+      fs.mkdirSync(path.dirname(stateDbPath), { recursive: true });
+      fs.writeFileSync(stateDbPath, "not-a-real-db", "utf8");
+      fs.mkdirSync(path.dirname(cliConfigPath), { recursive: true });
+      fs.writeFileSync(cliConfigPath, JSON.stringify({ authInfo: { authId: sharedSubject } }), "utf8");
+      fs.mkdirSync(trackerDir, { recursive: true });
+      fs.writeFileSync(cursorSessionPath, JSON.stringify({ accessToken: jwt }), "utf8");
+      fs.mkdirSync(path.dirname(grokAuthPath), { recursive: true });
+      fs.writeFileSync(
+        grokAuthPath,
+        JSON.stringify({
+          "cursor::session": {
+            key: jwt,
+            oidc_issuer: "https://cursor.com",
+            expires_at: "2099-01-01T00:00:00Z",
+          },
+        }),
+        "utf8",
+      );
+
+      const touched = [];
+      const recordPath = (target) => {
+        if (typeof target === "string") touched.push(target);
+      };
+      fs.existsSync = (target) => {
+        recordPath(target);
+        return origExistsSync(target);
+      };
+      fs.readFileSync = (...args) => {
+        recordPath(args[0]);
+        return origReadFileSync(...args);
+      };
+
+      const silentRunner = () => ({ status: 1, stdout: "", stderr: "" });
+      const pastMs = Date.now() - 2 * 86_400_000;
+      const futureMs = Date.now() + 5 * 86_400_000;
+      const pastIso = new Date(pastMs).toISOString();
+      const futureIso = new Date(futureMs).toISOString();
+
+      // Case 1: cursor hidden, grok visible and succeeds -> must not touch Cursor credential files.
+      resetUsageLimitsCache();
+      touched.length = 0;
+      const cursorHidden = await getUsageLimits({
+        home: tmp,
+        trackerDir,
+        env,
+        platform,
+        providerTimeoutMs: 2000,
+        securityRunner: silentRunner,
+        commandRunner: silentRunner,
+        hiddenProviders: USAGE_LIMITS_PROVIDER_IDS.filter((id) => id !== "grok"),
+        fetchImpl: async (url) => {
+          const parsed = new URL(String(url));
+          if (parsed.origin === "https://api2.cursor.sh" && parsed.pathname === "/auth/grok-build-xai-token") {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({ outcome: "token", accessToken: jwt, expiresInSeconds: 3600 }),
+            };
+          }
+          if (parsed.origin === "https://cli-chat-proxy.grok.com" && parsed.pathname === "/v1/billing") {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({
+                subscriptionTier: "SuperGrok",
+                config: {
+                  currentPeriod: { type: "USAGE_PERIOD_TYPE_WEEKLY", start: pastIso, end: futureIso },
+                  creditUsagePercent: 40,
+                },
+              }),
+            };
+          }
+          return { ok: false, status: 500, json: async () => ({}) };
+        },
+      });
+      assert.deepEqual(cursorHidden.cursor, { configured: false });
+      assert.equal(cursorHidden.grok.error, null);
+      assert.equal(cursorHidden.grok.primary_window.used_percent, 40);
+      assert.ok(
+        !touched.some((p) => p === stateDbPath || p === cliConfigPath || p === cursorSessionPath),
+        `hidden cursor must not be touched for dedup, saw: ${touched.join(", ")}`,
+      );
+
+      // Case 2: grok hidden, cursor visible and succeeds with Sand window -> must not touch Grok auth.json.
+      resetUsageLimitsCache();
+      touched.length = 0;
+      const sandAccessBuf = Buffer.from([0x08, 0x01]);
+      const sandUsageBuf = encodeSandUsageProto(pastMs, futureMs, 40);
+      const grokHidden = await getUsageLimits({
+        home: tmp,
+        trackerDir,
+        env,
+        platform,
+        providerTimeoutMs: 2000,
+        securityRunner: silentRunner,
+        commandRunner: silentRunner,
+        hiddenProviders: USAGE_LIMITS_PROVIDER_IDS.filter((id) => id !== "cursor"),
+        fetchImpl: async (url) => {
+          const parsed = new URL(String(url));
+          if (parsed.origin === "https://cursor.com" && parsed.pathname === "/api/usage-summary") {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({
+                billingCycleStart: pastIso,
+                billingCycleEnd: futureIso,
+                membershipType: "pro",
+                individualUsage: { plan: { enabled: true, totalPercentUsed: 20 } },
+              }),
+            };
+          }
+          if (parsed.origin === "https://api2.cursor.sh" && parsed.pathname.endsWith("/GetSandAccessStatus")) {
+            return {
+              ok: true,
+              status: 200,
+              headers: { get: (k) => (String(k).toLowerCase() === "content-type" ? "application/proto" : null) },
+              arrayBuffer: async () => sandAccessBuf,
+            };
+          }
+          if (parsed.origin === "https://api2.cursor.sh" && parsed.pathname.endsWith("/GetSandUsageStatus")) {
+            return {
+              ok: true,
+              status: 200,
+              headers: { get: (k) => (String(k).toLowerCase() === "content-type" ? "application/proto" : null) },
+              arrayBuffer: async () => sandUsageBuf,
+            };
+          }
+          return { ok: false, status: 500, json: async () => ({}) };
+        },
+      });
+      assert.deepEqual(grokHidden.grok, { configured: false });
+      assert.equal(grokHidden.cursor.error, null);
+      assert.equal(grokHidden.cursor.quaternary_window.used_percent, 40);
+      assert.ok(
+        !touched.some((p) => p === grokAuthPath),
+        `hidden grok auth.json must not be touched for dedup, saw: ${touched.join(", ")}`,
+      );
+
+      // Case 3: both hidden -> neither Cursor credential files nor Grok auth.json touched.
+      resetUsageLimitsCache();
+      touched.length = 0;
+      const bothHidden = await getUsageLimits({
+        home: tmp,
+        trackerDir,
+        env,
+        platform,
+        providerTimeoutMs: 2000,
+        securityRunner: silentRunner,
+        commandRunner: silentRunner,
+        hiddenProviders: [...USAGE_LIMITS_PROVIDER_IDS],
+        fetchImpl: async () => ({ ok: false, status: 500, json: async () => ({}) }),
+      });
+      assert.deepEqual(bothHidden.cursor, { configured: false });
+      assert.deepEqual(bothHidden.grok, { configured: false });
+      assert.ok(
+        !touched.some(
+          (p) => p === stateDbPath || p === cliConfigPath || p === cursorSessionPath || p === grokAuthPath,
+        ),
+        `hidden cursor/grok files must not be touched, saw: ${touched.join(", ")}`,
+      );
+    } finally {
+      fs.existsSync = origExistsSync;
+      fs.readFileSync = origReadFileSync;
+      resetUsageLimitsCache();
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });

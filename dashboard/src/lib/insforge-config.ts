@@ -14,4 +14,4 @@ export function allowInsforgeSessionRestore(){}
 export function isCurrentInsforgeClient(_client:unknown){return false;}
 export function getOrCreateInsforgeClient():any{return null;}
 
-declare global { interface Window { __TOKENTRACKER_RUNTIME_CONFIG__?: {baseUrl?:string|null;anonKey?:string|null;dashboardUrl?:string|null;configurationError?:string|null}; } }
+declare global { interface Window { __TOKENTRACKER_RUNTIME_CONFIG__?: {baseUrl?:string|null;anonKey?:string|null;dashboardUrl?:string|null;configurationError?:string|null;localHosts?:string[]}; } }

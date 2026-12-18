@@ -1,5 +1,5 @@
 const { normalizeCostCoverage } = require("../cost-provenance");
-const { hasUnknownBackendCost, TOKEN_FIELDS } = require("../claude-backend");
+const { hasUnknownBackendCost, routedBackendParts, TOKEN_FIELDS } = require("../claude-backend");
 // Public pricing API. Replaces the hard-coded MODEL_PRICING table that used
 // to live in src/lib/local-api.js. Keeps the same synchronous shape so all
 // existing callers (computeRowCost, /functions/* handlers, tests) work
@@ -359,7 +359,17 @@ function rowSubsetContext(row, reasoningIncludedInOutput) {
   const usesOpenAILongContextTier =
     model === "gpt-5.6" || model.includes("gpt-5.6-sol") || model.includes("gpt-6-astra") ||
     model.includes("gpt-6-sol") || model.includes("gpt-6.1-sol") ||
-    model.includes("gpt-6.1-terra") || /gpt-6[.-]2-(?:astra|sol)/.test(model);
+    model.includes("gpt-6.1-terra") || /gpt-6[.-]2-(?:astra|sol)/.test(model) ||
+    (/gpt-6[.-]3-(?:astra-healthcare|astra)(?:-?(?:low|medium|high|xhigh|max)(?:-fast)?|-fast)?$/.test(model) &&
+      // Batch/Flex delivery SKUs are not Standard requests; never add the long premium.
+      !/(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/i.test(model)) ||
+    // GPT-6.1 Terra Healthcare long-context tier, including the dashed
+    // gpt-6-1-terra-healthcare form (base dashed gpt-6-1-terra is pre-existing
+    // and unchanged). Same confirmed alias set as the lookup matcher.
+    /(?:^|[^a-z0-9])gpt-6[.-]1-terra-healthcare(?:(?:-?(?:low|medium|high|xhigh|max)(?:-fast)?)|-fast)?$/.test(model) ||
+    // GPT-6 Luna Healthcare long-context tier. Base gpt-6-luna is pre-existing
+    // and unchanged (no long-context premium applied).
+    /(?:^|[^a-z0-9])gpt-6-luna-healthcare(?:(?:-?(?:low|medium|high|xhigh|max)(?:-fast)?)|-fast)?$/.test(model);
   // Both premium families below read "observed subset" columns: how much of the
   // row's own token columns came from requests with a given property. They are
   // annotations, never addends — total_tokens stays the sum of the base columns
@@ -461,6 +471,20 @@ function computeRowCost(row) {
       for (const field of TOKEN_FIELDS) priced[field] = Math.max(0, (priced[field] || 0) - (part[field] || 0));
     }
     return computeRowCost(priced);
+  }
+  // A router agent (pi) keeps the backend each turn went through on the row,
+  // each part carrying the source the hourly queue gives it. Bill every part
+  // by its own source — a Copilot-routed turn is not an Anthropic API bill —
+  // and whatever has no backend by the row's. The token totals stay the row's.
+  const routed = routedBackendParts(row);
+  if (routed.length > 0) {
+    const rest = { ...row, backend_usage: undefined };
+    let routedCost = 0;
+    for (const part of routed) {
+      routedCost += computeRowCost({ ...rest, source: part.source, ...Object.fromEntries(TOKEN_FIELDS.map((field) => [field, part[field]])) });
+      for (const field of TOKEN_FIELDS) rest[field] = Math.max(0, (Number(rest[field]) || 0) - (Number(part[field]) || 0));
+    }
+    return routedCost + (TOKEN_FIELDS.some((field) => rest[field] > 0) ? computeRowCost(rest) : 0);
   }
   if (LOCAL_INFERENCE_SOURCES.has(String(row?.source || "").toLowerCase())) return 0;
   // Pi can route a turn through a subscription-backed Copilot provider. Pi's

@@ -45,6 +45,15 @@ final class UpdateChecker {
         set { UserDefaults.standard.set(newValue, forKey: AutoUpdatePolicy.enabledKey) }
     }
 
+    static let openAfterUpdateKey = "UpdateChecker.openAfterUpdate"
+
+    /// Whether an interactive update should automatically open the dashboard after
+    /// relaunching. Defaults to false so relaunches remain quiet in the menu bar (#1096).
+    var openAfterUpdateEnabled: Bool {
+        get { UserDefaults.standard.bool(forKey: Self.openAfterUpdateKey) }
+        set { UserDefaults.standard.set(newValue, forKey: Self.openAfterUpdateKey) }
+    }
+
     func check(silent: Bool = false) {
         guard !isBusy else { return }
 
@@ -357,7 +366,7 @@ final class UpdateChecker {
                 case .success(let dmgURL):
                     self.statusText = Strings.installing
                     self.progressPanel?.setIndeterminate(detail: Strings.installing)
-                    self.performInstallAsync(dmgURL, expectedDigest: expectedDigest, targetVersion: targetVersion)
+                    self.performInstallAsync(dmgURL, expectedDigest: expectedDigest, targetVersion: targetVersion, interactive: interactive)
                 case .failure(let error):
                     self.finishUpdate()
                     self.showAlert(
@@ -374,7 +383,7 @@ final class UpdateChecker {
         delegate.start(url: url)
     }
 
-    private func performInstallAsync(_ dmgURL: URL, expectedDigest: String, targetVersion: String) {
+    private func performInstallAsync(_ dmgURL: URL, expectedDigest: String, targetVersion: String, interactive: Bool) {
         let dmgPath = dmgURL.path
         Task.detached { [self] in
             let result: Result<URL, Error>
@@ -394,7 +403,7 @@ final class UpdateChecker {
                     self.recordInstalledVersion(targetVersion)
                     self.statusText = Strings.restarting
                     self.progressPanel?.setIndeterminate(detail: Strings.restarting)
-                    self.relaunch(appURL: appURL)
+                    self.relaunch(appURL: appURL, interactive: interactive)
                 case .failure(let error):
                     self.finishUpdate()
                     self.showAlert(
@@ -455,13 +464,61 @@ final class UpdateChecker {
         return destApp
     }
 
-    private func relaunch(appURL: URL) {
+    /// Clears staging directories orphaned by an earlier crash, so a failed install
+    /// cannot leave a few hundred MB behind in /Applications.
+    nonisolated private static func removeStaleStagingDirectories(
+        in appsDir: URL,
+        appName: String,
+        keeping currentName: String
+    ) {
+        let prefix = ".\((appName as NSString).deletingPathExtension)-update-"
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: appsDir,
+            includingPropertiesForKeys: nil,
+            options: [.skipsSubdirectoryDescendants]
+        ) else { return }
+        for entry in entries where entry.lastPathComponent.hasPrefix(prefix)
+            && entry.lastPathComponent != currentName {
+            try? FileManager.default.removeItem(at: entry)
+        }
+    }
+
+    /// Keeps the error domain, code and underlying POSIX errno in the message.
+    /// Without them a permission denial and a disk-full failure are indistinguishable
+    /// in a user's screenshot — both read only as "X couldn't be copied to Y".
+    nonisolated private static func describe(_ error: Error) -> String {
+        let nsError = error as NSError
+        var parts = [nsError.localizedDescription]
+        if let reason = nsError.localizedFailureReason { parts.append(reason) }
+        var code = "\(nsError.domain) \(nsError.code)"
+        if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? NSError {
+            code += " / \(underlying.domain) \(underlying.code)"
+        }
+        parts.append("[\(code)]")
+        let message = parts.joined(separator: " ")
+        Swift.print("[UpdateChecker] Install failed: \(message)")
+        return message
+    }
+
+    private func relaunch(appURL: URL, interactive: Bool) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        // `--startup` keeps the relaunch in the menu bar. `open -n` still sends
-        // a regular launch Apple Event, which would otherwise open the Dashboard
-        // as if the user had clicked the app (#1096).
-        process.arguments = ["-c", "i=0; while kill -0 \"$1\" 2>/dev/null; do i=$((i+1)); [ \"$i\" -lt 200 ] || exit 1; sleep 0.1; done; exec /usr/bin/open -n \"$2\" --args --startup", "personal-update", String(ProcessInfo.processInfo.processIdentifier), appURL.path]
+        // `--startup` keeps the relaunch in the menu bar. `open -n` still sends a
+        // regular launch Apple Event, which would otherwise open the Dashboard as
+        // if the user had clicked the app (#1096). `--updated` honors the
+        // opted-in "open dashboard after updates" setting for confirmed installs.
+        let relaunchFlag = (interactive && openAfterUpdateEnabled) ? "--updated" : "--startup"
+        process.arguments = ["-c", "i=0; while kill -0 \"$1\" 2>/dev/null; do i=$((i+1)); [ \"$i\" -lt 200 ] || exit 1; sleep 0.1; done; exec /usr/bin/open -n \"$2\" --args \(relaunchFlag)", "personal-update", String(ProcessInfo.processInfo.processIdentifier), appURL.path]
+        process.standardOutput = Pipe()
+        process.standardError = Pipe()
+        do {
+            try process.run()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { AppDelegate.requestQuit() }
+        } catch {
+            finishUpdate()
+            showAlert(title: Strings.updateCompleteTitle, message: Strings.updateCompleteMessage, style: .informational)
+        }
+    }
         process.standardOutput = Pipe()
         process.standardError = Pipe()
         do {

@@ -18,6 +18,7 @@ import { getLocalApiAuthHeaders } from "./local-api-auth";
 import { expandHeatmapCompact } from "./heatmap-compact";
 import { functionUrlFor, fetchFunctionResponse } from "./function-url";
 import { clearCloudPromptFailure, recordCloudPromptFailure } from "./cloud-prompt-policy.js";
+import { isLocalDashboardHost } from "./host-mode";
 
 type AnyRecord = Record<string, any>;
 
@@ -111,7 +112,9 @@ function cachedAccountJsonGet(url: URL, accessToken: string, request: () => Prom
     } catch (error) {
       assertBackendInstance(instanceBase, anonEpoch);
       const status = Number((error as any)?.status) || 0;
-      if (status === 401 || status === 403) {
+      // A membership denial also invalidates earlier report permissions.
+      // Drop cached data and pending fills, keeping the login session intact.
+      if (status === 401 || status === 402 || status === 403) {
         invalidateAccountResponseCache();
         throw error;
       }
@@ -175,10 +178,7 @@ const USAGE_TO_ACCOUNT_SLUG: Record<string, string> = {
 };
 
 export function isLocalhostHost() {
-  return (
-    typeof window !== "undefined" &&
-    (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1")
-  );
+  return isLocalDashboardHost();
 }
 
 async function fetchLocalJson(slug: string, params?: AnyRecord, options?: AnyRecord) {
@@ -243,8 +243,9 @@ async function fetchLocalJson(slug: string, params?: AnyRecord, options?: AnyRec
   });
 }
 
-function buildTimeZoneParams({ timeZone, tzOffsetMinutes }: AnyRecord = {}) {
+function buildTimeZoneParams({ timeZone, tzOffsetMinutes, timeWindow }: AnyRecord = {}) {
   const params: AnyRecord = {};
+  if (timeWindow && isLocalhostHost()) params.time_window = timeWindow;
   const tz = typeof timeZone === "string" ? timeZone.trim() : "";
   if (tz) params.tz = tz;
   if (Number.isFinite(tzOffsetMinutes)) {
@@ -253,8 +254,12 @@ function buildTimeZoneParams({ timeZone, tzOffsetMinutes }: AnyRecord = {}) {
   return params;
 }
 
-function buildFilterParams({ source, model, device }: AnyRecord = {}) {
+function buildFilterParams({ source, model, device, profile }: AnyRecord = {}) {
   const params: AnyRecord = {};
+  // One split profile of a provider ("claude@work", or "claude" for the native
+  // ~/.claude). Only the local server understands it; see profile-source.js.
+  const normalizedProfile = typeof profile === "string" ? profile.trim().toLowerCase() : "";
+  if (normalizedProfile) params.profile = normalizedProfile;
   const normalizedSource = typeof source === "string" ? source.trim().toLowerCase() : "";
   if (normalizedSource) params.source = normalizedSource;
   const normalizedModel = typeof model === "string" ? model.trim() : "";
@@ -270,7 +275,9 @@ export async function getUsageSummary({
   source,
   model,
   device,
+  profile,
   timeZone,
+  timeWindow,
   tzOffsetMinutes,
   rolling = false,
   accessToken,
@@ -278,8 +285,8 @@ export async function getUsageSummary({
   if (isMockEnabled()) {
     return getMockUsageSummary({ from, to, seed: accessToken, rolling });
   }
-  const tzParams = buildTimeZoneParams({ timeZone, tzOffsetMinutes });
-  const filterParams = buildFilterParams({ source, model, device });
+  const tzParams = buildTimeZoneParams({ timeZone, tzOffsetMinutes, timeWindow });
+  const filterParams = buildFilterParams({ source, model, device, profile });
   const rollingParams = rolling ? { rolling: "1" } : {};
   return fetchLocalJson(PATHS.usageSummary, { from, to, ...filterParams, ...tzParams, ...rollingParams }, { accessToken });
 }
@@ -306,6 +313,7 @@ export async function getProjectUsageSummary({
   source,
   limit,
   timeZone,
+  timeWindow,
   tzOffsetMinutes,
   accessToken,
   device,
@@ -327,12 +335,13 @@ export async function getProjectUsageDetail({
   from,
   to,
   timeZone,
+  timeWindow,
   tzOffsetMinutes,
 }: AnyRecord = {}) {
   if (isMockEnabled()) {
     return getMockProjectUsageDetail({ projectKey, from, to });
   }
-  const tzParams = buildTimeZoneParams({ timeZone, tzOffsetMinutes });
+  const tzParams = buildTimeZoneParams({ timeZone, tzOffsetMinutes, timeWindow });
   const params: AnyRecord = { project_key: projectKey, ...tzParams };
   if (from) params.from = from;
   if (to) params.to = to;
@@ -357,6 +366,7 @@ async function fetchInsforgeFunction(slug: string, options: {
   params?: AnyRecord;
   body?: unknown;
   cache?: RequestCache;
+  signal?: AbortSignal;
 } = {}) {
   const baseUrl = getInsforgeRemoteUrl();
   if (!baseUrl) throw new Error("InsForge base URL not configured");
@@ -404,21 +414,25 @@ export async function getLeaderboard({
   userId,
   period,
   metric,
+  includeTools,
+  agent,
   limit,
   offset,
 }: AnyRecord = {}) {
   if (isMockEnabled()) {
-    return getMockLeaderboard({ seed: accessToken || userId, period, metric, limit, offset });
+    return getMockLeaderboard({ seed: accessToken || userId, period, metric, agent, limit, offset });
   }
-  // Deliberately NOT passing accessToken. Leaderboard is a public read and
-  // InsForge's gateway returns opaque 500 (JWSError) for any JWT issue
-  // (bad signature, expired, rotated secret). Passing user_id as a query
-  // param lets the server compute `is_me` without ever touching the
-  // Authorization header.
-  return fetchInsforgeFunction("tokentracker-leaderboard", {
+  // Public Worker read. user_id is for highlighting named participants only.
+  const data = await fetchInsforgeFunction("tokentracker-leaderboard", {
     cache: "no-store",
-    params: { period, limit, offset, user_id: userId },
+    params: { period, limit, offset, user_id: userId, tools: includeTools || agent ? 1 : undefined, agent },
   });
+  // Old deployments can ignore the agent filter. Never cache their overall
+  // rankings under a tool key, including during background preload.
+  if (agent && data?.agent !== agent) {
+    throw Object.assign(new Error("leaderboard_agent_unavailable"), { code: "leaderboard_agent_unavailable" });
+  }
+  return data;
 }
 
 /**
@@ -484,6 +498,7 @@ export async function getLeaderboardProfile({
   period,
   timeZone,
   tzOffsetMinutes,
+  signal,
 }: AnyRecord = {}) {
   if (isMockEnabled()) {
     // Minimal stub for dashboard:dev (no live edge). Frontend layout should
@@ -537,6 +552,7 @@ export async function getLeaderboardProfile({
   const tzParams = buildTimeZoneParams({ timeZone, tzOffsetMinutes });
   return fetchInsforgeFunction("tokentracker-leaderboard-profile", {
     accessToken,
+    signal,
     params: { user_id: userId, period, ...tzParams },
   });
 }
@@ -573,7 +589,7 @@ function mockLikeCount(userId: string | undefined | null) {
   return Math.abs(hash % 165) + 24;
 }
 
-export async function getProfileLikes({ userId, anonId, accessToken }: AnyRecord = {}) {
+export async function getProfileLikes({ userId, anonId, accessToken, signal }: AnyRecord = {}) {
   if (isMockEnabled()) {
     return { count: mockLikeCount(userId), liked: false };
   }
@@ -585,6 +601,7 @@ export async function getProfileLikes({ userId, anonId, accessToken }: AnyRecord
   // falls back to count=0/liked=false rather than breaking the page.)
   return fetchInsforgeFunction("tokentracker-profile-likes", {
     accessToken,
+    signal,
     params: { target_user_id: userId, anon_id: anonId },
   });
 }
@@ -668,13 +685,14 @@ export async function getUsageModelBreakdown({
   source,
   device,
   timeZone,
+  timeWindow,
   tzOffsetMinutes,
   accessToken,
 }: AnyRecord = {}) {
   if (isMockEnabled()) {
     return getMockUsageModelBreakdown({ from, to, seed: accessToken });
   }
-  const tzParams = buildTimeZoneParams({ timeZone, tzOffsetMinutes });
+  const tzParams = buildTimeZoneParams({ timeZone, tzOffsetMinutes, timeWindow });
   const filterParams = buildFilterParams({ source, device });
   return fetchLocalJson(PATHS.usageModelBreakdown, { from, to, ...filterParams, ...tzParams }, { accessToken });
 }
@@ -697,21 +715,39 @@ export async function getOutcomes({
   return fetchLocalJson(PATHS.outcomes, { from, to, ...filterParams }, { accessToken });
 }
 
-export async function getSessionInsights({ from, to, refresh = false }: AnyRecord = {}) {
+export function getModelTimings({ from, to, timeZone, tzOffsetMinutes, timeWindow, awaitInflight = false }: AnyRecord) {
+  return fetchLocalJson(PATHS.sessionInsights, {
+    from,
+    to,
+    by_model_speed: "1",
+    await_inflight: awaitInflight ? "1" : "",
+    ...buildTimeZoneParams({ timeZone, tzOffsetMinutes, timeWindow }),
+  });
+}
+
+export async function getSessionInsights({ from, to, refresh = false, awaitInflight = false }: AnyRecord = {}) {
   if (isMockEnabled()) return { available: false, sessions: [], by_model: [], subagents: [] };
   const cacheKey = `${from || ""}\0${to || ""}`;
   const cached = sessionInsightsResponseCache.get(cacheKey);
-  if (!refresh && cached && Date.now() - cached.fetchedAt < SESSION_INSIGHTS_RESPONSE_TTL_MS) {
+  if (!refresh && !awaitInflight && cached && Date.now() - cached.fetchedAt < SESSION_INSIGHTS_RESPONSE_TTL_MS) {
     return cached.value;
   }
 
-  return coalesceJsonGet(`session-insights:${cacheKey}:${refresh ? "refresh" : "normal"}`, async () => {
+  const mode = refresh ? "refresh" : awaitInflight ? "await-inflight" : "normal";
+  return coalesceJsonGet(`session-insights:${cacheKey}:${mode}`, async () => {
     try {
-      const value = await fetchLocalJson(PATHS.sessionInsights, { from, to, refresh: refresh ? "1" : "" });
-      sessionInsightsResponseCache.set(cacheKey, { fetchedAt: Date.now(), value });
-      if (sessionInsightsResponseCache.size > 32) {
-        const oldest = sessionInsightsResponseCache.keys().next().value;
-        if (oldest) sessionInsightsResponseCache.delete(oldest);
+      const value = await fetchLocalJson(PATHS.sessionInsights, {
+        from,
+        to,
+        refresh: refresh ? "1" : "",
+        await_inflight: awaitInflight ? "1" : "",
+      });
+      if (!value?.refreshing) {
+        sessionInsightsResponseCache.set(cacheKey, { fetchedAt: Date.now(), value });
+        if (sessionInsightsResponseCache.size > 32) {
+          const oldest = sessionInsightsResponseCache.keys().next().value;
+          if (oldest) sessionInsightsResponseCache.delete(oldest);
+        }
       }
       return value;
     } catch (error) {
@@ -719,7 +755,8 @@ export async function getSessionInsights({ from, to, refresh = false }: AnyRecor
       if (
         stale &&
         Date.now() - stale.fetchedAt < SESSION_INSIGHTS_RESPONSE_STALE_IF_ERROR_MS &&
-        !refresh
+        !refresh &&
+        !awaitInflight
       ) {
         return stale.value;
       }
@@ -754,15 +791,17 @@ export async function getUsageDaily({
   source,
   model,
   device,
+  profile,
   timeZone,
+  timeWindow,
   tzOffsetMinutes,
   accessToken,
 }: AnyRecord = {}) {
   if (isMockEnabled()) {
     return getMockUsageDaily({ from, to, seed: accessToken });
   }
-  const tzParams = buildTimeZoneParams({ timeZone, tzOffsetMinutes });
-  const filterParams = buildFilterParams({ source, model, device });
+  const tzParams = buildTimeZoneParams({ timeZone, tzOffsetMinutes, timeWindow });
+  const filterParams = buildFilterParams({ source, model, device, profile });
   return fetchLocalJson(PATHS.usageDaily, { from, to, ...filterParams, ...tzParams }, { accessToken });
 }
 
@@ -771,15 +810,17 @@ export async function getUsageHourly({
   source,
   model,
   device,
+  profile,
   timeZone,
+  timeWindow,
   tzOffsetMinutes,
   accessToken,
 }: AnyRecord = {}) {
   if (isMockEnabled()) {
     return getMockUsageHourly({ day, seed: accessToken });
   }
-  const tzParams = buildTimeZoneParams({ timeZone, tzOffsetMinutes });
-  const filterParams = buildFilterParams({ source, model, device });
+  const tzParams = buildTimeZoneParams({ timeZone, tzOffsetMinutes, timeWindow });
+  const filterParams = buildFilterParams({ source, model, device, profile });
   const params = day ? { day, ...filterParams, ...tzParams } : { ...filterParams, ...tzParams };
   return fetchLocalJson(PATHS.usageHourly, params, { accessToken });
 }
@@ -790,15 +831,17 @@ export async function getUsageMonthly({
   source,
   model,
   device,
+  profile,
   timeZone,
+  timeWindow,
   tzOffsetMinutes,
   accessToken,
 }: AnyRecord = {}) {
   if (isMockEnabled()) {
     return getMockUsageMonthly({ months, to, seed: accessToken });
   }
-  const tzParams = buildTimeZoneParams({ timeZone, tzOffsetMinutes });
-  const filterParams = buildFilterParams({ source, model, device });
+  const tzParams = buildTimeZoneParams({ timeZone, tzOffsetMinutes, timeWindow });
+  const filterParams = buildFilterParams({ source, model, device, profile });
   return fetchLocalJson(PATHS.usageMonthly, {
     ...(months ? { months: String(months) } : {}),
     ...(to ? { to } : {}),
@@ -843,6 +886,28 @@ export async function getUsageLimits(
  * environment). Only the local backend implements this endpoint; the key is
  * sent to the loopback server and is never logged or echoed back.
  */
+export type CursorConnection = {
+  status: "disconnected" | "pending" | "connected" | "expired" | "failed" | "cancelled";
+  attemptId?: string;
+  authUrl?: string;
+  expiresAt?: number | string;
+};
+
+export async function updateCursorConnection(
+  action?: "start" | "poll" | "cancel" | "disconnect",
+  attemptId?: string,
+): Promise<CursorConnection> {
+  if (!isLocalhostHost()) throw new Error("Cursor connections require the local dashboard");
+  const response = await fetch("/functions/tokentracker-cursor-connection", {
+    method: action ? "POST" : "GET",
+    headers: { Accept: "application/json", "Content-Type": "application/json", ...(await getLocalApiAuthHeaders()) },
+    ...(action ? { body: JSON.stringify({ action, attemptId }) } : {}),
+    cache: "no-store",
+  });
+  if (!response.ok) throw new Error(`Request failed with HTTP ${response.status}`);
+  return response.json();
+}
+
 export async function saveProviderApiKey(
   provider: "opencode-go" | "command-code" | "deepseek" | "zcode",
   apiKey: string,
@@ -871,6 +936,7 @@ export async function getUsageHeatmap({
   source,
   model,
   device,
+  profile,
   timeZone,
   tzOffsetMinutes,
   accessToken,
@@ -879,7 +945,7 @@ export async function getUsageHeatmap({
     return getMockUsageHeatmap({ weeks, to, weekStartsOn, seed: accessToken });
   }
   const tzParams = buildTimeZoneParams({ timeZone, tzOffsetMinutes });
-  const filterParams = buildFilterParams({ source, model, device });
+  const filterParams = buildFilterParams({ source, model, device, profile });
   return fetchLocalJson(PATHS.usageHeatmap, {
     weeks: String(weeks),
     to,

@@ -2,7 +2,7 @@
 
 # Token Tracker
 
-[English](./README.md) · [简体中文](./README.zh-CN.md) · [日本語](./README.ja.md) · **한국어** · [Deutsch](./README.de.md)
+[English](./README.md) · [简体中文](./README.zh-CN.md) · [日本語](./README.ja.md) · **한국어** · [Deutsch](./README.de.md) · [Türkçe](./README.tr.md)
 
 ### 모든 CLI에서 AI에 쓰는 비용을 정확히 파악
 
@@ -94,7 +94,7 @@ brew install xiufengsun/tokentracker/tokentracker
 - 📊 **아름다운 대시보드** — 사용 추세, 모델별 비용 분석, GitHub 스타일 활동 히트맵, 프로젝트 귀속 정보
 - 🖥️ **네이티브 데스크톱 앱** — macOS 메뉴바(위젯 포함)와 Windows 시스템 트레이. 각각 임베디드 서버와 네이티브 WebView 대시보드를 제공합니다
 - 🎨 **4종 데스크톱 위젯** — Pin Usage / Activity Heatmap / Top Models / Usage Limits를 데스크톱에 고정
-- 📈 **실시간 사용 한도** — Claude / Codex / Cursor / Gemini / Kimi / Kiro / Grok / Copilot / Antigravity / ZCode / OpenCode Go / Qoder / Qoder CN / Command Code / Ark Coding Plan / Ark Agent Plan / Devin / WorkBuddy 한도를 표시하고 로컬 provider 앱이 잠시 종료되어도 last-good 캐시 유지
+- 📈 **실시간 사용 한도** — Claude / Codex / Cursor / Gemini / Kimi / Kiro / Grok / Copilot / ZCode / OpenCode Go / Qoder / Qoder CN / Command Code / Ark Coding Plan / Ark Agent Plan / Devin / WorkBuddy 한도를 표시하고 로컬 provider 앱이 잠시 종료되어도 last-good 캐시 유지
 - 🟢 **서비스 상태 페이지** — 8개 공식 provider 상태 페이지의 운영 및 장애 상태 표시
 - 💰 **비용 엔진** — [LiteLLM](https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json)을 통해 2,200+개 모델 가격 책정 (매일 자동 갱신) + 틈새 도구 (Kiro, Cursor Composer, Kimi, CodeBuddy hy3)를 위한 수동 큐레이션 오버라이드; 24시간 디스크 캐시 + 번들된 오프라인 스냅샷으로 인터넷 없이도 정확한 USD 표시. 벤더가 공식 가격을 공개하지 않은 모델 (예: Tencent hy3-preview)은 토큰만 추적되며 벤더가 요율을 공개할 때까지 비용은 $0으로 표시됩니다.
 - 🌐 **옵션 리더보드** — 전 세계 개발자들과 비교; 컬럼을 드래그하여 관심 있는 프로바이더에 집중 (옵트인, 참여하려면 사인인 필요)
@@ -212,6 +212,7 @@ brew install xiufengsun/tokentracker/tokentracker
 | **DeepSeek Harness** | ✅ 자동 | 패시브 세션 리더 (`~/.dsh/sessions/**/session.jsonl[.zstd]`, 세션 헤더와 assistant 이벤트를 파싱하고 멀티 프레임 zstd 압축 해제를 지원) |
 | **TRAE (국제판)** | ✅ 자동 | 공유 애플리케이션 키로 TRAE / TRAE SOLO의 로컬 SQLCipher 사용량을 읽습니다. 필요하면 `TOKENTRACKER_TRAE_SQLCIPHER_KEY`로 재정의할 수 있습니다. 공급자 API 호출은 없습니다. [설정 및 제한](docs/trae.md). |
 | **TRAE Work CN** | ✅ 자동 | **명시적인 옵트인이 필요합니다: `TOKENTRACKER_TRAE_CN_USAGE=1` 을 설정하세요.** 사용량을 읽으면 로컬에 저장된 로그인 인증이 TRAE의 내부 API로 전송되므로, 켜기 전에는 아무것도 전송되지 않습니다. 켠 뒤에는: 로컬 TRAE Work CN 인증이 있을 때 실행 가능한 비백그라운드 동기화 중에 macOS의 로그인된 앱에서 session-token 사용량을 읽습니다. 내부 API는 변경될 수 있습니다 |
+| **Doubao** (豆包 데스크톱) | ✅ 한도만 | Doubao 데스크톱 앱의 로컬 로그인을 재사용합니다. Chromium 쿠키 저장소(`~/Library/Application Support/Doubao/**/Cookies`, `Doubao Safe Storage` 키체인 항목으로 잠금을 해제 — macOS에서 처음 한 번 허용을 묻습니다)를 복호화한 뒤 Doubao 자체 구독 한도 API를 호출합니다. 5시간 / 7일 / 요금제 월간 크레딧 창을 표시합니다. Doubao는 토큰 단위 회계 데이터를 전혀 공개하지 않으므로 이 프로바이더는 토큰 사용량에 기여하지 않습니다. `DOUBAO_COOKIE`(수동 쿠키, 우선) 또는 `DOUBAO_HOME`(데이터 디렉터리)으로 재정의할 수 있습니다. 자세한 내용은 [Doubao 사용 한도](docs/doubao-limits.md) 참고 |
 
 > **플러그인이나 hook을 수동으로 설치해야 하나요?** 아니요. `tokentracker` (또는 `tokentracker init`)가 첫 실행에서 모든 것을 처리합니다:
 > - **Hook 기반** 도구 (Claude Code, Codex, AStudio, Gemini, Every Code, **CodeBuddy**, **WorkBuddy**, **Grok Build**) — 도구 자체의 설정에 SessionEnd hook 또는 TOML notify 엔트리를 작성합니다.
@@ -239,7 +240,7 @@ brew install xiufengsun/tokentracker/tokentracker
 | **로컬 우선 분석** | ✅ | ✅ | ✅ |
 | **네이티브 데스크톱 앱** | ✅ macOS, Windows, Linux | ❌ | ❌ |
 | **데스크톱 위젯** | ✅ 4종 | ❌ | ❌ |
-| **레이트 제한 추적** | ✅ 18개 프로바이더 | 제한적 (Claude 블록/사용량) | 다수 프로바이더 지원 |
+| **레이트 제한 추적** | ✅ 19개 프로바이더 | 제한적 (Claude 블록/사용량) | 다수 프로바이더 지원 |
 | **터미널 분석** | 기본 CLI (`status`, `--json`) | 강력한 CLI 리포팅 | 풍부한 인터랙티브 TUI & CLI |
 | **JSON 내보내기** | ✅ | ✅ | ✅ |
 | **공개 리더보드** | 선택형 (옵트인) | ❌ | 선택형 (`submit`) |
@@ -296,7 +297,7 @@ TokenTracker는 사용량 데이터를 로컬에서 처리합니다. 프롬프�
 | `CODEX_HOME` | Codex CLI 디렉토리 오버라이드 | `~/.codex` |
 | `TOKENTRACKER_ACODE_HOME` | AStudio 디렉토리 오버라이드 | `~/.acode` |
 | `GEMINI_HOME` | Gemini CLI 디렉토리 오버라이드 | `~/.gemini` |
-| `TOKENTRACKER_T3_HOME` | Antigravity(`agy`) 프로필을 자동 검색할 T3 Code 상태 디렉터리 재정의 | `~/.t3` |
+| `TOKENTRACKER_T3_HOME` | Antigravity(`agy`) 프로필을 자동 검색할 T3 Code 상태 디렉터리 재정의. 설정하지 않으면 T3 Code 자체의 `T3CODE_HOME`을 따름 | `~/.t3` 또는 `$T3CODE_HOME` |
 
 ---
 

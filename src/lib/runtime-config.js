@@ -114,10 +114,27 @@ function resolveRuntimeConfig({ cli = {}, config = {}, env = process.env, defaul
   };
 }
 
+const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+function isBuiltinLoopbackHostname(hostname) {
+  if (typeof hostname !== "string" || /[\u0000-\u001f\u007f]/.test(hostname)) return false;
+  const raw = hostname.trim().toLowerCase();
+  if (!raw || /[\s@/?#\\]/.test(raw)) return false;
+  if (raw === "::1" || raw === "[::1]" || raw === "127.0.0.1") return true;
+  if (raw.includes(":")) return false;
+  const h = raw.endsWith(".") ? raw.slice(0, -1) : raw;
+  if (!h || h.startsWith(".") || h.endsWith(".") || h.includes("..") || h.length > 253) return false;
+  if (h === "localhost") return true;
+  if (!h.endsWith(".localhost")) return false;
+  const prefix = h.slice(0, -".localhost".length);
+  if (!prefix) return false;
+  return prefix.split(".").every((label) => DNS_LABEL_RE.test(label));
+}
+
 function normalizeInstanceBaseUrl(value) {
   try {
     const url = new URL(String(value || ""));
-    const loopback = ["localhost", "127.0.0.1", "::1", "[::1]"].includes(url.hostname);
+    const loopback = isBuiltinLoopbackHostname(url.hostname);
     if (url.username || url.password || url.search || url.hash ||
       (url.protocol !== "https:" && !(url.protocol === "http:" && loopback))) return null;
     return url.toString().replace(/\/$/, "");
@@ -155,12 +172,16 @@ function clearDeviceIdentity(config) {
   return next;
 }
 
-function resetInstanceState(trackerDir) {
+function resetInstanceState(trackerDir, { preserveUploadState = false } = {}) {
   const fs = require("node:fs");
   const path = require("node:path");
   fs.mkdirSync(trackerDir, { recursive: true });
-  fs.writeFileSync(path.join(trackerDir, "queue.state.json"), JSON.stringify({ offset: 0, updatedAt: new Date().toISOString() }), { mode: 0o600 });
-  for (const file of ["relay-cookies.json", "cloud-device-token.json", "cloud-upload-owner.json", "upload.throttle.json", "link_code_state.json"]) {
+  const files = ["relay-cookies.json", "cloud-device-token.json", "link_code_state.json"];
+  if (!preserveUploadState) {
+    fs.writeFileSync(path.join(trackerDir, "queue.state.json"), JSON.stringify({ offset: 0, updatedAt: new Date().toISOString() }), { mode: 0o600 });
+    files.push("cloud-upload-owner.json", "upload.throttle.json");
+  }
+  for (const file of files) {
     try { fs.unlinkSync(path.join(trackerDir, file)); }
     catch (error) { if (error.code !== "ENOENT") throw error; }
   }

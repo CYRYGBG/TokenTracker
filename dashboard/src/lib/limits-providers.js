@@ -22,6 +22,8 @@ export const LIMIT_PROVIDER_IDS = [
   "workbuddy",
   "workbuddyAi",
   "deepseek",
+  "muse",
+  "doubao",
   "customCredits",
 ];
 
@@ -60,6 +62,10 @@ export const LIMIT_PROVIDER_ICON_KEYS = {
   // DeepSeek (platform.deepseek.com) — the whale mark under /brand-logos/,
   // already present for the service-status card.
   deepseek: "DEEPSEEK",
+  // Muse Code (Meta AI) — official gradient Meta infinity mark under /brand-logos/.
+  muse: "MUSE",
+  // Doubao (豆包) desktop — mono 豆 glyph mark under /brand-logos/.
+  doubao: "DOUBAO",
 };
 
 export function limitProviderIconKey(id) {
@@ -110,6 +116,10 @@ export function limitProviderName(id) {
       return copy("limits.provider.customCredits");
     case "deepseek":
       return copy("limits.provider.deepseek");
+    case "muse":
+      return copy("limits.provider.muse");
+    case "doubao":
+      return copy("limits.provider.doubao");
     default:
       return String(id || "");
   }

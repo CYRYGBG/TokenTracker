@@ -1,6 +1,6 @@
 import AppKit
 
-/// Animated menu bar icon with five styles (`MenuBarIconStyle`):
+/// Animated menu bar icon with six styles (`MenuBarIconStyle`):
 /// - `clawd`  — pixel-art Clawd drawn procedurally from clawd-static-base.svg
 ///              coordinates (idle blink / syncing bounce / disconnected "?")
 /// - `cat`    — RunCat-style running cat (5 Apache-2.0 frames from
@@ -146,7 +146,8 @@ final class MenuBarAnimator {
         }
 
         switch iconStyle {
-        case .static:
+        case .static, .none:
+            // Keep a click target when no metrics are available.
             setButtonImage(fallbackIcon)
         case .clawd:
             applyClawd()

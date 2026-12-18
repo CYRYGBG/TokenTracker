@@ -393,7 +393,6 @@ internal sealed class DashboardWindow : Window
         // sleep; an in-flight native OAuth exchange is exempt from suspension.
         var env = await CoreWebView2Environment.CreateAsync(null, userDataFolder, null);
         await _webView.EnsureCoreWebView2Async(env);
-        _coreReady = true;
 
         // Now that the controller exists, explicitly set a fully transparent default
         // background. On the composition control this genuinely makes the surface
@@ -471,11 +470,22 @@ internal sealed class DashboardWindow : Window
             }
         };
 
-        // SPA route changes (history.pushState) don't raise NavigationCompleted; this
-        // does, so we can observe the callback page's client-side redirect to /dashboard.
+        // Dismissing a failed sign-in leaves the callback via React Router, without
+        // authCompleted or NavigationCompleted. Let hidden windows sleep again.
+        var onAuthCallback = false;
         core.HistoryChanged += (_, _) =>
         {
-            try { Log($"history changed uriPresent={!string.IsNullOrEmpty(_webView.CoreWebView2.Source)} uriLen={_webView.CoreWebView2.Source?.Length ?? 0}"); } catch { }
+            try
+            {
+                if (!ReferenceEquals(core, _webView.CoreWebView2)) return;
+                var source = core.Source;
+                Log($"history changed uriPresent={!string.IsNullOrEmpty(source)} uriLen={source?.Length ?? 0}");
+                if (!Uri.TryCreate(source, UriKind.Absolute, out var uri)) return;
+                var wasOnCallback = onAuthCallback;
+                onAuthCallback = uri.AbsolutePath == "/auth/callback";
+                if (wasOnCallback && !onAuthCallback) CompleteNativeOAuth();
+            }
+            catch { /* window closed during navigation */ }
         };
 
         // The injected script posts setting changes, and the injected title bar
@@ -489,9 +499,8 @@ internal sealed class DashboardWindow : Window
             // OAuth: the injected nativeOAuth shim posts {type:"oauth",url} with the
             // provider authorize URL. Open it in the system browser (where the user has
             // saved Google/GitHub sessions, and where Google permits OAuth — embedded
-            // webviews are blocked). The browser redirects back to the whitelisted
-            // 127.0.0.1:17680/auth/callback, whose page deep-links the code to us via the
-            // tokentracker:// scheme. Mirrors the macOS nativeOAuth handler.
+            // webviews are blocked). The tokentracker:// deep link returns the code
+            // to this WebView, where the PKCE verifier is stored.
             if (msg.Length > 0 && msg[0] == '{')
             {
                 try
@@ -613,6 +622,11 @@ internal sealed class DashboardWindow : Window
             }
         };
 
+        // The callback module checks for the bridge as soon as it loads. At
+        // document start even documentElement can be null, so register the
+        // bridge independently of the theme and storage setup below.
+        await core.AddScriptToExecuteOnDocumentCreatedAsync(NativeOAuthScript);
+
         // Before first paint (document-start, ahead of the page's own scripts):
         //  1. Default to the dark theme so the window opens dark like the macOS app; a
         //     user's choice in Settings still wins (we only set it when unset).
@@ -622,6 +636,7 @@ internal sealed class DashboardWindow : Window
         await core.AddScriptToExecuteOnDocumentCreatedAsync(
             "window.__TOKENTRACKER_CLOUD_EXPORT__=true;" +
             "window.__TOKENTRACKER_LOCAL_EXPORT__=true;" +
+            "window.__TOKENTRACKER_NATIVE_APPEARANCE__=true;" +
             "try{if(!localStorage.getItem('tokentracker-theme')){" +
             "localStorage.setItem('tokentracker-theme','dark');" +
             "document.documentElement.classList.add('dark');}" +
@@ -643,11 +658,24 @@ internal sealed class DashboardWindow : Window
             "try{window.chrome.webview.postMessage(JSON.stringify({type:'nativeSetting',key:k,value:v}));}catch(e){}}};" +
             "}catch(e){}");
 
-        // ?app=1 → dashboard renders in native-app layout (Clawd companion, native
-        // component treatment, transparent root + 28px drag strip), matching macOS.
-        NavigateWhenServerReady("/?app=1");
+        _coreReady = true;
+        NavigateWhenServerReady(_pendingPathAndQuery);
         UpdateWebViewActivity();
     }
+
+    private const string NativeOAuthScript = """
+        (() => {
+            window.webkit ??= {};
+            const handlers = window.webkit.messageHandlers ??= {};
+            if (handlers.nativeOAuth) return true;
+            handlers.nativeOAuth = {
+                postMessage(url) {
+                    window.chrome.webview.postMessage(JSON.stringify({type: "oauth", url}));
+                }
+            };
+            return false;
+        })()
+        """;
 
     private void UpdateWebViewActivity() =>
         _activity?.Update(IsVisible && WindowState != WindowState.Minimized, _oauthInFlight);
@@ -699,7 +727,6 @@ internal sealed class DashboardWindow : Window
             Log("recovering WebView2 after process failure");
             ReplaceWebViewControl();
             await InitializeWebViewAsync();
-            NavigateWhenServerReady(_pendingPathAndQuery);
             Log("WebView2 recovery completed");
         }
         catch (Exception ex)
@@ -737,6 +764,9 @@ internal sealed class DashboardWindow : Window
     {
         _pendingPathAndQuery = pathAndQuery;
         if (!_coreReady || _server.Status != ServerManager.ServerStatus.Running) return;
+        // Recovery must never replay a one-time code or retain it as the home page.
+        if (pathAndQuery.StartsWith("/auth/callback?", StringComparison.Ordinal))
+            _pendingPathAndQuery = "/?app=1";
         _webView.CoreWebView2.Navigate(_server.BaseUrl + pathAndQuery);
     }
 
@@ -759,7 +789,7 @@ internal sealed class DashboardWindow : Window
         // The frosted tint lives only on the body's ::before overlay at low alpha, so
         // the window's DWM acrylic shows through. Solid cards keep their own bg.
         var css = """
-            ::-webkit-scrollbar{display:none!important}
+            :not(.tt-visible-scrollbar)::-webkit-scrollbar{display:none!important}
             *{-webkit-user-select:none;user-select:none}
             input,textarea{-webkit-user-select:text;user-select:text}
 
@@ -1022,11 +1052,9 @@ internal sealed class DashboardWindow : Window
     }
 
     /// <summary>
-    /// Finish an OAuth sign-in: load the callback page in this WebView so the InsForge
-    /// SDK exchanges the code using the PKCE verifier already in this WebView's storage
-    /// (the same context that started the flow), then hard-reload the dashboard root so
-    /// the freshly-relayed session is picked up. Mirrors macOS
-    /// <c>handleAuthCallback</c> + <c>handleAuthDone</c>.
+    /// Return to the WebView holding the PKCE verifier. NativeAuthCallbackPage
+    /// posts authCompleted and routes to the dashboard once signed in, or shows
+    /// the failure. A timed reload can cancel the exchange before it even starts.
     /// </summary>
     public void HandleAuthCallback(string code)
     {
@@ -1035,25 +1063,6 @@ internal sealed class DashboardWindow : Window
 
         var encoded = Uri.EscapeDataString(code);
         NavigateWhenServerReady($"/auth/callback?insforge_code={encoded}&app=1");
-
-        // The callback page exchanges the code → the local server captures the
-        // insforge_refresh_token cookie (the relay). In-page the React auth context
-        // does NOT reliably flip to signed-in here on Windows (confirmed: the UI stays
-        // logged-out, yet a *restart* shows signed-in — proving the session is fully
-        // persisted server-side). So once the exchange has had time to land, reload
-        // /?app=1: a fresh load reads the relayed session and renders signed-in, exactly
-        // like the working restart. Mirrors macOS handleAuthDone()'s reload.
-        _ = Dispatcher.BeginInvoke(async () =>
-        {
-            await Task.Delay(2000);
-            try
-            {
-                var path = await _webView.CoreWebView2.ExecuteScriptAsync("location.pathname");
-                Log($"post-callback pathPresent={!string.IsNullOrEmpty(path)} pathLen={path?.Length ?? 0}; reloading dashboard");
-            }
-            catch { /* window closed / page navigating */ }
-            NavigateWhenServerReady("/?app=1");
-        });
     }
 
     public void HandleBillingReturn(Guid order)

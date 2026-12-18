@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest";
 import { getCopyLocale, setCopyLocale } from "./copy";
 import { ZH_CN_LOCALE } from "./locale";
 import {
+  agentActivityLabel,
   formatCompactTokens,
   buildPetLimitSummary,
   buildPetLimitSummaries,
   buildQuipPool,
   formatPetLimitSummary,
+  normalizePetLocale,
   petLabels,
 } from "./pet-quips.js";
 
@@ -140,6 +142,31 @@ describe("desktop pet limit dialogue", () => {
     }
   });
 
+  it("surfaces Doubao credit windows with localized labels", () => {
+    const prevLocale = getCopyLocale();
+    try {
+      setCopyLocale(ZH_CN_LOCALE);
+      const limits = {
+        doubao: {
+          configured: true,
+          error: null,
+          primary_window: { used_percent: 70, reset_at: "2099-01-01T00:00:00Z" },
+          secondary_window: { used_percent: 20, reset_at: "2099-01-02T00:00:00Z" },
+          tertiary_window: { used_percent: 5, reset_at: "2099-02-01T00:00:00Z" },
+        },
+      };
+
+      const readings = buildPetLimitSummaries(limits);
+      expect(readings.map(({ provider, window }) => `${provider} ${window}`)).toEqual([
+        "Doubao 5h",
+        "Doubao 7d",
+        "Doubao 每月",
+      ]);
+    } finally {
+      setCopyLocale(prevLocale);
+    }
+  });
+
   it("adds the limit line to the tap conversation without replacing token quips", () => {
     const pool = buildQuipPool("en", {
       tokens: 1200,
@@ -175,5 +202,23 @@ describe("formatCompactTokens unit system", () => {
     const pool = buildQuipPool("en", { last7dTokens: 123_456_789, unitSystem: "chinese" });
     expect(pool.some((line) => line.includes("1.2亿"))).toBe(true);
     expect(pool.some((line) => line.includes("123.5M"))).toBe(false);
+  });
+});
+
+describe("French pet copy", () => {
+  it("speaks French for fr locales", () => {
+    expect(normalizePetLocale("fr-FR")).toBe("fr");
+    expect(petLabels("fr").today).toBe("Aujourd'hui");
+    expect(buildQuipPool("fr", { tokens: 0 }).some((line) => line.includes("tokens"))).toBe(true);
+  });
+});
+
+describe("agent activity bubble", () => {
+  it("names the kind of tool a working agent uses, never more", () => {
+    expect(agentActivityLabel("en", { activeSessions: 0, latestTool: "Bash" })).toBeNull();
+    expect(agentActivityLabel("en", { activeSessions: 1, latestTool: null })).toBe("Claude is thinking…");
+    expect(agentActivityLabel("en", { activeSessions: 1, latestTool: "Edit" })).toBe("Writing code ✍️");
+    expect(agentActivityLabel("en", { activeSessions: 2, latestTool: "mcp" })).toBe("×2 · Using a tool 🔧");
+    expect(agentActivityLabel("en", { activeSessions: 2, latestTool: "Bash", waitingSessions: 1 })).toBe("Claude is waiting for you 👋");
   });
 });

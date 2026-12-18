@@ -18,11 +18,13 @@ const {
 } = require("./source-metadata");
 const { getOrCreateMachineId, computeStableMachineId } = require("./machine-id");
 const { negotiateEncoding } = require("./accept-encoding");
+const { isSupersededHourlySnapshot } = require("./upload-queue");
 const { createLocalUsageTransfer, MAX_BYTES: LOCAL_USAGE_MAX_BYTES } = require("./local-usage-transfer");
 
 // Local sync children own their lifetime (#1055): the endpoint answers
 // immediately and the child holds the sync lock until the whole scan finishes,
 // so killing it on a wait window would discard uncommitted cursors forever.
+const { filterRowsByProfile } = require("./profile-source");
 const TRACKER_BIN = path.resolve(__dirname, "../../bin/tracker.js");
 const MAX_DEVICE_NAME_LENGTH = 128;
 
@@ -246,11 +248,15 @@ async function readProjectUsageContext(qp, url) {
     if (!day) return false;
     return (!from || day >= from) && (!to || day <= to);
   };
+  // time_window (#1073): narrow rows to the half-hour window alongside the
+  // day range. localTimeFilter reads row.hour_start directly.
+  const inWindow = url.searchParams?.has("time_window") ? localTimeFilter(url) : null;
   const projectQueuePath = path.join(path.dirname(qp), "project.queue.jsonl");
   const projectRows = (await require("./fork-view").projects(path.dirname(qp), url)).filter(
     (row) => row.project_key !== CLAUDE_MEM_OBSERVER_PROJECT_KEY,
   );
-  return { from, to, timeZoneContext, hasRange, dayInRange, projectRows };
+  const filteredProjectRows = typeof inWindow === "function" ? projectRows.filter(inWindow) : projectRows;
+  return { from, to, timeZoneContext, hasRange, dayInRange, projectRows: filteredProjectRows };
 }
 
 // The entry aggregation shared by the project-usage-summary endpoint and the
@@ -401,7 +407,10 @@ function normalizeQueueRow(row) {
 const readQueueData = createAsyncQueueReader({
   label: "readQueueData",
   parseRow(row) {
-    if (row?.kind === "account_session_state" || row?.kind === "account_sync_watermark") return null;
+    if (isSupersededHourlySnapshot(row)) {
+      delete row.kind;
+      delete row.superseded_hourly;
+    } else if (row?.kind === "account_session_state" || row?.kind === "account_sync_watermark") return null;
     return {
       key: `${row.source || ""}|${row.model || ""}|${row.hour_start || ""}`,
       row: normalizeQueueRow(row),
@@ -785,6 +794,29 @@ function formatPartsDayKey(parts) {
   return `${parts.year}-${String(parts.month).padStart(2, "0")}-${String(parts.day).padStart(2, "0")}`;
 }
 
+// Compare local wall-clock labels. This keeps both occurrences of a repeated
+// DST hour and handles fractional offsets without inventing sub-bucket usage.
+function localTimeFilter(url) {
+  const raw = url.searchParams.get("time_window");
+  if (!raw) return null;
+  const [start, end, ...rest] = raw.split("/");
+  const valid = (value, allowMidnight) => {
+    if (!/^\d{4}-\d{2}-\d{2}T(?:(?:[01]\d|2[0-3]):(?:00|30)|24:00)$/.test(value)) return false;
+    if (!allowMidnight && value.endsWith("T24:00")) return false;
+    const date = value.slice(0, 10);
+    const ms = Date.parse(date + "T00:00:00Z");
+    return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === date;
+  };
+  if (rest.length || !valid(start, false) || !valid(end, true) || start >= end) return false;
+  const zone = getTimeZoneContext(url);
+  return row => {
+    const parts = getZonedParts(row.hour_start, zone);
+    if (!parts) return false;
+    const time = formatPartsDayKey(parts) + "T" + String(parts.hour).padStart(2, "0") + ":" + String(parts.minute).padStart(2, "0");
+    return time >= start && time < end;
+  };
+}
+
 async function aggregateHourlyByDay(rows, dayKey, timeZoneContext) {
   const byHour = new Map();
   let processed = 0;
@@ -831,6 +863,19 @@ async function aggregateHourlyByDay(rows, dayKey, timeZoneContext) {
 // Sync helper
 // ---------------------------------------------------------------------------
 
+
+// Only send stable, allowlisted codes to native UI. Match before trimming
+// stderr: a later provider warning can push the first one out of the tail.
+function localSyncWarnings(stderr) {
+  const text = String(stderr || "");
+  const notices = [];
+  if (/^Qoder(?: CN)? \(new\) sync: \d+ session paths? could not be read\b/m.test(text)) {
+    notices.push("qoder_unreadable");
+  }
+  if (/^Cursor sync: /m.test(text)) notices.push("cursor_export_failed");
+  return notices;
+}
+
 function trimOutput(value, max = 4000) {
   const t = String(value || "");
   return t.length <= max ? t : t.slice(t.length - max);
@@ -849,19 +894,115 @@ function parseCookieHeader(value) {
   return out;
 }
 
-function isLoopbackHostname(hostname) {
-  return hostname === "127.0.0.1" || hostname === "localhost" || hostname === "::1" || hostname === "[::1]";
+const LOCAL_HOST_DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const PRODUCTION_HOSTNAMES = new Set(["tokentracker.cc", "www.tokentracker.cc"]);
+
+function normalizeHostToken(hostname) {
+  if (typeof hostname !== "string") return null;
+  if (/[\u0000-\u001f\u007f]/.test(hostname)) return null;
+  const raw = hostname.trim().toLowerCase();
+  if (!raw || /[\s@/?#\\]/.test(raw)) return null;
+  if (raw === "::1" || raw === "[::1]") return "::1";
+  if (raw.includes(":")) return null;
+  const h = raw.endsWith(".") ? raw.slice(0, -1) : raw;
+  if (!h || h.startsWith(".") || h.endsWith(".") || h.includes("..") || h.length > 253) return null;
+  return h;
 }
 
-function hasAllowedLoopbackOrigin(headers = {}) {
-  const candidates = [headers.origin, headers.referer];
+function isBuiltinLoopbackHostname(hostname) {
+  const h = normalizeHostToken(hostname);
+  if (!h) return false;
+  if (h === "127.0.0.1" || h === "::1" || h === "localhost") return true;
+  if (!h.endsWith(".localhost")) return false;
+  const prefix = h.slice(0, -".localhost".length);
+  if (!prefix) return false;
+  return prefix.split(".").every((label) => LOCAL_HOST_DNS_LABEL_RE.test(label));
+}
+
+function normalizeLocalHostAlias(value) {
+  const h = normalizeHostToken(value);
+  if (!h) return null;
+  if (PRODUCTION_HOSTNAMES.has(h)) return null;
+  if (/^\d+(?:\.\d+){3}$/.test(h) && h !== "127.0.0.1") return null;
+  if (h === "::1") return "::1";
+  if (!h.split(".").every((label) => LOCAL_HOST_DNS_LABEL_RE.test(label))) return null;
+  return h;
+}
+
+function parseLocalHosts(input) {
+  let items;
+  if (typeof input === "string") {
+    items = input.split(",");
+  } else if (Array.isArray(input)) {
+    items = input;
+  } else {
+    return [];
+  }
+  const seen = new Set();
+  const out = [];
+  for (const item of items) {
+    const normalized = normalizeLocalHostAlias(item);
+    if (!normalized || seen.has(normalized)) continue;
+    seen.add(normalized);
+    out.push(normalized);
+  }
+  return out;
+}
+
+function isLoopbackHostname(hostname, { localHosts = [] } = {}) {
+  const h = normalizeHostToken(hostname);
+  if (!h) return false;
+  if (isBuiltinLoopbackHostname(h)) return true;
+  return parseLocalHosts(localHosts).includes(h);
+}
+
+function hasAllowedLoopbackOrigin(headers = {}, { localHosts = [] } = {}) {
+  const h = headers && typeof headers === "object" ? headers : {};
+  const candidates = [h.origin, h.Origin, h.referer, h.Referer];
   for (const raw of candidates) {
-    if (raw == null || raw === "") continue;
+    if (raw === undefined || raw === null) continue;
+    if (typeof raw !== "string" || !raw.trim() || /[\u0000-\u001f\u007f]/.test(raw)) return false;
     try {
-      const url = new URL(String(raw));
-      if (url.protocol !== "http:" || !isLoopbackHostname(url.hostname)) return false;
+      const url = new URL(raw);
+      if (url.protocol !== "http:" || url.username || url.password) return false;
+      if (!isLoopbackHostname(url.hostname, { localHosts })) return false;
     } catch (_e) {
       return false;
+    }
+  }
+  return true;
+}
+
+function isAllowedHostToken(rawHost, { localHosts = [] } = {}) {
+  if (typeof rawHost !== "string" || !rawHost) return false;
+  if (/[\s@/?#\\]/.test(rawHost) || /[\u0000-\u001f\u007f]/.test(rawHost)) return false;
+  try {
+    const parsed = new URL(`http://${rawHost}`);
+    if (parsed.username || parsed.password || parsed.pathname !== "/" || parsed.search || parsed.hash) {
+      return false;
+    }
+    return isLoopbackHostname(parsed.hostname, { localHosts });
+  } catch (_e) {
+    return false;
+  }
+}
+
+function isAllowedHostHeader(headers = {}, { localHosts = [] } = {}) {
+  const h = headers && typeof headers === "object" ? headers : {};
+  const hostCandidates = [h.host, h.Host];
+  for (const rawHost of hostCandidates) {
+    if (rawHost === undefined || rawHost === null) continue;
+    if (!isAllowedHostToken(rawHost, { localHosts })) return false;
+  }
+  const forwardedCandidates = [h["x-forwarded-host"], h["X-Forwarded-Host"]];
+  for (const rawForwarded of forwardedCandidates) {
+    if (rawForwarded === undefined || rawForwarded === null) continue;
+    if (typeof rawForwarded !== "string" || !rawForwarded || /[\u0000-\u001f\u007f]/.test(rawForwarded)) {
+      return false;
+    }
+    const tokens = rawForwarded.split(",");
+    for (const token of tokens) {
+      if (!isAllowedHostToken(token.trim(), { localHosts })) return false;
     }
   }
   return true;
@@ -940,6 +1081,11 @@ function runSyncCommand(extraEnv = {}, opts = {}) {
     child.on("close", (code) => {
       const r = { code: code ?? 1, stdout: trimOutput(stdout), stderr: trimOutput(stderr) };
       if (code === 0) {
+        // Lock contention exits zero without inspecting any provider.
+        // A skipped scan is not evidence that an earlier error has cleared.
+        if (/^Sync skipped: (?:lock_busy|lock_debris)\b/m.test(stderr)) r.sync_skipped = true;
+        const warnings = localSyncWarnings(stderr);
+        if (warnings.length) r.sync_warnings = warnings;
         finish(resolve, r);
         return;
       }
@@ -1157,7 +1303,7 @@ function buildProxyHeaders(headers) {
 // Shared by the individual usage endpoints and the /api/fork/report
 // aggregate: one implementation so a single report request produces exactly
 // the payloads the six separate endpoints would have produced.
-function buildUsageSummaryPayload({ allDaily, from, to, scope, excludedSources, timeZoneContext, dataRevision = null }) {
+function buildUsageSummaryPayload({ allDaily, rollingDaily = null, from, to, scope, excludedSources, timeZoneContext, dataRevision = null }) {
   const daily = allDaily.filter((d) => d.day >= from && d.day <= to);
   const totals = daily.reduce(
     (acc, r) => {
@@ -1200,8 +1346,18 @@ function buildUsageSummaryPayload({ allDaily, from, to, scope, excludedSources, 
       return a;
     }, { billable_total_tokens: 0, conversation_count: 0 });
 
-  const l7 = collectDays(7);
-  const l30 = collectDays(30);
+  const rollingBase = rollingDaily || allDaily;
+  const collectRollingDays = (n) => {
+    const out = [];
+    for (let i = n - 1; i >= 0; i--) {
+      const ds = shiftDay(todayStr, -i);
+      const dd = rollingBase.find((x) => x.day === ds);
+      if (dd) out.push(dd);
+    }
+    return out;
+  };
+  const l7 = collectRollingDays(7);
+  const l30 = collectRollingDays(30);
   const l7t = sumDays(l7);
   const l30t = sumDays(l30);
   const l7fromStr = shiftDay(todayStr, -6);
@@ -1292,12 +1448,37 @@ async function buildModelBreakdownPayload({ rows, from, to, timeZoneContext, sco
 // Main handler factory
 // ---------------------------------------------------------------------------
 
-function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir: isolatedTrackerDataDir = null, syncContext = null, credentialPlatform = process.platform }) {
+function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir: isolatedTrackerDataDir = null, syncContext = null, credentialPlatform = process.platform, localHosts = null }) {
+  // Avatar proxy state (ported from upstream terminal)
+  const avatarProxyCache = new Map();
+  const AVATAR_PROXY_TTL_MS = 60 * 60 * 1000; // 1h
+  const AVATAR_PROXY_MAX_ENTRIES = 64;
   const qp = queuePath || resolveQueuePath();
+  const hasExplicitLocalHosts = localHosts !== null && localHosts !== undefined;
+  const explicitLocalHosts = hasExplicitLocalHosts ? parseLocalHosts(localHosts) : null;
+  function getEffectiveLocalHostsSafe() {
+    if (hasExplicitLocalHosts) return explicitLocalHosts;
+    const envLocalHosts = process.env.TOKENTRACKER_LOCAL_HOSTS;
+    if (typeof envLocalHosts === "string" && envLocalHosts.trim().length > 0) {
+      return parseLocalHosts(envLocalHosts);
+    }
+    try {
+      const raw = fs.readFileSync(runtimeConfigPath, "utf8");
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parseLocalHosts(parsed.localHosts);
+      }
+    } catch {
+      /* missing or malformed config.json fails closed to [] */
+    }
+    return [];
+  }
   const localUsage = createLocalUsageTransfer({ queuePath: qp, normalizeRow: normalizeQueueRow,
     identity: () => ({ id: getOrCreateMachineId(qp), name: getSystemDeviceName(), platform: process.platform }) });
   async function scopedQueueRows(queuePath, url) {
     const scope = getRequestedUsageScope(url);
+    // time_window 已在 handler 入口校验（false → 400），这里只做行过滤。
+    const inWindow = url.searchParams?.has("time_window") ? localTimeFilter(url) : null;
     // Decide the read path BEFORE touching the queue: the personal fork view
     // reads and merges the queue itself, so the async reader must not load
     // the same file a second time.
@@ -1326,7 +1507,13 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         requested === 'all' ? await localUsage.view(ownRows, '') : ownRows;
     }
     if (personal) allRows = await require("./fork-costs").capture(trackerDataDir,allRows);
-    return { scope, allRows, rows: filterRowsByUsageScope(allRows, scope), excludedSources: listExcludedSources(allRows, scope), dataRevision };
+    // ?profile=claude@work (or ?profile=claude for the native ~/.claude)
+    // narrows every usage endpoint to that one source (#1137).
+    const profileParam = url.searchParams.get("profile") || "";
+    const profileRows = profileParam ? filterRowsByProfile(allRows, profileParam) : allRows;
+    const unfiltered = filterRowsByUsageScope(profileRows, scope);
+    const rows = typeof inWindow === "function" ? unfiltered.filter((row) => inWindow(row)) : unfiltered;
+    return { scope, allRows: profileRows, rows, rollingRows: unfiltered, excludedSources: listExcludedSources(profileRows, scope), dataRevision };
   }
   // Personal fork only. Outside it no read is stamped and this publishes
   // nothing, so a client that polls it keeps its own timer cadence there.
@@ -1339,7 +1526,10 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
 
   const localAuthToken = crypto.randomBytes(24).toString("hex");
   const trackerDataDir = isolatedTrackerDataDir || path.dirname(qp);
+  const { createLimitProfiles, ProfileError } = require("./limit-profiles");
+  const limitProfiles = createLimitProfiles({ trackerDir: trackerDataDir });
   const runtimeConfigPath = path.join(path.dirname(qp), "config.json");
+  const withConfigLock = (task) => require("./fs").withJsonFileLock(runtimeConfigPath, task);
 
   // Local-only runtime view: config.json next to the queue still carries the
   // local fields (debug, httpTimeoutMs, proxy, telemetry, machineId, ...).
@@ -1364,7 +1554,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       ? headerToken.trim()
       : cookieToken || "";
     if (!token || token !== localAuthToken) return false;
-    return hasAllowedLoopbackOrigin(req?.headers || {});
+    return hasAllowedLoopbackOrigin(req?.headers || {}, { localHosts: getEffectiveLocalHostsSafe() });
   }
 
   // --- WebDAV fork sync (docs/fork/SYNC_DESIGN.md) --------------------------
@@ -1433,8 +1623,13 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     };
   }
 
-  return async function handleLocalApi(req, res, url) {
+  const handleLocalApi = async function handleLocalApi(req, res, url) {
     const p = url.pathname;
+    const inWindow = url.searchParams?.has("time_window") ? localTimeFilter(url) : null;
+    if (inWindow === false || (inWindow && url.searchParams.get("account") === "1")) {
+      json(res, { code: "invalid_time_window" }, 400);
+      return true;
+    }
     if (p.startsWith('/proxy/ipcheck') || /^\/(api\/pets|functions\/tokentracker-(?:pets|skills|achievements|quality-per-dollar))/.test(p)) { json(res,{error:'Not Found'},404); return true; }
     if (p.startsWith('/api/fork/')) {
       if (!isAuthorizedLocalMutation(req)) {json(res,{code:'unauthorized'},401);return true;}
@@ -1682,7 +1877,11 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
           const from = url.searchParams.get("from") || "";
           const to = url.searchParams.get("to") || "";
           const context = getTimeZoneContext(url);
-          const inRange = (row) => { const day = rowDayKey(row, context); return day && (!from || day >= from) && (!to || day <= to); };
+          const inRange = (row) => {
+            if (inWindow && !inWindow(row)) return false;
+            const day = rowDayKey(row, context);
+            return day && (!from || day >= from) && (!to || day <= to);
+          };
           json(res, await localUsage.devices(await readQueueData(qp), inRange));
         } else if (req.method === "POST") {
           const body = JSON.parse((await readBodyLimited(req, LOCAL_USAGE_MAX_BYTES + 4096)).toString("utf8"));
@@ -1705,7 +1904,9 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       if (String(req.method).toUpperCase() !== "GET") { json(res, { error: "Method Not Allowed" }, 405); return true; }
       // Cloud descriptor is permanently empty in this fork: the local
       // dashboard still loads this script, but there is no backend to point at.
-      const descriptor = { baseUrl: null, anonKey: null, dashboardUrl: null, configurationError: null };
+      const effectiveLocalHosts = getEffectiveLocalHostsSafe();
+      const descriptor = { baseUrl: null, anonKey: null, dashboardUrl: null, configurationError: null,
+        ...(effectiveLocalHosts.length > 0 ? { localHosts: effectiveLocalHosts } : {}) };
       const value = JSON.stringify(descriptor).replace(/</g, "\\u003c").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
       res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
       res.end(`window.__TOKENTRACKER_RUNTIME_CONFIG__=${value};`);
@@ -1749,7 +1950,12 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
         "X-Content-Type-Options": "nosniff",
       });
       if (method === "HEAD") res.end();
-      else fs.createReadStream(pet.spritesheetPath).pipe(res);
+      else {
+        // An unhandled "error" event on the source stream would crash the process.
+        const stream = fs.createReadStream(pet.spritesheetPath);
+        stream.on("error", (error) => res.destroy(error));
+        stream.pipe(res);
+      }
       return true;
     }
 
@@ -1869,6 +2075,111 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       return true;
     }
 
+    // --- avatar proxy: fetch third-party avatars server-side ---
+    // Why: WKWebView in TokenTrackerBar fails to load some users' Google /
+    // GitHub avatars directly (network-stack / proxy / TLS quirks vary by
+    // environment), even when the same URL renders fine in Safari. Proxying
+    // through Node's fetch — which honors system proxy + cookies-of-none —
+    // produces a same-origin <img> the WKWebView always accepts.
+    // Lock-down: GET only; host allowlist of well-known avatar CDNs (no open
+    // proxy); strip cookies/auth; small in-memory cache.
+    if (p === "/api/avatar-proxy") {
+      const method = String(req.method || "GET").toUpperCase();
+      if (method !== "GET" && method !== "HEAD") {
+        json(res, { error: "Method Not Allowed" }, 405);
+        return true;
+      }
+      const target = url.searchParams.get("url");
+      if (!target) {
+        json(res, { error: "Missing url" }, 400);
+        return true;
+      }
+      let parsed;
+      try {
+        parsed = new URL(target);
+      } catch {
+        json(res, { error: "Invalid url" }, 400);
+        return true;
+      }
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+        json(res, { error: "Only http(s) allowed" }, 400);
+        return true;
+      }
+      const AVATAR_HOST_ALLOWLIST = [
+        "lh3.googleusercontent.com",
+        "lh4.googleusercontent.com",
+        "lh5.googleusercontent.com",
+        "lh6.googleusercontent.com",
+        "avatars.githubusercontent.com",
+        "secure.gravatar.com",
+        "www.gravatar.com",
+        "gravatar.com",
+        "cdn.discordapp.com",
+        "pbs.twimg.com",
+        "abs.twimg.com",
+        "api.dicebear.com",
+      ];
+      const hostOk = AVATAR_HOST_ALLOWLIST.some(
+        (h) => parsed.hostname === h || parsed.hostname.endsWith(`.${h}`),
+      );
+      if (!hostOk) {
+        json(res, { error: "Host not allowed" }, 403);
+        return true;
+      }
+
+      const cacheKey = parsed.toString();
+      const now = Date.now();
+      const cached = avatarProxyCache.get(cacheKey);
+      if (cached && now - cached.fetchedAt < AVATAR_PROXY_TTL_MS) {
+        res.writeHead(200, {
+          "Content-Type": cached.contentType,
+          "Cache-Control": "public, max-age=3600",
+          "X-Avatar-Cache": "HIT",
+        });
+        res.end(method === "HEAD" ? undefined : cached.body);
+        return true;
+      }
+
+      try {
+        const upstream = await fetch(cacheKey, {
+          method,
+          redirect: "follow",
+          headers: {
+            accept: req.headers["accept"] || "image/*",
+            "accept-language": req.headers["accept-language"] || "en",
+            "user-agent": "TokenTracker/AvatarProxy (https://www.tokentracker.cc)",
+          },
+        });
+        if (!upstream.ok) {
+          json(res, { error: `Upstream ${upstream.status}` }, upstream.status);
+          return true;
+        }
+        const contentType = upstream.headers.get("content-type") || "image/png";
+        if (!contentType.toLowerCase().startsWith("image/")) {
+          json(res, { error: "Not an image" }, 415);
+          return true;
+        }
+        const body = Buffer.from(await upstream.arrayBuffer());
+        if (body.length <= AVATAR_PROXY_MAX_BYTES) {
+          // Simple LRU: drop oldest if over capacity.
+          if (avatarProxyCache.size >= AVATAR_PROXY_MAX_ENTRIES) {
+            const oldestKey = avatarProxyCache.keys().next().value;
+            if (oldestKey) avatarProxyCache.delete(oldestKey);
+          }
+          avatarProxyCache.set(cacheKey, { body, contentType, fetchedAt: now });
+        }
+        res.writeHead(200, {
+          "Content-Type": contentType,
+          "Cache-Control": "public, max-age=3600",
+          "X-Avatar-Cache": "MISS",
+        });
+        res.end(method === "HEAD" ? undefined : body);
+      } catch (e) {
+        json(res, { error: `Avatar proxy error: ${e?.message || e}` }, 502);
+      }
+      return true;
+    }
+
     // --- local-sync (POST, local-only) ---
     // Dashboard "Sync Now" / background-refresh trigger. This fork removed the
     // cloud upload path, so the endpoint only kicks a LOCAL `tracker sync
@@ -1936,9 +2247,11 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       const from = url.searchParams.get("from") || "";
       const to = url.searchParams.get("to") || "";
       const timeZoneContext = getTimeZoneContext(url);
-      const { rows, scope, excludedSources, dataRevision } = await scopedQueueRows(qp, url);
-      const allDaily = await aggregateByDay(rows, timeZoneContext);
-      json(res, buildUsageSummaryPayload({ allDaily, from, to, scope, excludedSources, timeZoneContext, dataRevision }));
+      const { rows, rollingRows, scope, excludedSources, dataRevision } = await scopedQueueRows(qp, url);
+      const rollingBase = rollingRows || rows;
+      const allDailyRolling = await aggregateByDay(rollingBase, timeZoneContext);
+      const allDaily = rollingBase === rows ? allDailyRolling : await aggregateByDay(rows, timeZoneContext);
+      json(res, buildUsageSummaryPayload({ allDaily, rollingDaily: allDailyRolling, from, to, scope, excludedSources, timeZoneContext, dataRevision }));
       return true;
     }
 
@@ -1992,6 +2305,8 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       const from = url.searchParams.get("from") || "";
       const to = url.searchParams.get("to") || "";
       const refresh = ["1", "true"].includes(url.searchParams.get("refresh"));
+      const awaitInflight = ["1", "true"].includes(url.searchParams.get("await_inflight"));
+      const wantsCsv = url.searchParams.get("format") === "csv";
       try {
         const { buildSessionAnalytics, summarizeSessions, sessionsToCsv } = require("./session-analytics");
         const sessions = await require("./fork-view").sessions(trackerDataDir, url, {home: syncContext?.home});
@@ -2006,7 +2321,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
           res.end(content);
           return true;
         }
-        json(res, { from, to, ...result });
+        json(res, { from, to, ...result, ...(swrFlags || {}) });
       } catch (error) {
         json(res, { available: false, error: error?.message || "Session analytics failed" }, 500);
       }
@@ -2022,6 +2337,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       const from = url.searchParams.get("from") || "";
       const to = url.searchParams.get("to") || "";
       const refresh = ["1", "true"].includes(url.searchParams.get("refresh"));
+      const awaitInflight = ["1", "true"].includes(url.searchParams.get("await_inflight"));
       const limitParam = parseInt(url.searchParams.get("limit") || "0", 10);
       const limit = Number.isFinite(limitParam) && limitParam > 0 ? Math.min(limitParam, 2000) : 0;
       const includeBuckets = !["0", "false"].includes(String(url.searchParams.get("include_buckets") || "").toLowerCase());
@@ -2234,6 +2550,36 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       return true;
     }
 
+    if (p === "/functions/tokentracker-limit-profiles") {
+      if (!isAuthorizedLocalMutation(req) || req.headers["sec-fetch-site"] === "cross-site") {
+        json(res, { code: "unauthorized" }, 401);
+        return true;
+      }
+      try {
+        const profiles = () => ({
+          profiles: limitProfiles.list(),
+          traeCnEnabled: require("./trae-cn-config").isTraeCnUsageEnabled(process.env),
+        });
+        if (req.method === "GET") json(res, profiles());
+        else if (req.method === "POST") {
+          const input = await readJsonBody(req).catch(() => null);
+          if (input?.action === "refresh") {
+            const result = input.id === "trae-cn"
+              ? await require("./trae-cn-limits").fetchTraeCnLimits()
+              : await limitProfiles.refresh(input.id, input.force === true);
+            json(res, result);
+          } else if (["add", "remove", "rename"].includes(input?.action)) {
+            limitProfiles.change(input.action, input);
+            json(res, profiles());
+          } else json(res, { code: "invalid_action" }, 400);
+        } else json(res, { code: "method_not_allowed" }, 405);
+      } catch (error) {
+        if (error instanceof ProfileError) json(res, { code: error.message }, 400);
+        else json(res, { code: "profiles_unavailable" }, 500);
+      }
+      return true;
+    }
+
     // --- project-usage-summary ---
     if (p === "/functions/tokentracker-project-usage-summary") {
       const limitParam = Number(url.searchParams.get("limit"));
@@ -2289,7 +2635,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       for (const row of projectRows) {
         if (++processed % AGGREGATION_BATCH_ROWS === 0) await yieldToRequests();
         const day = rowDayKey(row, timeZoneContext);
-        if (!dayInRange(day)) continue;
+        if (!dayInRange(day) || (inWindow && !inWindow(row))) continue;
         rangeTotalTokens += Number(row.total_tokens || 0);
         if (row.project_key !== projectKey) continue;
         if (!projectRef && row.project_ref) projectRef = row.project_ref;
@@ -2404,29 +2750,35 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
           json(res, { ok: false, error: parsed.error }, 400);
           return true;
         }
-        const current = readConfig();
-        const prevProxy = current.proxy && typeof current.proxy === "object" && !Array.isArray(current.proxy)
-          ? current.proxy
-          : {};
-        current.proxy = {
-          ...prevProxy,
-          mode: parsed.value.mode,
-          protocol: parsed.value.protocol,
-          host: parsed.value.host,
-          port: parsed.value.port,
-        };
+        let proxyConfig;
         try {
-          await writeConfig(current);
+          // Read-modify-write under the shared config lock so a concurrent
+          // instance save cannot interleave and silently revert either change.
+          await withConfigLock(async () => {
+            const current = readConfig();
+            const prevProxy = current.proxy && typeof current.proxy === "object" && !Array.isArray(current.proxy)
+              ? current.proxy
+              : {};
+            current.proxy = {
+              ...prevProxy,
+              mode: parsed.value.mode,
+              protocol: parsed.value.protocol,
+              host: parsed.value.host,
+              port: parsed.value.port,
+            };
+            await writeConfig(current);
+            proxyConfig = current.proxy;
+          });
         } catch (error) {
           json(res, { ok: false, error: error?.message || "failed to save proxy config" }, 500);
           return true;
         }
         invalidateSystemProxyCache();
-        const applyResult = applyUndiciProxyIfNeeded({ proxyConfig: current.proxy });
+        const applyResult = applyUndiciProxyIfNeeded({ proxyConfig });
         json(res, {
           ok: applyResult?.ok !== false,
           unprotected: applyResult?.unprotected === true,
-          ...toResponse(current),
+          ...toResponse({ proxy: proxyConfig }),
         });
         return true;
       }
@@ -2481,7 +2833,7 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     // the browser — see getOrCreateMachineId above.
     if (p === "/functions/tokentracker-machine-id") {
       json(res, {
-        machineId: getOrCreateMachineId(qp),
+        machineId: await withConfigLock(() => getOrCreateMachineId(qp)),
         deviceName: getSystemDeviceName(),
       });
       return true;
@@ -2955,7 +3307,9 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
           devinEnabled,
           hiddenProviders,
         });
-        json(res, data);
+        const { publicUsageLimitsSnapshot } = require("./usage-limits");
+        const snapshot = publicUsageLimitsSnapshot(data);
+        json(res, snapshot);
       } catch (e) {
         json(res, { error: e?.message || "Unknown error" }, 500);
       }
@@ -2963,10 +3317,70 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
     }
 
     return false;
+  }
+
+  handleLocalApi.isAllowedRequestHost = (headers) =>
+    isAllowedHostHeader(headers, { localHosts: getEffectiveLocalHostsSafe() });
+
+  handleLocalApi.warmSessionsCache = async () => {
+    try {
+      const sessionAnalytics = require("./session-analytics");
+      const { listSessionsForBrowser, resolveSessionSidecarPath } = sessionAnalytics;
+      const defaultUrl = new URL("http://localhost/functions/tokentracker-sessions?include_buckets=0&include_model_detail=0");
+      const timeZoneContext = getTimeZoneContext(defaultUrl);
+      const cacheParams = {
+        sidecarPath: resolveSessionSidecarPath(os.homedir()),
+        from: "",
+        to: "",
+        limit: 0,
+        includeBuckets: false,
+        includeModelDetail: false,
+        ...timeZoneContext,
+      };
+      // First warm sidecarReadCache from disk if available, then ensure the
+      // incremental scan is fresh so subsequent page opens hit warm memory.
+      const peek = typeof sessionAnalytics.peekCachedSessionAnalytics === "function"
+        ? sessionAnalytics.peekCachedSessionAnalytics()
+        : null;
+      const sessions = peek && !peek.stale
+        ? peek.rows
+        : await sessionAnalytics.buildSessionAnalytics({ recheck: false });
+      const result = listSessionsForBrowser(sessions, {
+        from: "",
+        to: "",
+        limit: 0,
+        includeBuckets: false,
+        includeModelDetail: false,
+        ...timeZoneContext,
+      });
+      const afterBuildCacheKey = sessionsResponseCacheKey(cacheParams);
+      const body = JSON.stringify({ from: "", to: "", ...result });
+      const afterSerializeCacheKey = sessionsResponseCacheKey(cacheParams);
+      const cacheable = Boolean(afterBuildCacheKey) &&
+        afterBuildCacheKey === afterSerializeCacheKey &&
+        result.data_health.status !== "partial";
+      if (cacheable) {
+        const entry = rememberSessionsResponse(afterBuildCacheKey, Buffer.from(body));
+        if (entry.raw.length > 32 * 1024 && !entry.br) {
+          entry.br = brotliCompressAsync(entry.raw, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 5 } });
+          entry.br.catch(() => { entry.br = null; });
+        }
+      }
+    } catch {
+      // Pre-warming is purely opportunistic; never disturb normal serving.
+    }
   };
+
+  return handleLocalApi;
 }
 
 module.exports = {
+  localSyncWarnings,
+  parseLocalHosts,
+  normalizeLocalHostAlias,
+  isLoopbackHostname,
+  isAllowedHostHeader,
+  hasAllowedLoopbackOrigin,
   createLocalApiHandler,
   resolveQueuePath,
   // Exported for cross-consumer tests (pricing + native contract lock).

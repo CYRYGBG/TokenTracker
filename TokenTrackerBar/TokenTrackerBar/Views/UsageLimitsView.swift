@@ -74,6 +74,8 @@ struct UsageLimitsView: View {
         "devin": "DevinLogo",
         "workbuddy": "CodeBuddyLogo",
         "deepseek": "DeepseekLogo",
+        "muse": "MuseLogo",
+        "doubao": "DoubaoLogo",
     ]
 
     var body: some View {
@@ -234,11 +236,30 @@ struct UsageLimitsView: View {
             if let workbuddy = limits.workbuddy, workbuddy.configured, workbuddy.error == nil {
                 return toolSection(id: id, title: planTitle("WorkBuddy", workbuddy.planLabel), assetName: "CodeBuddyLogo", toolName: "WorkBuddy", specs: workbuddySpecs(workbuddy), updatedAtISO: workbuddy.cachedAt, isStale: workbuddy.stale ?? false)
             }
+        case "customCredits":
+            if let credits = limits.customCredits, credits.configured {
+                let title = credits.planLabel ?? Strings.customCreditsTitle
+                let specs = limits.customCreditWindows.map { row in
+                    let window = row.window
+                    var spec = makeSpec(row.label, window.usedPercent, windowSeconds: window.limitWindowSeconds, iso: window.resetAt)
+                    spec.creditsDetail = window.creditsDetail
+                    return spec
+                }
+                return toolSection(id: id, title: title, assetName: nil, toolName: title, specs: specs, quotaStatus: limits.customCreditStatus, updatedAtISO: credits.cachedAt, isStale: credits.stale ?? false)
+            }
         case "deepseek":
             // Pay-as-you-go balance card: no window bars exist for DeepSeek, so
             // the section renders balance rows via the dedicated extra (#960).
             if let deepseek = limits.deepseek, deepseek.configured, deepseek.error == nil {
                 return toolSection(id: id, title: "DeepSeek", assetName: "DeepseekLogo", toolName: "DeepSeek", specs: [], deepseekBalance: deepseek, updatedAtISO: deepseek.cachedAt, isStale: deepseek.stale ?? false)
+            }
+        case "muse":
+            if let muse = limits.muse, muse.configured, muse.error == nil {
+                return toolSection(id: id, title: planTitle("Muse Code", muse.planLabel), assetName: "MuseLogo", toolName: "Muse Code", specs: museSpecs(muse), updatedAtISO: muse.cachedAt, isStale: muse.stale ?? false)
+            }
+        case "doubao":
+            if let doubao = limits.doubao, doubao.configured, doubao.error == nil {
+                return toolSection(id: id, title: planTitle("Doubao", doubao.planLabel), assetName: "DoubaoLogo", toolName: "Doubao", specs: doubaoSpecs(doubao), updatedAtISO: doubao.cachedAt, isStale: doubao.stale ?? false)
             }
         default:
             break
@@ -300,6 +321,7 @@ struct UsageLimitsView: View {
         /// "· Parallel: 20" concurrency cap). Renders caption2/tertiary so it
         /// reads as metadata, not part of the provider name.
         titleSuffix: String? = nil,
+        quotaStatus: String? = nil,
         // Provider's own last-fetch stamp (Claude/Codex); nil falls back to the
         // response-level `fetched_at`, which is when every live provider was read.
         updatedAtISO: String? = nil,
@@ -319,14 +341,14 @@ struct UsageLimitsView: View {
         // nothing meaningful under the heading — return nil rather than render
         // a bare provider title.
         guard !specs.isEmpty || subscription != nil || !resetRows.isEmpty
-            || resetStatus != nil || serviceStatus != nil
+            || resetStatus != nil || quotaStatus != nil || serviceStatus != nil
             || hasZcodeReset || hasZcodeStart || hasDeepseekBalance else {
             return nil
         }
         if subscription != nil && SubscriptionSectionPolicy.usesSubscriptionOnly(
             hasQuotaRows: !specs.isEmpty || hasDeepseekBalance,
             hasResetContent: !resetRows.isEmpty || resetStatus != nil || hasZcodeReset || hasZcodeStart,
-            hasServiceStatus: serviceStatus != nil
+            hasServiceStatus: serviceStatus != nil || quotaStatus != nil
         ) {
             return subscriptionOnlySection(id: id)
         }
@@ -336,7 +358,7 @@ struct UsageLimitsView: View {
         )
         let updatedAt = resetDate(iso: updatedAtISO ?? limits?.fetchedAt)
         let retryAt = resetDate(iso: retryAtISO)
-        return AnyView(VStack(alignment: .leading, spacing: 5) {
+        let section = VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 5) {
                 if let assetName {
                     brandIcon(assetName)
@@ -373,6 +395,11 @@ struct UsageLimitsView: View {
                     subscriptionRow(for: sub)
                 }
             }
+            if let quotaStatus {
+                Text(quotaStatus)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
             if !resetRows.isEmpty || resetStatus != nil {
                 resetSection(rows: resetRows, status: resetStatus)
             }
@@ -389,13 +416,16 @@ struct UsageLimitsView: View {
                 serviceStatusRow(serviceStatus)
             }
         }
-        .modifier(ProviderClickableStyle(isActive: explainingProvider == id, isStale: isStale))
-        .onTapGesture { explainingProvider = (explainingProvider == id) ? nil : id }
-        .popover(isPresented: isOpen, arrowEdge: .trailing) {
-            // Keep on one line: codex-reset-bank guardrail tests assert this exact
-            // call shape to prove reset-bank rows never leak into the explanation.
-            LimitsExplainContent(providerName: title, specs: specs, remainingMode: settings.displayMode == .remaining, updatedAt: updatedAt, isStale: isStale, retryAt: retryAt)
-        })
+        if quotaStatus != nil && specs.isEmpty { return AnyView(section) }
+        return AnyView(
+            section
+                .modifier(ProviderClickableStyle(isActive: explainingProvider == id, isStale: isStale))
+                .onTapGesture { explainingProvider = (explainingProvider == id) ? nil : id }
+                .popover(isPresented: isOpen, arrowEdge: .trailing) {
+                    // The explanation uses quota windows, excluding Reset Bank rows.
+                    LimitsExplainContent(providerName: title, specs: specs, remainingMode: settings.displayMode == .remaining, updatedAt: updatedAt, isStale: isStale, retryAt: retryAt)
+                }
+        )
     }
 
     // MARK: - Service status (status-page incident row)
@@ -620,10 +650,35 @@ struct UsageLimitsView: View {
         return specs
     }
 
+    private func doubaoSpecs(_ d: DoubaoLimits) -> [LimitWindowSpec] {
+        var specs: [LimitWindowSpec] = []
+        // Empty 0/0 buckets (free account / unverified window shape) have no
+        // quota to read and would render as a full bar in remaining mode —
+        // drop them like a missing window. Windows without credit fields are kept.
+        if let window = d.primaryWindow, window.limitCredits != 0 {
+            specs.append(makeSpec("5h", window.usedPercent, windowSeconds: 5 * 3600, iso: window.resetAt))
+        }
+        if let window = d.secondaryWindow, window.limitCredits != 0 {
+            specs.append(makeSpec("7d", window.usedPercent, windowSeconds: 7 * 86400, iso: window.resetAt))
+        }
+        if let window = d.tertiaryWindow, window.limitCredits != 0 {
+            specs.append(makeSpec("Monthly", window.usedPercent, iso: window.resetAt))
+        }
+        return specs
+    }
+
     private func devinSpecs(_ d: DevinLimits) -> [LimitWindowSpec] {
         var s: [LimitWindowSpec] = []
         if let w = d.primaryWindow { s.append(makeSpec("Daily", w.usedPercent, windowSeconds: w.limitWindowSeconds ?? 86400, iso: w.resetAt)) }
         if let w = d.secondaryWindow { s.append(makeSpec("Weekly", w.usedPercent, windowSeconds: w.limitWindowSeconds ?? 7 * 86400, iso: w.resetAt)) }
+        return s
+    }
+
+    /// Builds the 5h and Weekly window rows for a configured Muse Code subscription.
+    private func museSpecs(_ m: MuseLimits) -> [LimitWindowSpec] {
+        var s: [LimitWindowSpec] = []
+        if let w = m.primaryWindow { s.append(makeSpec("5h", w.usedPercent, windowSeconds: w.limitWindowSeconds ?? 5 * 3600, iso: w.resetAt)) }
+        if let w = m.secondaryWindow { s.append(makeSpec("Weekly", w.usedPercent, windowSeconds: w.limitWindowSeconds ?? 7 * 86400, iso: w.resetAt)) }
         return s
     }
 
@@ -663,12 +718,13 @@ struct UsageLimitsView: View {
 
     private func antigravitySpecs(_ a: AntigravityLimits) -> [LimitWindowSpec] {
         var s: [LimitWindowSpec] = []
-        // 5h above 7d within each model group, matching Claude/Codex on the
-        // dashboard (upstream #1162). Slot mapping is unchanged.
-        if let w = a.secondaryWindow { s.append(makeSpec("Cl 5h", w.usedPercent, iso: w.resetAt)) }
-        if let w = a.primaryWindow { s.append(makeSpec("Cl 7d", w.usedPercent, iso: w.resetAt)) }
-        if let w = a.quaternaryWindow { s.append(makeSpec("Gm 5h", w.usedPercent, iso: w.resetAt)) }
-        if let w = a.tertiaryWindow { s.append(makeSpec("Gm 7d", w.usedPercent, iso: w.resetAt)) }
+        // 5h above 7d within each model group, matching Claude/Codex. Slot
+        // mapping is unchanged: primary = Cl 7d, secondary = Cl 5h,
+        // tertiary = Gm 7d, quaternary = Gm 5h.
+        if let w = a.secondaryWindow { s.append(makeSpec("Cl 5h", w.usedPercent, windowSeconds: w.limitWindowSeconds, iso: w.resetAt)) }
+        if let w = a.primaryWindow { s.append(makeSpec("Cl 7d", w.usedPercent, windowSeconds: w.limitWindowSeconds, iso: w.resetAt)) }
+        if let w = a.quaternaryWindow { s.append(makeSpec("Gm 5h", w.usedPercent, windowSeconds: w.limitWindowSeconds, iso: w.resetAt)) }
+        if let w = a.tertiaryWindow { s.append(makeSpec("Gm 7d", w.usedPercent, windowSeconds: w.limitWindowSeconds, iso: w.resetAt)) }
         return s
     }
 
@@ -1215,10 +1271,11 @@ struct UsageLimitsView: View {
         return min(100, max(0, remaining / total * 100))
     }
 
+    /// Renders a provider brand mark from bundled SVGs or falls back to the asset catalog.
     @ViewBuilder
     private func brandIcon(_ name: String) -> some View {
         switch name {
-        case "CursorLogo", "KimiLogo", "KiroLogo", "GrokLogo", "CopilotLogo", "ZcodeLogo", "OpenCodeLogo", "CommandCodeLogo", "QoderLogo", "QoderCnLogo", "VolcanoArkLogo", "DevinLogo", "CodeBuddyLogo", "DeepseekLogo":
+        case "CursorLogo", "KimiLogo", "KiroLogo", "GrokLogo", "CopilotLogo", "ZcodeLogo", "OpenCodeLogo", "CommandCodeLogo", "QoderLogo", "QoderCnLogo", "VolcanoArkLogo", "DevinLogo", "CodeBuddyLogo", "DeepseekLogo", "MuseLogo", "DoubaoLogo":
             let filename: String = {
                 switch name {
                 case "CursorLogo": return "cursor.svg"
@@ -1234,6 +1291,8 @@ struct UsageLimitsView: View {
                 case "DevinLogo": return "devin.svg"
                 case "CodeBuddyLogo": return "codebuddy.svg"
                 case "DeepseekLogo": return "deepseek.svg"
+                case "MuseLogo": return "muse.svg"
+                case "DoubaoLogo": return "doubao.svg"
                 default: return "copilot.svg"
                 }
             }()

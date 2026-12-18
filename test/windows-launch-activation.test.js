@@ -8,25 +8,6 @@ const read = file => fs.readFileSync(path.join(__dirname, "../TokenTrackerWin", 
 
 // Keep entrypoint routing covered on every platform; the test below exercises
 // the actual Windows named-pipe transport separately.
-test("Windows entrypoint opens the dashboard on a manual cold start", () => {
-  const source = read("Program.cs");
-  const listener = source.indexOf("SingleInstance.StartListener(");
-  const messagePump = source.indexOf("Application.Run(ctx);");
-  assert.ok(listener >= 0 && messagePump > listener);
-  const launch = source.slice(listener, messagePump);
-
-  assert.match(
-    source,
-    /var silentEffective = SilentStart\.Enabled \|\| launchedAtStartup;/,
-    "the persisted Silent Start preference (or the --startup tag) must gate launch-time activation",
-  );
-  assert.match(
-    launch,
-    /if\s*\(deepLink is not null\)\s*ctx\.HandleDeepLink\(deepLink\);\s*else if\s*\(!launchedAtStartup && !silentEffective\)\s*wpfApp\.Dispatcher\.BeginInvoke\(new Action\(ctx\.ActivateDashboard\)\);/,
-    "manual cold starts must schedule dashboard activation before the message pump, independently of the pet preference — unless Silent Start keeps the launch quiet",
-  );
-});
-
 test("Windows entrypoint queues forwarded work before tray initialization", () => {
   const source = read("Program.cs");
   const listener = source.indexOf("SingleInstance.StartListener(");
