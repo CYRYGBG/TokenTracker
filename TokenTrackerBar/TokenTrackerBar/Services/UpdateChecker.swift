@@ -519,16 +519,6 @@ final class UpdateChecker {
             showAlert(title: Strings.updateCompleteTitle, message: Strings.updateCompleteMessage, style: .informational)
         }
     }
-        process.standardOutput = Pipe()
-        process.standardError = Pipe()
-        do {
-            try process.run()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { AppDelegate.requestQuit() }
-        } catch {
-            finishUpdate()
-            showAlert(title: Strings.updateCompleteTitle, message: Strings.updateCompleteMessage, style: .informational)
-        }
-    }
 
     // MARK: - Helpers
 

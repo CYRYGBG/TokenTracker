@@ -270,6 +270,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // (dev spec §4-6).
             #if !DEBUG
             UpdateChecker.shared.check(silent: true)
+            #endif
             updateCheckTimer = Timer.scheduledTimer(withTimeInterval: 6 * 60 * 60, repeats: true) { _ in
                 Task { @MainActor in UpdateChecker.shared.check(silent: true) }
             }
