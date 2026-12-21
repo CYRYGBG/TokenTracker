@@ -202,6 +202,34 @@ test("sessions journal: a change at least as large as the compaction budget rewr
   }
 });
 
+test("sessions journal: a direct base rewrite discards the journal it already absorbed", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "tt-journal-direct-stale-"));
+  try {
+    const file = path.join(dir, "fork-history", "sessions.json");
+    const rows = Array.from({ length: 800 }, (_, i) => sessionRow(i));
+    await durable.write(file, rows);
+    assert.ok((await footprint(file)).baseBytes >= 256 * 1024);
+    // A small revision is journaled: row 0 now reads 1111 while the base still says 1000.
+    await durable.write(file, rows.map((r, i) => (i === 0 ? sessionRow(0, 1111) : r)));
+    assert.ok((await footprint(file)).journalBytes > 0, "the small revision must live in the journal");
+    // An oversized transaction rewrites the base directly and also touches row 0.
+    const bulk = rows.map((_, i) => sessionRow(i, 77777));
+    await durable.write(file, bulk);
+    // The new base already contains every earlier journal transaction. Left in
+    // place, the old journal replays over it and resurrects the rows it last set.
+    assert.equal((await footprint(file)).journalBytes, 0, "the absorbed journal must not outlive the base rewrite");
+    const readBack = await durable.read(file, []);
+    assert.ok(readBack.every(r => r.total_tokens === 77777), "no journaled row may reappear over the new base");
+    // A later small revision on top of the rewritten base reads back as well.
+    await durable.write(file, bulk.map((r, i) => (i === 1 ? sessionRow(1, 88888) : r)));
+    const last = await durable.read(file, []);
+    assert.equal(last.find(r => r.session_hash === "hash-000001").total_tokens, 88888);
+    assert.equal(last.find(r => r.session_hash === "hash-000000").total_tokens, 77777);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("sessions journal: torn final append is not committed and the next write repairs it", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "tt-journal-torn-"));
   try {

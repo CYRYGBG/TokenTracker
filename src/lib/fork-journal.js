@@ -176,7 +176,13 @@ async function writeUnlocked(file, data, atomicWrite) {
   // A transaction at least as large as the compaction budget would append and
   // then rewrite the base anyway; write the base once instead.
   if (lineBytes >= compactionBudget(Number(base.size))) {
-    await atomicWrite(file, data); invalidate(file); return;
+    // The new base already contains every earlier journal transaction. The old
+    // journal must go with it: load() replays the journal over the base, so a
+    // journal left in place would put each key it last set back to that older
+    // value on every later read.
+    await atomicWrite(file, data);
+    await atomicWrite(file + '.journal', '', true);
+    invalidate(file); return;
   }
   // Open without O_APPEND: on Windows an append-mode handle lacks the access
   // rights for SetEndOfFile, so truncating a torn tail would always fail with
