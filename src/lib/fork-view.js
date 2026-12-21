@@ -2,6 +2,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const durable = require("./fork-store");
+const priceFixes = require("./fork-price-fixes");
 const exporter = require("./sync-store/exporter");
 const privacy = require("./sync-store/privacy");
 const {
@@ -329,7 +330,14 @@ async function collectSessions(
         if (scanIncomplete && old && (Number(row.total_tokens) || 0) < (Number(old.total_tokens) || 0))
           continue;
         // Ignore pricing-only changes when deciding whether usage was revised.
+        // The corrections that apply to this session are part of the signature,
+        // so history frozen before a correction is re-frozen exactly once.
+        const priceFixIds = priceFixes.correctionIds([
+          row.model,
+          ...(row.model_usage || []).map((m) => m.model),
+        ]);
         const signature = JSON.stringify({
+          ...(priceFixIds.length ? { price_fixes: priceFixIds } : {}),
           tokens: row.tokens,
           total: row.total_tokens,
           model: row.model,
@@ -343,9 +351,12 @@ async function collectSessions(
             ),
           ),
         });
+        // A session recorded while its model had no rate was frozen at zero.
+        const gainedRate =
+          old && Number(old.fork_frozen_cost_usd ?? old.cost_usd) === 0 && Number(row.cost_usd) > 0;
         row.fork_usage_revision = signature;
         row.fork_frozen_cost_usd =
-          old?.fork_usage_revision === signature
+          old?.fork_usage_revision === signature && !gainedRate
             ? (old.fork_frozen_cost_usd ?? old.cost_usd)
             : row.cost_usd;
         row.cost_usd = row.fork_frozen_cost_usd;

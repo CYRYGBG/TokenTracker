@@ -1,8 +1,11 @@
 // Snapshot the first observed estimate for each cumulative ledger record.
 // A changed usage record gets a fresh basis; price refresh alone does not.
+// A record first estimated without a usable rate is corrected exactly once
+// (see fork-price-fixes.js).
 const path = require("node:path");
 const crypto = require("node:crypto");
 const durable = require("./fork-store");
+const priceFixes = require("./fork-price-fixes");
 const caches = new Map();
 async function capture(trackerDir, rows, { reestimate = false } = {}) {
   const cached = caches.get(trackerDir);
@@ -27,12 +30,16 @@ async function capture(trackerDir, rows, { reestimate = false } = {}) {
         .createHash("sha256")
         .update(JSON.stringify(raw))
         .digest("hex");
-      if (reestimate || !basis[key] || basis[key].signature !== signature) {
+      const saved = basis[key];
+      // A record first estimated without a usable rate is corrected once;
+      // everything else keeps the estimate it was frozen with.
+      if (reestimate || !saved || saved.signature !== signature || priceFixes.ledgerPending(saved, raw, pricing)) {
         basis[key] = {
           signature,
           cost: pricing.computeRowCost(raw),
           version: pricing.getPricingStatus().version,
           at: new Date().toISOString(),
+          ...priceFixes.ledgerMark(saved, raw, pricing),
         };
       }
       return {
