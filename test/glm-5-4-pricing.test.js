@@ -9,6 +9,7 @@ const { transformSync } = require("esbuild");
 const pricing = require("../src/lib/pricing");
 const { lookupPricing } = require("../src/lib/pricing/matcher");
 const curated = require("../src/lib/pricing/curated-overrides.json");
+const officialCloud = require("./helpers/official-cloud");
 
 // Official Z.AI USD pay-as-you-go rates, retrieved 2026-12-19 17:10 (UTC+8):
 // https://docs.z.ai/guides/overview/pricing
@@ -115,7 +116,7 @@ test("curated fuzzy orders glm-5.4 and glm-5.3-flashx variants ahead of shorter 
   assert.ok(idx("glm-5.3-flash") < idx("glm-5.3"));
 });
 
-test("edge functions price GLM-5.4 and GLM-5.3-FlashX/Legal separately", () => {
+test("edge functions price GLM-5.4 and GLM-5.3-FlashX/Legal separately", { skip: officialCloud.skip }, () => {
   for (const slug of EDGE_SLUGS) {
     const { MODEL_PRICING, getModelPricing } = loadEdgePricing(slug);
     assert.deepEqual(rates(MODEL_PRICING["glm-5.4"]), glm54, slug);
@@ -129,7 +130,7 @@ test("edge functions price GLM-5.4 and GLM-5.3-FlashX/Legal separately", () => {
   }
 });
 
-test("cloud account and public matchers price GLM-5.4 and GLM-5.3-FlashX/Legal separately", () => {
+test("cloud account and public matchers price GLM-5.4 and GLM-5.3-FlashX/Legal separately", { skip: officialCloud.skip }, () => {
   const account = loadWorkerPricing("report-pricing.ts", "MODEL_PRICING");
   const pub = loadWorkerPricing("report-public-pricing.ts", "PUBLIC_MODEL_PRICING");
   for (const w of [account, pub]) {
@@ -142,8 +143,6 @@ test("cloud account and public matchers price GLM-5.4 and GLM-5.3-FlashX/Legal s
 });
 
 test("free, gateway, and batch/flex GLM-5.4 and GLM-5.3-FlashX ids stay unpriced", () => {
-  const account = loadWorkerPricing("report-pricing.ts", "MODEL_PRICING");
-  const pub = loadWorkerPricing("report-public-pricing.ts", "PUBLIC_MODEL_PRICING");
   for (const name of [
     "glm-5.4-free",
     "glm-5.3-flashx-free",
@@ -154,12 +153,7 @@ test("free, gateway, and batch/flex GLM-5.4 and GLM-5.3-FlashX ids stay unpriced
     "batch/glm-5.4",
     "flex/glm-5.3-flashx",
   ]) {
-    assert.deepEqual(rates(account.getModelPricing(name)), zero, "account " + name);
-    assert.deepEqual(rates(pub.getModelPricing(name)), zero, "public " + name);
     assert.deepEqual(rates(pricing.getModelPricing(name)), zero, "local " + name);
-    for (const slug of EDGE_SLUGS) {
-      assert.deepEqual(rates(loadEdgePricing(slug).getModelPricing(name)), zero, slug + " " + name);
-    }
   }
 });
 

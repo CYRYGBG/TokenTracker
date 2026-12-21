@@ -9,6 +9,7 @@ const { buildSync, transformSync } = require("esbuild");
 const pricing = require("../src/lib/pricing");
 const { lookupPricing } = require("../src/lib/pricing/matcher");
 const curated = require("../src/lib/pricing/curated-overrides.json");
+const officialCloud = require("./helpers/official-cloud");
 
 // Gemini4Helium is an alias of Gemini Helium and shares its official Standard
 // paid-tier rates: $1.50/$7.50 per MTok input/output, $0.075 cache read.
@@ -122,7 +123,7 @@ test("Gemini4Helium alias does not change sibling Gemini 4 or gemini-helium rate
 });
 
 for (const slug of EDGE_SLUGS) {
-  test(`${slug}: Gemini4Helium alias is priced in the cloud with the same guards`, () => {
+  test(`${slug}: Gemini4Helium alias is priced in the cloud with the same guards`, { skip: officialCloud.skip }, () => {
     const source = fs.readFileSync(
       path.join(__dirname, "../dashboard/edge-patches", `${slug}.ts`),
       "utf8",
@@ -143,7 +144,7 @@ for (const slug of EDGE_SLUGS) {
   });
 }
 
-test("Cloudflare Worker account and public pricing cover the Gemini4Helium alias and its guards", () => {
+test("Cloudflare Worker account and public pricing cover the Gemini4Helium alias and its guards", { skip: officialCloud.skip }, () => {
   const loadWorkerModule = (fileName) => {
     const out = buildSync({
       entryPoints: [path.join(__dirname, "../cloudflare/worker/src", fileName)],

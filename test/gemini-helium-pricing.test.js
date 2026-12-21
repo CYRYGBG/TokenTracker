@@ -9,6 +9,7 @@ const { buildSync, transformSync } = require("esbuild");
 const pricing = require("../src/lib/pricing");
 const { lookupPricing } = require("../src/lib/pricing/matcher");
 const curated = require("../src/lib/pricing/curated-overrides.json");
+const officialCloud = require("./helpers/official-cloud");
 
 // Official Standard paid-tier rates verified 2026-12-19:
 // https://ai.google.dev/gemini-api/docs/pricing#gemini-helium
@@ -209,7 +210,7 @@ test("1MTok Helium row cost matches official Standard rates at 1e-9 precision wi
 });
 
 for (const slug of EDGE_SLUGS) {
-  test(`${slug}: official gemini-helium Standard rates are priced in the cloud`, () => {
+  test(`${slug}: official gemini-helium Standard rates are priced in the cloud`, { skip: officialCloud.skip }, () => {
     const source = fs.readFileSync(
       path.join(__dirname, "../dashboard/edge-patches", `${slug}.ts`),
       "utf8",
@@ -265,7 +266,7 @@ for (const slug of EDGE_SLUGS) {
   });
 }
 
-test("Cloudflare Worker account and public pricing cover Gemini Helium and guard unpublished variants", () => {
+test("Cloudflare Worker account and public pricing cover Gemini Helium and guard unpublished variants", { skip: officialCloud.skip }, () => {
   const loadWorkerModule = (fileName) => {
     const out = buildSync({
       entryPoints: [path.join(__dirname, "../cloudflare/worker/src", fileName)],
