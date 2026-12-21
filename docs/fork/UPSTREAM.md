@@ -1,5 +1,53 @@
 # UPSTREAM 跟踪与 Fork 改动地图
 
+## 2026-12-21 官方近期更新评估（未集成）
+
+用户要求查看官方近期更新并判断哪些值得跟进，同时体检本机应用（见 STATUS 同日条目）。按规范 `git fetch upstream` 成功：upstream/main 由出货线已对齐的 `c9e59b63`（官方 v1.5.58，2026-12-17）前移到 `c4dab8866a60cf341f0cef43bb9f5c86e4c87509`（2026-12-21 20:28 +0800），新增 25 个提交（无 merge）；GitHub latest 为 v1.5.62。区间内无撤回。同日发布轮开始前再 fetch 一次，upstream/main 已到 `85f7b695`（v1.5.63），又增 3 个提交——`71ae946b`（Wrapped 托管回顾与关闭记录）、`df902f23`（发布提交）、`85f7b695`（dashboard 云同步偏好的存储写入）——前两个属 Wrapped 官方云，第三个是官方云偏好存储，**均不纳入**。评估对象是出货线 HEAD `2433e50b`（版本 1.5.20，**草稿、未发布**）。`c9e59b63` 不是 HEAD 的祖先——1.5.20 的 `346714f1`（2026-12-18）以内容对齐方式带入 `2febc51c..c9e59b63`（140 个提交，v1.5.36–v1.5.58），不是 merge。
+
+**补记（1.5.20 对齐轮未在本文件留记录）**：`346714f1` 的提交说明列明带入了 Codex 时区符号修复（UTC 以东恢复会话计数）、Cursor / Grok / Claude SDK / Grok 历史恢复 / Antigravity ledger 对账、Ollama + MLX-LM / 多根 OpenCode / Gemini JSONL / Orca 采集器、额度与定价更新、macOS 睡眠暂停刷新、Windows EPERM 重试等；Antigravity 额度保留 fork 的"本地 IDE 优先"路径，没有采纳上游只走官方 CLI 的切换（仍待用户决定）。因此 2026-12-13 条目登记的三项候选（Orca 采集 `7a2b2ad4` 等、UTC 以东 Codex `e2d9310c`、macOS 睡眠暂停刷新 `9dfa3c0c`）已在出货线代码里。本轮只核对了相关符号在位，**没有逐项复核行为，也没有做"连续两次采集不重复 / 源日志删除后历史保留"回归**。
+
+**方法与边界**：只做评估。仓库源码未改、未提交、未构建、未发布。补丁适用性用 `git apply --check` 对 HEAD 导出树干跑；上游用例取自 `git show`，放进 HEAD 导出树的临时目录运行；候选补丁只套在临时副本上。官方价格于 2026-12-21 对照官方定价页核对。
+
+### 建议纳入（按优先级）
+
+| 提交 / PR | 价值 | fork 现状与证据 |
+|---|---|---|
+| `e993d1a6` / #1319（GLM-5.4、GLM-5.3-FlashX 官方价）、`a4f93d30` / #1318 与 `03919eec` / #1320（Gemini Helium 官方价与别名）、`5ad11b29` / #1323（step-5）、`20dec409` / #1324（MiMo V2.6） | **定价正确性，与本机直接相关** | 离线定价探针（仅 curated 表、不联网）：fork HEAD 对 `GLM-5.4` 走 `curated:fuzzy`，落到 **GLM-5 的价 $1 / $3.2 / 缓存 $0.2**（表里没有 GLM-5.4 条目）；`glm-5.3-flashx` 落到 GLM-5.3-Flash 的价 $0.15 / $0.50 / $0.03；`gemini-4-helium` 及别名 `Gemini4Helium` 未计价。套用后分别为 $1.4 / $4.4 / $0.26、$0.37 / $1.25 / $0.075、$1.5 / $7.5 / $0.075。**官方核对**：docs.z.ai 定价页（页面最后修改 2026-12-02）GLM-5.4 = $1.4 / 缓存 $0.26 / $4.4，GLM-5.3-FlashX = $0.37 / $0.075 / $1.25；Google 定价页 Gemini Helium 付费档 = $1.50 / $7.50 / 隐式缓存 $0.075——与上游取值一致。**对本机的影响**（运行中 1.5.19 的本地接口，全部设备，11-21 至 12-21）：zcode `GLM-5.4` 显示 $715.23，按官方价约 $939.69（+31%）；claude `glm-5.4` $14.39 → 约 $18.95；`gemini-4-helium` 888 万 token 显示 $0 → 约 $2.23；该区间总费用 $1907.37 → 约 $2138.62（+12.1%）。GLM-5.4 两个来源合计 31.6 亿 token，其中缓存读 30.8 亿。**适用性**：`src/` 与 `test/` 部分按 `f31e9edf → 5425dd0b → a4f93d30 → e993d1a6 → 03919eec → 5ad11b29 → 20dec409` 顺序全部套用通过（`03919eec`、`20dec409` 依赖前序定价补丁）；这些提交里另有官方云 Worker 与 edge 文件的改动，fork 树里没有 `cloudflare/worker/src/report-pricing.ts`，那部分不取。 |
+| `5425dd0b` / #1315 会话扫描复用未变化的 rollout | **启动性能；与 fork 的会话明细冻结问题相关** | 本机 327 个 Codex rollout（约 1.29 GB），`session_index.jsonl` 当天仍在变，现 HEAD 每次 serve 启动都全量重解析。补丁干净套用（`codex-rollout-parser.js`、`session-analytics.js`），套用后上游 `session-analytics.test.js` 47/47。它改了扫描缓存与"未变化"判定，**须与 STATUS 同日条目里 `fork-view.js` 的冻结修复合并设计**，不宜先单独上。 |
+| `f31e9edf` / #1302 Codex `config.toml` 多行 notify 带注释 | 采集健壮性 | 干净套用（`codex-config.js`）；套用后上游用例 15/15。 |
+| `cf76a3ca` 的 #1128（Cursor CSV 去 UTF-8 BOM、401/403 认 AUTH_EXPIRED、`resolveCursorCacheIdentity` 带 trackerDir）与 #1242（Qoder 库不可读时告警） | 健壮性 | 该提交整体对 HEAD 有 15 处冲突，需拆开移植：`cursor-config.js` + 测试、`sync.js` / `status.js` / `rollout.js` 片段在临时副本套用通过，`cursor-config` 64/64。本机未装 Cursor.app，当前不受益。 |
+| `cf76a3ca` 的 #1305 菜单栏图标补 `iconStyle` 与外观缓存维度 | macOS 小修，手工移植 | fork 的 `StatusBarController.swift` 图标缓存签名没有外观维度；需手工移植并在真机验证。 |
+
+### 不纳入
+
+| 提交 | 内容 | 结论 |
+|---|---|---|
+| `cd5cdf3f` / #1304 | DSH zstd 解码预检帧上界 | fork 已有自己的有界解码器（`src/lib/zstd-bounded.js`；`rollout.js` 的 `inspectDshZstdFrames` 逐帧检查，128 MiB 上限），补丁对 `rollout.js` 冲突；本机 DSH 数据未发现被上界检查误拒的帧。上游为它写的 2 项用例在 fork 上失败，属预期。 |
+| `8c2a0e0b`、`a5041759`、`90fc08b1`、`c772759c`、`f398bf50` | Wrapped 年度报告：托管分享、推荐转化、OAuth 回跳、3D 加载动画 | 官方云 / 营销 / 装饰（AGENTS.md §2）。 |
+| `5346a723`、`c4dab886` | 已加星时只显示 GitHub 星标数 | 营销入口。 |
+| `cf76a3ca` 的 #1313、#1293 | #1313 四件事：Dashboard 原生限额偏好同步、Doubao 钥匙串单飞与冷却、云端 401/402/403 清缓存与受限提示；#1293 云连接 4xx 鉴权错误透传 | 云端部分是官方账号路径，不适用；原生限额偏好同步与 Doubao 部分没有单独评估，下轮拆看。 |
+| `cf76a3ca` 的 #1287 | WrappedBanner 常驻轨道动画改为 hover / focus 触发 | fork 的 dashboard 里没有 `WrappedBanner` 组件。 |
+| `a1eabef5` / #1308 | Command Code 月度额度 | 不优先：本机未使用；补丁对 `UsageLimitsPanel.test` 冲突。 |
+| `4266a2ef` / #1189 | FreePi CLI 采集器（`rollout.js` +948 行，带 i18n、图标与 pricing 接线） | **下轮带上**：本机未安装、无数据可验证；按"保留上游全部采集能力"不应长期缺位。 |
+| `a49edd99` / #1311、`7dd9b4ae` / #1310 | dashboard 依赖（lucide-react 1.92、posthog-js、@types/react 19.3.4）、pglite | 例行：随下次集成轮升级并跑 dashboard 全量；fork 不接遥测，`posthog-js` / `pglite` 在 fork 侧的运行时用途需先确认。 |
+| `572433ba`、`a5041759`、`32744258`、`a31f352d` | 发布提交 v1.5.59–v1.5.62 | fork 版本独立。 |
+| `2320ed39` / #1317、`4d57bf0a` / #1309 | CI 拆分、dependabot 忽略项 | 不适用。 |
+
+### 未合并的 PR（只登记）
+
+#1325（CLI 缓存定价 / 日期键 / 运行时 HTML）、#1316（iPhone 横幅）、#1314 与 #1312（Antigravity 会话标题 / 子代理归属 / 官方 CLI 发现）、#1307（OpenKodo）、#1295（Doubao 选测）、#1280（Token Lab）。
+
+### 测试基线差
+
+上游区间内新增或改写的用例在 fork HEAD 上共 229 项：181 过、48 失败——`gemini-helium-pricing` 12、`gemini4helium-alias-pricing` 8、`step-5-pricing` 9、`glm-5-4-pricing` 6、`mimo-v2-6-pricing` 5、`session-analytics` 4、`deepseek-harness` 2（#1304）、`codex-config` 1、`cursor-config` 1。在临时副本按上述顺序套用定价与 #1302 / #1315 / #1128 / #1242 后，失败只剩 5 个新定价测试文件里的 22 项，日志里 `Could not resolve …/cloudflare/worker/src/report-pricing.ts` 恰好出现 22 次——这些用例引用 fork 树里已不存在的官方云 Worker 文件（`dashboard/edge-patches/` 下的账号端点补丁同样引用它），正式集成时裁掉这批用例。套用后 Node 全量 5472 项：5426 过 / 29 失败 / 17 跳过 / 0 取消，29 = 上述 22 项 + 7 项临时导出树固有失败（见 STATUS 测试记录）。本批建议纳入的提交不含 dashboard 改动（#1305 是 Swift）。
+
+### 接入前要先定的两件事
+
+- **定价与冻结费用（评估时的写法有误，发布轮更正）**：个人版的桶级费用**不是**读取时现算——每个用量行带首次观测时冻结的估值（`src/lib/fork-costs.js` 写入 `fork-cost-basis.json`，`computeRowCost` 直接返回 `fork_estimated_cost_usd`，注释写明"当前价格表的变化不得改写历史"）；会话明细同样冻结（`fork_frozen_cost_usd`），只有在用量变化时按当时价格重冻。所以只合入官方定价**不会修正历史**：GLM-5.4 已有的桶仍是按 GLM-5 价冻结的估值，只有升级后新观测的记录用新价。上表"按官方价约 $939.69 / $2138.62"说明的是偏差规模，不是合入后的自动结果。处理办法见 STATUS 的发布条目：对"首次估算时价格错误或缺失"的记录做一次定向重估，其余历史不动；经 WebDAV 导入的他机行带着他机冻结的估值，由那台机器升级时各自重估。
+- **#1315 与会话明细冻结修复**：两者都改会话扫描路径，见上表。
+
+2026-12-05 条目的待决事项不变：Antigravity 额度读取路径仍等用户决定，fork 保留本地 RPC + OAuth 回退，本机未装 `agy`。
+
 ## 2026-12-13 发布前复核（personal-v1.5.19，未集成）
 
 开发 1.5.19（Antigravity 对话同步标题修复）前按规范 `git fetch upstream`：upstream/main 由 2026-12-06 复核时的 `c8ec37c7` 前移到 `248d4f2e`，新增 19 个提交（含发布提交 v1.5.43–v1.5.48 与若干功能/修复；其中 v1.5.43–v1.5.45 已被 2026-12-10 条目逐项核对过）。**没有任何提交触及 `src/lib/session-sync/`**（对话同步模块零重叠），与本轮修复无冲突；本轮为聚焦修复不做集成。值得下轮评估时留意的（未评估、仅登记存在）：
@@ -322,6 +370,8 @@
 | 共同基线（merge-base） | `905a54e8` | — | fork 零独有提交 |
 | **本 fork 工作基线** | `b7ae2660` | 2026-10-26 | 本地 main 已快进至 upstream HEAD（fork 改动开始前对齐，避免日后冲突） |
 | 上次核对时间 | `9dc925d8`（完整 SHA 见末尾） | 2026-10-27 | 经代理再次 fetch；已分项采纳统计、价格和原生修复，未合并发布版本 |
+| 出货线已对齐到的 upstream/main | `c9e59b63` | 2026-12-18 | personal-v1.5.20（草稿）以内容对齐方式带入 `2febc51c..c9e59b63`，非 merge |
+| 最近核对 upstream/main | `c4dab8866a60cf341f0cef43bb9f5c86e4c87509`（官方 v1.5.62 之后） | 2026-12-21 | 经代理 fetch 成功；只读评估，未集成，逐项结论见本文件同日条目 |
 
 快进时合入的 3 个上游提交（fork 无任何本地改动时直接 ff，无冲突）：
 - `72d83158` fix(trae-cn): discover classic "Trae CN" data directory (#881) — 采集器目录发现修复，**采纳**。

@@ -2,10 +2,88 @@
 
 > 每次任务结束时更新。区分"设计完成 / 代码完成 / 测试通过 / 平台构建通过 / 真实网盘与双机实测通过"。
 
-**更新时间**：2026-12-13（personal-v1.5.19 已发布）
-**当前阶段**：**personal-v1.5.19 已发布**（release 480055479，latest，tag/源码 `d1a1d414`）。出货线 = `codex/personal-release-20261027`。
+**更新时间**：2026-12-21（只读评估；personal-v1.5.19 仍是最新发布，1.5.20 为未发布草稿）
+**当前阶段**：**personal-v1.5.19 已发布**（release 480055479，latest，tag/源码 `d1a1d414`），本机 Mac 安装的也是 1.5.19。出货线 = `codex/personal-release-20261027`，顶端 `2433e50b`（版本 1.5.20，2026-12-18 构建的**草稿，未发布**）。
 
-## 本轮：personal-v1.5.19 — 对话同步列表显示 Antigravity IDE 会话名（2026-12-13，Mac 侧）
+## 本轮：官方更新评估 + 本机体检（2026-12-21，Mac 侧，只读评估、未改源码）
+
+- **本轮范围**：用户要求查看官方近期更新、判断哪些值得跟进，并检查本机应用近期运行情况、判断有没有需要修复的问题。本轮只做评估：仓库源码未改（HEAD `2433e50b`），未提交、未构建、未发布，没有动已安装的应用与真实数据目录。探针与候选补丁都在 `/tmp` 的导出树和数据副本上运行，结束后已删除；本文件与 `UPSTREAM.md` 的更新是本轮对仓库的唯一改动。
+- **官方更新结论**（逐项证据见 `UPSTREAM.md` 同日条目）：`git fetch upstream` 到 `c4dab886`（官方 v1.5.62 之后），相对出货线已对齐的 `c9e59b63` 新增 25 个提交。
+  - 建议纳入：GLM-5.4 / GLM-5.3-FlashX / Gemini Helium / step-5 / MiMo V2.6 官方定价（`e993d1a6`、`a4f93d30`、`03919eec`、`5ad11b29`、`20dec409`）；#1315 会话扫描复用（`5425dd0b`）；#1302 Codex 配置注释容错（`f31e9edf`）；`cf76a3ca` 里的 #1128 / #1242；#1305 菜单栏图标需手工移植。
+  - 不纳入：#1304（fork 已有有界解码）、Wrapped 官方云五个提交、GitHub 星标两个提交、官方账号修复、发布与 CI 提交。FreePi 采集器（`4266a2ef`）下轮带上。
+  - 官方价格已对照 docs.z.ai 与 Google 定价页核对，与上游取值一致。
+- **补记 personal-v1.5.20（2026-12-18，另一会话，当时未留文档）**：
+  - 源码：出货线 `346714f1` 以内容对齐方式带入上游 `2febc51c..c9e59b63` 的统计层（536 个文件，+109,837 / −9,261），随后四个提交修复合并造成的损坏：`9b2be8aa`（Windows 托盘）、`da48575f`（macOS 工作流先装根依赖）、`7abcea9c`（UpdateChecker 尾部与缺失的 `#endif`）、`2433e50b`（启动条件、菜单栏图标路径、动画开关）。版本三处一致为 1.5.20。`c9e59b63` 不是 HEAD 的祖先。
+  - 远端：分支与轻量标签 `personal-v1.5.20` → `2433e50b` 已推送；release 487355217 **仍是草稿**（2026-12-18T03:22:15Z 创建，未发布），latest 仍是 1.5.19。草稿资产：`SHA256SUMS.txt`（212 B）、macOS DMG 81,812,522 B（`1a2a2da5…68d8b`）、Windows Setup 386,448,629 B（`3d1c797e…082a`）。个人 macOS 工作流前三次失败（run 50213633646 / 50214309923 / 50215052267），第四次 run 50216653948（`2433e50b`）成功。
+  - 本轮核实的代码层状态（HEAD，临时导出树）：Node 全量 5424：5400 过 / 7 失败 / 17 跳过 / 0 取消——7 项是临时导出树固有失败，逐个文件在真实检出里单独运行都通过；dashboard typecheck、lint 通过，vitest 1569：1560 过 / 9 失败（`api.account-cache` 7、`SettingsPage` 1、`MenuBarSection` 1，均为既有基线）；guardrails、versions（v1.5.20）、copy 2638、locale、ui-hardcode、bot-frames 通过；§2 移除项在位（dashboard 6 个页面，`dashboard/src` 不引用 InsForge SDK / Sentry / PostHog）。
+  - 草稿 DMG：SHA-256 与 `SHA256SUMS.txt` 一致，`hdiutil verify` VALID，ad-hoc 签名完整，包内 `src` / `bin` / `package.json` 与 HEAD 零差异，包内 Node 22.22.2；隔离 HOME `:17897` 冒烟约 1 秒就绪，首页 / revision / summary / sessions / usage-limits / machine-id 均 200，WebDAV 状态端点要求鉴权（401，符合预期）。应用本体比已安装的 1.5.19 大 12 MB，`node_modules` 多 9 MB，全部来自 Sentry 系列依赖增长（32.20 → 41.24 MB），而 fork 不接 Sentry。
+  - **未验证**：没有找到 macOS 原生应用在真机启动过的记录——工作流前三次失败（"合并损坏"）、第四次只做了编译与产物断言，四个修复提交没有实机证据，本轮也只对包内服务做了冒烟；草稿里的 Windows 安装包本轮没有下载和验证；1.5.20 新增的 Antigravity 会话分析没有做验收。
+- **本机体检（已安装的 1.5.19，只读）**：
+  - 正常：应用进程自 2026-12-13 13:05 连续运行近 8 天，无崩溃报告（11 月以来 DiagnosticReports 里没有 TokenTracker 条目），CPU 累计应用 15 分钟 / 服务进程 60 分钟；服务只监听 `127.0.0.1:17680`，首页约 10 ms、汇总约 93 ms。WebDAV 已配置且正常：30 分钟间隔，最近一次成功 2026-12-21 11:48（用时约 19 秒），无失败、无退避、非部分成功；12 月上传 50.5 MB / 下载 137.6 MB；另一台 Windows 设备最近在 2026-12-21 09:54 同步。采集新鲜：Codex / Claude / Antigravity 到当天上午的桶；ZCode 数据库里 30 天已完结请求与本地 API 逐项相等（8886 条 → 非缓存输入 54,239,144 / 输出 9,106,289 / 缓存读 2,673,349,760）。近 30 天本机 51.8 亿 token / $1178（全部设备 90.0 亿 / $1797，按订阅 API 等价估算）。
+  - 额度：Codex Plus、Antigravity Pro（4 窗口）、ZCode Pro（已存 Key）读取正常；Claude 走自定义后端（`https://open.bigmodel.cn`），额度不适用、费用未知；Cursor 报 "session expired"（本机未装 Cursor.app）；WorkBuddy 未启动。
+- **发现的问题（按优先级）**：
+  1. **P1 会话明细长期存储被冻结（fork 自有缺陷，1.5.19 与 1.5.20 都有）**。`fork-history/sessions.json` 与 sidecar 重合的 700 个会话里有 363 个停在第一次见到时的数值（Claude 7 / Codex 79 / ZCode 277），这 363 个的 Token 合计长期存储 44.3 亿、sidecar 84.9 亿；例如 `sess_1768da7d…` 长期存储 14 次调用 / 765,802 token，sidecar 是 918 次 / 4.75 亿。长期存储经 WebDAV 会话同步传给另一台机器。仪表盘总量不受影响（来自 `queue.jsonl`）。
+     - **根因（三层）**：
+       ① 本机有两个超大的 Codex 归档（`~/.codex/sessions/2026/10/15/rollout-2026-10-15T20-04-16-….jsonl.zst` 327,943,657 B、`~/.codex/archived_sessions/rollout-2026-09-12T17-26-00-….jsonl.zst` 122,464,713 B），解压后超过 256 MiB 的读取上限，会话扫描每次都跳过它们（sidecar 元数据 `skipped_files: 2`，`source_health.codex.failed_units: 2`）；
+       ② `src/lib/fork-view.js` 的 `collectSessions` 只要扫描有任何跳过文件，就不更新任何已有记录——本意是防止不完整读取把长期记录改小，结果是这两个文件冻结了全部 363 条（journal 里 156 个会话哈希各只写入过一次）；
+       ③ `src/lib/fork-journal.js` 的 `writeUnlocked` 在单笔事务超过压缩预算时直接重写 base，却没有清空旧 journal，而 `load()` 会把 journal 全部重放到新 base 上，旧值覆盖新值。平时不触发（base 自 2026-10-31 没有重写过），但修复 ② 之后第一次重建会一次改写两百多条，正好落进这条路径。
+     - **候选修复（只在隔离数据副本上验证，未写入仓库）**：A. 守卫收窄为"扫描不完整时只阻止向下修正"——新总量小于长期记录才跳过；B. 直接重写 base 时同时清空 journal。结果：只上 A，363 → 158（其余被 ③ 挡回）；A + B，**363 → 30**（Claude 4 / Codex 10 / ZCode 16，都是"长期记录偏大、向下修正被阻止"），base 重写为 16.08 MB，journal 清空，耗时 30–35 秒。两处改动的全文（未应用、未提交）：
+
+       ```diff
+       --- a/src/lib/fork-view.js
+       +++ b/src/lib/fork-view.js
+       @@ -315,14 +315,19 @@
+            durable.withTransaction([file, snapshot], async () => {
+              const prior = await durable.read(file, {});
+              const before = JSON.stringify(prior);
+       +      const scanIncomplete = Boolean(observed.skippedFiles || observed.incompleteDirs?.length);
+              for (const [key, rows] of groups) {
+       -        // Incomplete reads cannot revise a durable record downward.
+       +        const row = rows[0];
+       +        const oldRow = prior[key]?.[0];
+       +        // Incomplete reads cannot revise a durable record downward. A skipped or
+       +        // partially read file only affects its own session, so rows that did scan
+       +        // may still grow (or be re-priced) while unrelated files stay unreadable.
+                if (
+       -          (observed.skippedFiles || observed.incompleteDirs?.length) &&
+       -          prior[key]
+       +          scanIncomplete &&
+       +          oldRow &&
+       +          (Number(row.total_tokens) || 0) < (Number(oldRow.total_tokens) || 0)
+                )
+                  continue;
+       -        const row = rows[0];
+                // Ignore pricing-only changes when deciding whether usage was revised.
+                const signature = JSON.stringify({
+                  tokens: row.tokens,
+       --- a/src/lib/fork-journal.js
+       +++ b/src/lib/fork-journal.js
+       @@ -176,7 +176,12 @@
+          // A transaction at least as large as the compaction budget would append and
+          // then rewrite the base anyway; write the base once instead.
+          if (lineBytes >= compactionBudget(Number(base.size))) {
+       -    await atomicWrite(file, data); invalidate(file); return;
+       +    // The new base already contains every earlier journal transaction. The old
+       +    // journal must go with it: replaying it over the new base would revert each
+       +    // key it touches to its older journal value.
+       +    await atomicWrite(file, data);
+       +    await atomicWrite(file + '.journal', '', true);
+       +    invalidate(file); return;
+          }
+          // Open without O_APPEND: on Windows an append-mode handle lacks the access
+          // rights for SetEndOfFile, so truncating a torn tail would always fail with
+       ```
+     - **"剩余 30 个"的更正（发布轮复核）**：评估时以为这些记录需要一次完整扫描来"向下修正"，这个判断不对。这类记录是长期存储大于当前扫描值（按当时数据 24 个：Claude 2 / Codex 6 / ZCode 16；长期存储合计 30.1 亿 token，sidecar 4.3 亿），在扫描不完整期间保持不改小正是守卫该起的作用——其中 2 个 Claude 会话的 sidecar 缓存行本身就是严重欠读的旧值（6.6 万 / 754 万 token，而用 HEAD 扫描器直读同一个文件得到 13.3 亿 / 2.4 亿；文件一有改动重扫后缓存行才恢复），若允许向下修正会把保留的历史改没。ZCode 的 16 个各只差一次调用（合计 42 万 token）。所以不给"超限归档"设豁免；让扫描真正完整的办法（流式解析超限归档）留作后续。
+     - **未做**：只验证了一次重建；"连续两次采集不重复 / 源日志删除后历史保留"回归、Windows 机器是否同样受影响、会话同步到另一台机器后如何收敛，都没有验证。
+     - **界面看不到这个不完整**：本地 API 的 `sessions` 响应里 `skipped_files` 恒为 0、`partial` 恒为 false——`fork-view.js` 的 `sessions()` 返回的是长期存储快照，不带扫描元数据，而 sidecar 元数据是 `skipped_files: 2`。
+  2. **P1 官方 TokenTracker 残留仍在运行（清理需用户授权）**。三个工具的 hook 仍指向旧官方运行时 `~/.tokentracker/bin/notify.cjs`（2026-10-05，运行时 `tokentracker-cli` 1.1.11）：`~/.claude/settings.json`（Stop、SessionEnd）、`~/.gemini/settings.json`（SessionEnd）、`~/.codex/config.toml` 的 notify 链（挂在 Computer Use 客户端的 `--previous-notify` 里）。个人版不依赖 hook（服务进程定时跑后台 sync），这些 hook 只是让旧运行时在每轮结束后继续解析并写它自己的 `queue.jsonl`（2026-12-21 10:25 仍在写）；旧运行时每天一次的匿名心跳也还在发（内容是机器标识哈希、应用版本、平台，不含用量），2026-12-21 09:50 成功发往官方 InsForge 主机。`cloud-device-token.json` 仍在磁盘，但运行时解析不到 deviceToken，上传状态文件自 2026-10-24 没有变化——没有发现用量上传。另有一个官方小组件僵尸进程（PID 37076，2026-10-12 起，应用本体已删除）与 `~/.tokentracker` 102 MB。AGENTS.md §2 要求成品运行路径真正去掉，本机还差这一步。
+  3. **P2 1.5.20 草稿悬空**：未发布、原生应用没有真机验证、当时没有留文档。建议先在真机验证 macOS 应用，再决定发布还是并入下一批。
+  4. **P3 回环 IPv6 连接被拒的日志噪音**：应用用 `localhost:17680`，服务只绑 `127.0.0.1`，系统日志两天里约 770 条 `::1:17680` 连接被拒（每小时 9–34 条），随即回退 IPv4，功能正常。改 origin 会换掉 WebView 的 localStorage 来源，不建议为此改动。
+  5. **可清理项（需用户确认）**：`~/Library/Application Support/TokenTrackerPersonal/Backups` 623 MB（10 月的 1.4.12 / 1.4.13 / 1.4.17 备份）、同级 `TokenTrackerPersonal-install-backup-1.4.20.noindex` 142 MB、`~/Library/Preferences` 里 168 个 `tokentracker.test.*` plist、个人数据目录里的遗留 `cursors.json`（23.7 MB，2026-11-06）与半个 MB 的 `session.queue.jsonl.69899.…tmp`（2026-10-27）、`windows-host.log`（2026-12-18 跑 Windows 测试时经 Wine 写进了真实目录）、一台已失联的导入设备（Windows，最近同步 2026-11-02）。
+  6. **测试环境陷阱**：在 Claude Code 的 shell 里跑 `npm test` 会继承 `ANTHROPIC_BASE_URL`，使 44 项 `usage-limits` 用例误报失败，要先取消该变量；机器标识在隔离 HOME 下退化为硬件指纹，与真实应用相同——测试实例绝不能指向真实 WebDAV。
+  7. 会话同步日志里 2026-11-21 有两次上传失败（`webdav payload publish failed with 409`），之后的上传正常，没有复现。
+
+## 上一轮：personal-v1.5.19 — 对话同步列表显示 Antigravity IDE 会话名（2026-12-13，Mac 侧）
 
 - **本轮授权**：2026-12-13 用户截图反馈：对话同步列表里 Codex 显示重命名后的对话名，Antigravity 显示 `<USER_REQUEST>` 原始模板文本或（无标题），无法辨认要迁移的会话；要求修复并检查其他 coding agent 的同类问题，修复后发布双系统新版本。沿用既定发布模式（不发布 npm、不写上游、不动 Actions、不覆盖安装本机应用）。
 - **排查（对话同步三个 adapter 全查）**：Codex 标题来自 `~/.codex/session_index.jsonl` 的 `thread_name`（重命名名）✓；ZCode 来自原生 db `session.title`（本机核对有真实名称）✓；**Antigravity 损坏**——`deriveTitle` 只读 transcript 首条 `USER_INPUT` 原文（泄漏 `<USER_REQUEST>`/`<ADDITIONAL_METADATA>` 模板），从不读 IDE 存放侧边栏名的 `conversation_summaries.db`；定时/远程任务会话（无用户输入）落到（无标题）。真机核对：`conversation_summaries.conversation_id` 与 brain 目录名一致，重命名标题与 IDE 显示一致。
@@ -134,6 +212,7 @@
 
 | 日期 | 范围 | 结果 |
 |---|---|---|
+| 2026-12-21 | 只读评估（未改源码）：HEAD `2433e50b`（1.5.20 草稿）临时导出树上的 Node 全量、dashboard 全量与校验器；上游区间新用例 229 项；候选补丁套用后的临时副本；草稿 DMG 挂载冒烟；隔离数据副本上的会话冻结复现 | Node 5424：5400 过 / 7 临时树固有（逐个单独运行均过）/ 17 跳过 / 0 取消；dashboard vitest 1569：1560 过 / 9 既有基线，typecheck / lint 通过；guardrails / versions / copy 2638 / locale / ui-hardcode / bot-frames 通过；上游用例 181 过 / 48 失败，套用建议补丁后剩 22 项官方云用例；草稿 DMG 内服务 `1.5.20` 冒烟各端点 200；冻结修复 A + B 在隔离副本上 363 → 30（剩余 30 个待定方案） |
 | 2026-12-13 | `1.5.19` Antigravity 会话名：合并树全量 `npm test` + 定向 vitest + 全部校验 + 双平台重建冒烟 | Node 4341：4322 过 / 2 既有遗留 / 0 取消；UsageLimitsPanel 69 + SessionSyncPanel 7 = 76/76；校验器与 lint/typecheck/build 全绿；`dotnet test` 186/186；真机 38 个 Antigravity 会话标题全可辨认（0 无标题 / 0 泄漏）；macOS DMG 挂载冒烟 `1.5.19` + Wine win-x64 `node.exe` 17/17 + 打包内服务端隔离冒烟 `1.5.19` |
 | 2026-12-10 | `1.5.18` ZCode 手动 Key 入口：全量 `npm test` + dashboard 全量 vitest + 全部校验 + 双端冒烟 + Windows 实机应用内升级 | Node 4342：4291 过 / 2 既有遗留 / 0 取消 / 49 跳过；dashboard 1416：1410 过 / 6 既有基线；校验器与 lint/typecheck/build 全绿；`dotnet test` 185 过 / 1 跳过；打包内 win-x64 `node.exe` 后端定向 324（322 过 / 2 跳过）+ 服务端隔离冒烟 `1.5.18`；macOS run 48536657758 成功；Windows 实机：更新器下载 → SHA256 校验 → 静默安装 → 自动重启到 1.5.18 |
 | 2026-12-06 | `1.5.17` 今日用量一致化：全量 `npm test` + dashboard 全量 vitest + 全部校验 + 隔离端到端 + 双端冒烟 | Node 4340：4320 过 / 2 既有遗留 / 1 超时取消（单独重跑 3/3）；dashboard 1414：1406 过 / 7 既有基线 + 1 超时抖动（单独重跑 7/7）；校验器与 lint/typecheck/build 全绿；`dotnet test` 186/186；隔离端到端写入后 2–3 秒自动重读；macOS `:17897` 冒烟 `1.5.17` + Wine win-x64 `node.exe` 13/13 |
@@ -145,20 +224,26 @@
 
 ## 下一步（按优先级）
 
-0. **等用户决定 Antigravity 额度读取路径**（跟进上游改走官方 CLI，或保留现状）；决定后才能确定下一轮集成范围。未获授权前不集成、不构建、不发布。
-1. **两台机器应用内更新到 `1.5.19`**：Mac 与 Windows 都在应用内点击"检查更新"——本版累积 1.5.18 的 ZCode Key 入口与本轮的对话同步 Antigravity 会话名修复（列表里能看到重命名后的对话名，跨机迁移可直接辨认）。Windows 本机 1.5.18 已由更新器升级（2026-12-10），再次检查更新即得 1.5.19。
-2. **Windows 实机 GUI 验收**：应用内升级（1.5.17 → 1.5.18）与限额页 ZCode 卡片已于 2026-12-10 留证；托盘菜单、升级时的通知气泡等其余界面交互仍未系统验收。
-3. dashboard/原生端按 M2c/M2d 清单切除残留云 UI（本轮 dashboard 暂取上游终态，云端点 fail-closed）。
-4. M3/M4 剩余（device 过滤、pricing reload 入口已在出货线以 reloadPricing 形式存在，需对齐检查）。
-5. 可选清理（需用户确认后再删）：Windows 本机安装目录里的死文件（嵌套 `EmbeddedServer\EmbeddedServer` 2312 个文件 / 131.5 MB、历史 `main-*.js`），以及仓库里的旧草稿 release `personal-v1.4.17`。两者都不被引用。
-6. 既有测试失败单独处理：Node 两条（`windows-launch-activation`、`windows-server-manager-lifecycle`）与 dashboard 六条，均为 1.5.13 合并遗留。
-7. 下游集成评估候选（2026-12-13 UPSTREAM 条目）：Orca/Antigravity 采集改进（`7a2b2ad4` 等）、UTC 以东 Codex 恢复会话（`e2d9310c`）、macOS 睡眠暂停刷新（`9dfa3c0c`）。
+0. **等用户决定（2026-12-21 提出）**，未获授权前不改源码、不集成、不构建、不发布：
+   - 会话明细冻结修复（`fork-view.js` 守卫 + `fork-journal.js` 清 journal）是否落地，两个超限的 Codex 归档怎么处理；
+   - 是否清理本机的官方 TokenTracker 残留（三个工具的 hook、`~/.tokentracker`、小组件僵尸进程）；
+   - 是否采纳本轮建议的上游批次（见 `UPSTREAM.md` 2026-12-21 条目），以及改价后已结束会话的冻结费用怎么处理；
+   - 1.5.20 草稿：先真机验证 macOS 应用再发布，还是并入下一批一起出；
+   - 可选清理项（上面的第 5 条）是否执行。
+1. **修复会话明细冻结**：守卫收窄 + 直接重写 base 时清空 journal（候选补丁已在隔离副本验证 363 → 30），与 #1315 合并设计；为剩余 30 个定方案；补"连续两次采集不重复 / 源日志删除后历史保留"回归；核实 Windows 机器是否同样受影响。
+2. **1.5.20 去向**：在真机启动并验证 macOS 原生应用（四个"合并损坏"修复提交都还没有实机证据）。
+3. **Windows 机器应用内更新到 `1.5.19`**（Mac 已是 1.5.19）；Windows 实机 GUI 其余界面交互仍未系统验收。
+4. **既有测试失败单独处理**：dashboard 9 条（`api.account-cache` 7、`SettingsPage` 1、`MenuBarSection` 1）。Node 两条历史失败（`windows-launch-activation`、`windows-server-manager-lifecycle`）在 1.5.20 HEAD 上已通过。
+5. dashboard/原生端按 M2c/M2d 清单切除残留云 UI；M3/M4 剩余（device 过滤、pricing reload 入口需对齐检查）。
+6. 可选清理（需用户确认后再删）：Windows 本机安装目录里的死文件（嵌套 `EmbeddedServer\EmbeddedServer` 2312 个文件 / 131.5 MB、历史 `main-*.js`），以及仓库里的旧草稿 release `personal-v1.4.17`。两者都不被引用。
+7. 下游候选：Antigravity 额度读取路径（2026-12-05 起待决）；FreePi 采集器（`4266a2ef`）；`cf76a3ca` 里未单独评估的 #1313 原生限额偏好同步与 Doubao 部分。
 
 ## 阻塞与依赖用户事项
 
 - 用户决定：Antigravity 额度读取路径是否跟进上游（官方 CLI）。
-- 用户操作：Mac / Windows 应用内更新到 `1.5.19`。Windows 本机已是 1.5.18：ZCode 卡片展开后有"使用 API Key"；本机自动读取 ZCode 遗留 Key 目前可用，是否改填专用 Key 由用户决定。
-- 坚果云：Windows 本机的同步正常（升级后首次同步 2026-12-10 20:07 成功）；Mac 端 WebDAV 是否已配置本轮未核实（原记录为待填应用密码）。
+- 用户决定（2026-12-21 新增）：会话明细冻结修复与超限归档处理、官方残留清理、上游批次采纳与冻结费用口径、1.5.20 草稿去向、可选清理项。
+- 用户操作：Windows 机器应用内更新到 `1.5.19`。Windows 本机上次记录为 1.5.18：ZCode 卡片展开后有"使用 API Key"；本机自动读取 ZCode 遗留 Key 目前可用，是否改填专用 Key 由用户决定。
+- 坚果云：Mac 端 WebDAV 已配置且正常（2026-12-21 核实：30 分钟间隔，最近成功 11:48，无失败）；Windows 本机同步正常（2026-12-21 09:54 仍有同步）。
 - 未授权项不变：npm、上游写入、Actions 开关、手动覆盖安装本机应用。
 
 
