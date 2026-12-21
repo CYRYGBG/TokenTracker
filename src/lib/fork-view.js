@@ -315,14 +315,19 @@ async function collectSessions(
     durable.withTransaction([file, snapshot], async () => {
       const prior = await durable.read(file, {});
       const before = JSON.stringify(prior);
+      // A skipped file only withholds its own session (or leaves a grouped one
+      // partially read); an unreadable directory or database leaves a source's
+      // rows stale. Neither makes the rows that were read in full unreliable.
+      const scanIncomplete = Boolean(observed.skippedFiles || observed.incompleteDirs?.length);
       for (const [key, rows] of groups) {
-        // Incomplete reads cannot revise a durable record downward.
-        if (
-          (observed.skippedFiles || observed.incompleteDirs?.length) &&
-          prior[key]
-        )
-          continue;
         const row = rows[0];
+        const old = prior[key]?.[0];
+        // Incomplete reads cannot revise a durable record downward: a stale
+        // or partial row must never shrink retained history. Growth and
+        // re-pricing still land, so one permanently unreadable file cannot
+        // freeze every other session at the value first seen.
+        if (scanIncomplete && old && (Number(row.total_tokens) || 0) < (Number(old.total_tokens) || 0))
+          continue;
         // Ignore pricing-only changes when deciding whether usage was revised.
         const signature = JSON.stringify({
           tokens: row.tokens,
@@ -338,7 +343,6 @@ async function collectSessions(
             ),
           ),
         });
-        const old = prior[key]?.[0];
         row.fork_usage_revision = signature;
         row.fork_frozen_cost_usd =
           old?.fork_usage_revision === signature
