@@ -1,7 +1,7 @@
 {
-  "checkedAt": "2026-10-31T02:10:13.961Z",
-  "version": "1.4.20",
-  "upstream": "e28c90dd518b328315979b965391102ec1f026e0",
+  "checkedAt": "2026-12-21T08:45:52.328Z",
+  "version": "1.5.21",
+  "upstream": "85f7b6950856666c9b10a0b32fee495ff2ca79d5",
   "dashboard": "dashboard/dist",
   "embeddedServer": "TokenTrackerBar/EmbeddedServer",
   "architecture": "darwin-arm64",
@@ -9,8 +9,8 @@
   "nodeSha256": "31c9b901f72536e3710fb91381bc9371c5ee7880bdea9a03383a8d6e5d05949c",
   "comparisons": {
     "src": {
-      "files": 137,
-      "sha256": "afe08b03300accacc5c624f72c5de8579b40ed15d82ec1e4de16fa059ee42ae5",
+      "files": 186,
+      "sha256": "2e49ba2f365d9d126f1414322f18593c69e78563c52d963dc687ae25edee53f3",
       "matchesWorkspace": true
     },
     "bin": {
@@ -19,16 +19,16 @@
       "matchesWorkspace": true
     },
     "dashboard/dist": {
-      "files": 180,
-      "sha256": "35202a778b1ad1438ef973ff04d56e4f7a588da0077d5597d52a60aae4c5940a",
+      "files": 200,
+      "sha256": "a2637aa249774f971bc5f8f7937165d89a8cce4d27b1a29f99e3017224e162d1",
       "matchesWorkspace": true
     },
     "package.json": {
-      "sha256": "8e6472a6dc3f830066010ce6b491ccbd6ce1034566e18b6c097457262ee30b33",
+      "sha256": "c6390d77e284afa65d6edda9fc0dd576b630d6ebd9d5267ba72a2fcbc14b4e90",
       "matchesWorkspace": true
     },
     "package-lock.json": {
-      "sha256": "1508f275499b5a0fc1555ff6adf1af0e732c3345164b7721c252c1ee9534b340",
+      "sha256": "bcb841081c42fb05ad299941f9a837e9b92387a92a6bde2354b1880fdd06b965",
       "matchesWorkspace": true
     }
   },
@@ -51,12 +51,12 @@
   },
   "installers": {
     "TokenTrackerPersonal-macOS-arm64.dmg": {
-      "bytes": 65090503,
-      "sha256": "c61bd0e5ed4f45ababf773446a652636aa7d01ac2b5bef5556ee396060033a78"
+      "bytes": 75302050,
+      "sha256": "40d10c4df8e550c21e043e1b77e6800ad63daecda666ee69532c4678f5e3f6b0"
     },
     "TokenTrackerPersonal-Windows-x64-Setup.exe": {
-      "bytes": 299795580,
-      "sha256": "0a6d87df774700e94011f0b9c5a17a366dcdfc37b20abf3da9656735d4867213"
+      "bytes": 381881659,
+      "sha256": "9838eff4c4ba134257de7e1bc93d95c31c20c9cb60e3918f366fa10b45baf2e7"
     }
   },
   "windowsRealMachineVerified": false

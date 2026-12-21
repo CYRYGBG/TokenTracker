@@ -1,5 +1,43 @@
 # UPSTREAM 跟踪与 Fork 改动地图
 
+## 2026-12-21 personal-v1.5.21 集成检查点
+
+用户在只读评估（下一节）之后授权"按你推荐的来吧，然后发布双系统新版本"。发布源码 `451d2c8c`（标签 `personal-v1.5.21`），出货线由 `2433e50b`（1.5.20 草稿）前移 17 个提交。`c9e59b63` 仍不是 HEAD 的祖先：统计层对齐靠的是 1.5.20 的内容对齐，本轮沿用同一做法。
+
+**采纳（统计层与后端，按内容套用，保留上游作者）**：
+
+| 上游 | 内容 | fork 提交 | 验证 |
+|---|---|---|---|
+| `f31e9edf` #1302 | Codex `config.toml` 的 `notify` 数组里的注释不再导致解析失败 | `a0c5caae` | 上游用例 |
+| `5425dd0b` #1315 | serve 启动时不再重复解析没改过的 Codex transcript | `e979e311` | 上游用例；真实数据副本上第二次会话构建 0.6–1.3 秒 |
+| `a4f93d30` #1318 | Gemini Helium 官方价 | `d055db2e` | 对照 ai.google.dev |
+| `e993d1a6` #1319 | GLM-5.4、GLM-5.3-FlashX 官方价 | `62e365a8` | 对照 docs.z.ai |
+| `03919eec` #1320 | `Gemini4Helium` 别名 | `88a8a7ad` | 上游用例 |
+| `5ad11b29` #1323 | StepFun step-5 / step-5-preview 官方价 | `140d5045` | 上游用例 |
+| `20dec409` #1324 | Xiaomi MiMo V2.6 官方价 | `1f968472` | 上游用例 |
+| `cf76a3ca` 的 #1128 / #1242 后端部分 | 过期的 Cursor 会话如实报告、带 BOM 的 Cursor CSV 能读、Qoder 数据读不了时报告 | `ab53a1a9` | 上游用例 |
+
+定价用例的处理（`aed3310c`）：上游的官方价比对同时对照本地匹配器与官方 Cloudflare worker。fork 没有 `cloudflare/worker/src/report-pricing.ts`，`dashboard/edge-patches` 里也没有这批新价格，所以 17 项纯官方云比对显式跳过（`test/helpers/official-cloud.js`），5 项混合用例只保留本地断言。独立复核逐个与上游原文比对：只去掉了 `account` / `pub` / `loadEdgePricing` 相关断言，本地价格断言一条没删。
+
+**未采纳**：
+- `cf76a3ca` 的 #1305（菜单栏图标在外观切换时刷新）：它把 3 个 Swift 文件的状态栏更新重构成 `MenuBarStatusItemMutationPlan` / `compositeImageCache`，收益只是外观切换时的一次刷新，留待手工移植。同一提交里的 #1313 / #1293 / #1287 仍待评估。
+- #1304（fork 已有有界解码）、Wrapped 官方云五个提交、GitHub 星标两个提交、官方账号修复 `a1eabef5`、发布与 CI 提交。FreePi 采集器 `4266a2ef` 留下一轮。
+- 本轮开始时的 `71ae946b`、`df902f23`、`85f7b695`（Wrapped 托管回顾、发布提交、dashboard 云同步偏好存储）。
+
+**fork 自有改动（随本版发布）**：
+- 会话明细长期存储：`bf2b1b16`（守卫收窄）、`451d2c8c`（用量相同但结束更早的读数不落盘）、`7e964c2f`（超长事务先记 journal 再并入 base）。`08551003` 的"重写 base 后清空 journal"已被 `7e964c2f` 的单一写入路径取代。
+- 定价纠正：`6d3dd83e`，新模块 `src/lib/fork-price-fixes.js`。
+- macOS：`eda4220e`，`TOKENTRACKER_PERSONAL_PORT` 只用于隔离验证，不设时行为不变。
+
+**评估条目里的两处更正已在原处写明**，以更正后的为准：定价与冻结估值的口径（下一节"定价与冻结费用"一条），以及"冻结修复后剩余 30 个需要向下修正"（它们是长期记录大于当前扫描值的会话，保留原值正是守卫该做的，见 STATUS 评估条目）。
+
+**按规范的回归**：
+- 连续两次采集不重复：真实数据副本上第二次会话构建除正在使用的会话外无变化；账本重估第二遍无变化。
+- 源日志删除后历史保留：`test/fork-session-history-incomplete.test.js` 与既有 `fork-end-to-end`、`fork-prefs-pricing` 用例覆盖；真实数据上 31 个当前扫描值更小的会话保留原值。
+- 真实 WebDAV 双机、Windows 实机：未验证（见 STATUS）。
+
+**发布时的上游位置**：`git fetch upstream` 到 `c43500fe`（v1.5.64），比本轮开始时的 `85f7b695` 又多 7 个提交。按改动文件看，它们只动 `src/lib/local-api.js` 的官方云排空与账号视图选择器、dashboard 的云同步偏好与一处搜索框样式、`cloudflare/` Worker 与迁移、CI 与发布版本号，没有碰统计层（`rollout.js`、`session-analytics`、`pricing/`、`commands/`）和两端原生应用代码。本 fork 没有要跟进的，下一轮评估从这里开始。
+
 ## 2026-12-21 官方近期更新评估（未集成）
 
 用户要求查看官方近期更新并判断哪些值得跟进，同时体检本机应用（见 STATUS 同日条目）。按规范 `git fetch upstream` 成功：upstream/main 由出货线已对齐的 `c9e59b63`（官方 v1.5.58，2026-12-17）前移到 `c4dab8866a60cf341f0cef43bb9f5c86e4c87509`（2026-12-21 20:28 +0800），新增 25 个提交（无 merge）；GitHub latest 为 v1.5.62。区间内无撤回。同日发布轮开始前再 fetch 一次，upstream/main 已到 `85f7b695`（v1.5.63），又增 3 个提交——`71ae946b`（Wrapped 托管回顾与关闭记录）、`df902f23`（发布提交）、`85f7b695`（dashboard 云同步偏好的存储写入）——前两个属 Wrapped 官方云，第三个是官方云偏好存储，**均不纳入**。评估对象是出货线 HEAD `2433e50b`（版本 1.5.20，**草稿、未发布**）。`c9e59b63` 不是 HEAD 的祖先——1.5.20 的 `346714f1`（2026-12-18）以内容对齐方式带入 `2febc51c..c9e59b63`（140 个提交，v1.5.36–v1.5.58），不是 merge。

@@ -60,6 +60,27 @@ xcodebuild -project TokenTrackerBar.xcodeproj -scheme TokenTrackerBar -configura
 
 产物应为 `/tmp/tokentracker-personal-derived/Build/Products/Debug/TokenTrackerPersonal.app`。先直接运行独立产物，不拖入覆盖安装。检查菜单栏、面板、统计窗口共用范围；关窗后修改测试源，再等待采集和 WebDAV；唤醒后确认继续采集；退出后确认服务退出；验证开机启动设置刷新。实际 Keychain 存取及系统授权提示单独记录，未通过不得写通过。
 
+### 在已安装应用旁边隔离运行一份构建（1.5.21 起）
+
+应用端口固定为 17680。显式设置 `TOKENTRACKER_PERSONAL_PORT` 时，这份副本的服务与页面源一起改用该端口；正常启动不受影响。配合重定向 `HOME`，可以在已安装应用继续运行时验证一份新构建：不停已安装应用，不碰真实数据目录。
+
+```bash
+# 隔离 HOME：只放用量账本与冻结估值，不含 WebDAV、会话同步、API Key 等任何凭证
+T=$(mktemp -d); mkdir -p "$T/.tokentracker-personal/tracker"
+cp -c ~/.tokentracker-personal/tracker/{queue.jsonl,queue.state.json,project.queue.jsonl,project.queue.state.json,fork-cost-basis.json,fork-cost-basis.json.journal} "$T/.tokentracker-personal/tracker/"
+cp -Rc ~/.tokentracker-personal/tracker/fork-history "$T/.tokentracker-personal/tracker/fork-history"
+# 从只读挂载的 DMG 启动：不在 /Applications 下，静默更新检查按路径保护自动跳过
+hdiutil attach -nobrowse -readonly dist/reviewed/TokenTrackerPersonal-macOS-arm64.dmg
+HOME="$T" TOKENTRACKER_PERSONAL_PORT=17897 "/Volumes/TokenTracker Personal/TokenTrackerPersonal.app/Contents/MacOS/TokenTrackerPersonal" &
+```
+
+- `HOME` 重定向只隔离数据目录。**偏好不隔离**：macOS 的偏好经系统的 `cfprefsd` 读写，副本与已安装应用读的是同一份 `com.cyrygbg.tokentracker.personal`（往隔离 HOME 的 `Library/Preferences` 里放 plist 没有用）。所以不要在副本里改设置；它正常启动时最多刷新"额度最近一次成功结果"这一个缓存键，已安装应用下次刷新会覆盖回去。
+- 不要点"检查更新"：手动检查不看路径，会替换 /Applications 里的应用。不要切换"登录时启动"。
+- 登录项：偏好里没有 `LaunchAtLoginAutoEnabled` 时，应用首次启动会把自己注册成登录项。已安装应用启动过一次后这个标记就在共享偏好里，副本因此不会去注册；在一台从没装过个人版的机器上不要用这个办法。
+- WebKit 的 XPC 进程不继承 `HOME`，缓存仍在 `~/Library/Caches/com.cyrygbg.tokentracker.personal/WebKit/` 下按来源（端口）区分。
+- 退出用应用的正常退出（如 `NSRunningApplication.terminate`），子服务随之结束、端口释放。
+- 没有屏幕录制与辅助功能授权时，可以这样取证：`lsof -nP -iTCP:17897`（服务监听与 WebView 连接）、CoreGraphics 窗口列表（仪表盘窗口在屏上）、上述 NetworkCache 的 `Records` 里出现该端口的 `assets/main-*.js` 与厂商图标（说明页面已渲染出厂商卡片）。
+
 ## Windows 验收（需要 Windows + .NET 8 WindowsDesktop SDK）
 
 ```powershell

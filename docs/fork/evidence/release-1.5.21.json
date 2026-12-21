@@ -1,0 +1,60 @@
+{
+  "version": "1.5.21",
+  "releasedAt": "2026-12-21T16:58:27+08:00",
+  "sourceCommit": "451d2c8c98e77d6a37c4b3c2816532bd02277425",
+  "tagCommit": "451d2c8c98e77d6a37c4b3c2816532bd02277425",
+  "releaseId": 490923867,
+  "branch": "codex/personal-release-20261027",
+  "tag": "personal-v1.5.21",
+  "htmlUrl": "https://github.com/CYRYGBG/TokenTracker/releases/tag/personal-v1.5.21",
+  "authorization": "2026-12-21 用户明确授权（原话）：按你推荐的来吧，然后发布双系统新版本，有什么问题就请你顺手处理好就行，我只是要最终的双平台新版本而已。即实施只读评估里建议的修复与上游批次，并发布 macOS arm64 / Windows x64 个人版；沿用既定发布模式（不写上游/npm/Actions、不覆盖安装本机应用）。",
+  "baseline": "出货线 2433e50b（1.5.20 草稿，未发布）之上出 1.5.21；1.5.20 的草稿 release 487355217 与标签保持原样。",
+  "changes": [
+    "会话明细长期存储不再被一个读不了的文件冻结：扫描不完整时只拦用量变少、或用量相同但结束更早的读数（bf2b1b16、451d2c8c）",
+    "超长事务先记 journal 再并入 base，提交在任一处被中断都留下完整的旧状态或新状态（7e964c2f；08551003 的做法已被取代）",
+    "首次估算时价格错误或缺失的记录各重估一次：GLM-5.4、GLM-5.3-FlashX，以及估算时还没有价格的 Gemini Helium / hydrogen-tiered（6d3dd83e，新模块 src/lib/fork-price-fixes.js）",
+    "上游按内容套用：#1302、#1315、#1318、#1319、#1320、#1323、#1324，及 cf76a3ca 里 #1128 / #1242 的后端部分；#1305 未带",
+    "macOS 应用接受显式的 TOKENTRACKER_PERSONAL_PORT，只用于在已安装应用旁边隔离验证（eda4220e）"
+  ],
+  "verification": {
+    "unitTests": "发布源码 451d2c8c 全量 Node 5483 项：5448 过、0 失败、0 取消、35 跳过（17 项官方云价比对 + 平台限定）；dashboard 全量在 7794256b 上做（之后 dashboard 源码未改）：vitest 1569 项 1560 过 / 9 既有基线失败（api.account-cache 7、SettingsPage 1、MenuBarSection 1），typecheck、lint、build 通过；dotnet test 193/193（之后 C# 未改）",
+    "newTests": [
+      "test/fork-session-history-incomplete.test.js 5 项：可读会话继续增长；不完整扫描不向下修正、完整扫描会修正；用量相同但结束更早的读数不落盘；用量相同但结束更晚仍落盘；用量更多时即使结束更早也落盘",
+      "test/fork-journal-store.test.js 18 项，含：超长提交在两处文件替换的任一处被杀都留下完整状态，且下一次提交照常落盘",
+      "test/fork-price-fixes.test.js 4 项"
+    ],
+    "realDataCopy": "隔离 HOME 下复制真实数据（去掉 WebDAV、会话同步、API Key 等全部凭证；工具目录只读链接）：会话长期存储欠旧的 339 个全部追上用量，剩 3 个用量相同、结束时间差几毫秒到几分钟的记录按设计保留；31 个长期记录大于当前扫描值的会话保持原值；第二次构建 0.6 秒无变化。账本副本 226 条改估、合计 +$138.04、无记录丢失，第二遍无变化。",
+    "macOSBuild": "DMG 75,302,050 bytes：hdiutil verify VALID，codesign --verify --deep --strict OK（ad-hoc，未公证），Info.plist 与包内 package.json 均 1.5.21，fork-artifacts.cjs 通过（包内 src 186 个文件、bin、dashboard/dist、package*.json 与工作区一致，88 个原生源码哈希一致，包内 CLI 隔离冒烟）；记录见 artifacts.json 与 macos-build.json",
+    "macosNativeRun": "从只读挂载的 DMG、隔离 HOME、端口 17897 启动，已安装的 1.5.19 全程运行：应用与自己的服务起来且只监听回环；仪表盘窗口在屏上（1201×923）；WebView 从自己的服务取到 main-ChV7xkAL.js、样式、仪表盘分块与厂商图标；应用自己的服务在启动时完成长期存储升级（339 → 3）；两个进程对真实数据目录零引用；正常退出、子服务结束、端口释放；更新检查按路径保护跳过；登录项未变（共享偏好里已有自动启用标记，副本不会去注册）；无崩溃报告。边界：HOME 只隔离数据目录，偏好经 cfprefsd 与已安装应用共用，副本最多刷新过\"额度最近一次成功结果\"这个缓存键。未验证：像素级外观（本会话没有屏幕录制与辅助功能授权）。",
+    "windowsBuild": "本机交叉构建：dotnet publish（.NET 8.0.132）→ Windows 载荷与 macOS 包的生产依赖一致（2316 个文件，去掉 4 个 npm .bin 符号链接）→ verify-windows-package 389 个输入一致、包内 2963 个文件 → ISCC 6.7.3 编译成功（CrossOver tt-inno10）；记录见 windows-package-1.5.21.json",
+    "windowsWine": "CrossOver tt-smoke64：打包内 node.exe 跑 session-sync 17 项与本次改动相关的 27 项共 44 项——整组首跑 43/44（B 设备的上传项没拿到修订号），其后单独 3 次、整组 2 次、加 CPU 负载 4 次、冷启动 3 次均 44/44，根因未明；打包内服务在隔离 profile 下启动（首页 200、主程序包同名、鉴权端点 401）",
+    "windowsRealDevice": "未实机验收（仅本机交叉构建 + Wine 冒烟）；真实坚果云双机同步本轮未验证"
+  },
+  "assets": {
+    "sha256sums": {
+      "assetId": 914890734,
+      "sha256": "f7fc38fd82248aa4bdab57889dcfdaeb0a33582c0e14bbf656b2b34981673ae8",
+      "size": 212
+    },
+    "macOS": {
+      "assetId": 914890825,
+      "name": "TokenTrackerPersonal-macOS-arm64.dmg",
+      "sha256": "40d10c4df8e550c21e043e1b77e6800ad63daecda666ee69532c4678f5e3f6b0",
+      "size": 75302050
+    },
+    "windows": {
+      "assetId": 914896179,
+      "name": "TokenTrackerPersonal-Windows-x64-Setup.exe",
+      "sha256": "9838eff4c4ba134257de7e1bc93d95c31c20c9cb60e3918f366fa10b45baf2e7",
+      "size": 381881659
+    }
+  },
+  "remoteChecks": {
+    "assetsState": "三个资产均 uploaded；GitHub 服务端 digest 与本地 SHA256SUMS.txt 及本地文件 SHA-256 逐项一致，大小一致",
+    "anonymousHead": "三资产匿名 HEAD 均 HTTP 302（指向 release-assets.githubusercontent.com）",
+    "anonymousSums": "匿名下载的 SHA256SUMS.txt 与本地文件逐字节相同",
+    "latest": "匿名 releases/latest → personal-v1.5.21 (id 490923867)；两端应用内更新器用的就是这个接口，另带发布页回退"
+  },
+  "upstreamAtRelease": "c43500fe（v1.5.64）；比本轮开始时的 85f7b695 多出的 7 个提交只动官方云与发布，本 fork 无需跟进",
+  "proxy": "推送、上传与校验全程经 127.0.0.1:7897"
+}
