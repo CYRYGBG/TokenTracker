@@ -16,10 +16,12 @@ const ID_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const ID_B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const ID_C = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 
-async function writeRollout(home, id, total) {
+// A closing message that carries no usage: it only moves the session's end.
+const trailing = (ms) => ({ timestamp: stamp(ms), type: "event_msg", payload: { type: "agent_message", message: "done" } });
+async function writeRollout(home, id, total, extra = []) {
   const file = path.join(home, ".codex/sessions/2026/07/02", `rollout-2026-07-02T00-00-00-${id}.jsonl`);
   await fs.mkdir(path.dirname(file), { recursive: true });
-  const records = [{ timestamp: "2026-07-02T00:00:00.000Z", type: "session_meta", payload: { id } }, context(1, "model-a"), record(2, total)];
+  const records = [{ timestamp: "2026-07-02T00:00:00.000Z", type: "session_meta", payload: { id } }, context(1, "model-a"), record(2, total), ...extra];
   await fs.writeFile(file, records.map((x) => JSON.stringify(x) + "\n").join(""));
   return file;
 }
@@ -66,4 +68,54 @@ test("an incomplete scan never revises a durable record downward; a complete one
 
   await fs.rm(unreadableArchive(home));
   assert.equal((await build())[ID_A].total_tokens, 70, "the revised reading lands once nothing was skipped");
+});
+
+test("an incomplete scan does not replace a durable record with a reading that ends earlier for the same usage", async (t) => {
+  const { home, build } = await fixture(t);
+  // Read in full once: the session closes with a message that carries no usage.
+  await writeRollout(home, ID_A, 100, [trailing(50)]);
+  const whole = (await build())[ID_A];
+  assert.equal(whole.total_tokens, 100);
+  assert.equal(whole.ended_at, stamp(50));
+
+  // The part of the session after the last usage record is now unreadable, so
+  // the scan yields the same usage ending earlier.
+  await fs.mkdir(path.dirname(unreadableArchive(home)), { recursive: true });
+  await fs.writeFile(unreadableArchive(home), Buffer.from("not a zstd frame at all"));
+  await writeRollout(home, ID_A, 100);
+  const partial = (await build())[ID_A];
+  assert.equal(partial.ended_at, stamp(50), "a reading that ends earlier takes something away from the durable record");
+  assert.equal(partial.total_tokens, 100);
+
+  // With nothing skipped the shorter reading is a real revision and lands.
+  await fs.rm(unreadableArchive(home));
+  assert.equal((await build())[ID_A].ended_at, stamp(2));
+});
+
+test("an incomplete scan still records a session that grew without new usage", async (t) => {
+  const { home, build } = await fixture(t);
+  await fs.mkdir(path.dirname(unreadableArchive(home)), { recursive: true });
+  await fs.writeFile(unreadableArchive(home), Buffer.from("not a zstd frame at all"));
+  await writeRollout(home, ID_A, 100);
+  assert.equal((await build())[ID_A].ended_at, stamp(2));
+
+  await writeRollout(home, ID_A, 100, [trailing(50)]);
+  const grown = (await build())[ID_A];
+  assert.equal(grown.ended_at, stamp(50), "the same usage ending later still follows the source");
+  assert.equal(grown.total_tokens, 100);
+});
+
+test("an incomplete scan records a reading that carries more usage even when it ends earlier", async (t) => {
+  const { home, build } = await fixture(t);
+  await writeRollout(home, ID_A, 100, [trailing(50)]);
+  const first = (await build())[ID_A];
+  assert.equal(first.ended_at, stamp(50));
+
+  // The usage grew while the part after the last usage record became unreadable.
+  await fs.mkdir(path.dirname(unreadableArchive(home)), { recursive: true });
+  await fs.writeFile(unreadableArchive(home), Buffer.from("not a zstd frame at all"));
+  await writeRollout(home, ID_A, 150);
+  const grown = (await build())[ID_A];
+  assert.equal(grown.total_tokens, 150, "more usage is never held back by an earlier end time");
+  assert.equal(grown.ended_at, stamp(2));
 });

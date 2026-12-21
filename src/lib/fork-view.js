@@ -254,6 +254,19 @@ async function projects(trackerDir, url) {
     project_key: prefs.alias(r.project_key, pref.aliases),
   }));
 }
+// Whether replacing the durable record with a row read by an incomplete scan
+// would take something away. Usage never shrinks. A reading with the same
+// usage that ends earlier is a session whose tail was not read. A reading
+// that carries more usage always lands, whatever its end time: a record first
+// written before any usage was known can end past the session's real end.
+function takesAway(row, old) {
+  const now = Number(row.total_tokens) || 0;
+  const was = Number(old.total_tokens) || 0;
+  if (now !== was) return now < was;
+  const ended = Date.parse(old.ended_at || "");
+  const ends = Date.parse(row.ended_at || "");
+  return Boolean(ended && ends && ends < ended);
+}
 async function collectSessions(
   trackerDir,
   { home, force = false, recheck = false, scan = true } = {},
@@ -323,12 +336,12 @@ async function collectSessions(
       for (const [key, rows] of groups) {
         const row = rows[0];
         const old = prior[key]?.[0];
-        // Incomplete reads cannot revise a durable record downward: a stale
-        // or partial row must never shrink retained history. Growth and
-        // re-pricing still land, so one permanently unreadable file cannot
-        // freeze every other session at the value first seen.
-        if (scanIncomplete && old && (Number(row.total_tokens) || 0) < (Number(old.total_tokens) || 0))
-          continue;
+        // Incomplete reads cannot take anything away from a durable record: a
+        // stale or partial row must never shrink retained history or re-freeze
+        // a cost. Growth and re-pricing still land, so one permanently
+        // unreadable file cannot freeze every other session at the value first
+        // seen.
+        if (scanIncomplete && old && takesAway(row, old)) continue;
         // Ignore pricing-only changes when deciding whether usage was revised.
         // The corrections that apply to this session are part of the signature,
         // so history frozen before a correction is re-frozen exactly once.
