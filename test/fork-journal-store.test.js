@@ -183,7 +183,7 @@ test("sessions journal: repeated small changes grow the log by their change size
   }
 });
 
-test("sessions journal: a change at least as large as the compaction budget rewrites the base directly", async () => {
+test("sessions journal: a change at least as large as the compaction budget is folded into the base at once", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "tt-journal-direct-"));
   try {
     const file = path.join(dir, "fork-history", "sessions.json");
@@ -194,7 +194,7 @@ test("sessions journal: a change at least as large as the compaction budget rewr
     const bulk = rows.map(r => sessionRow(parseInt(r.session_hash.slice(5), 10), 77777));
     await durable.write(file, bulk);
     const now = await footprint(file);
-    assert.equal(now.journalBytes, 0, "no oversized transaction is appended");
+    assert.equal(now.journalBytes, 0, "no oversized transaction is left in the journal");
     const readBack = await durable.read(file, []);
     assert.ok(readBack.every(r => r.total_tokens === 77777));
   } finally {
@@ -202,7 +202,7 @@ test("sessions journal: a change at least as large as the compaction budget rewr
   }
 });
 
-test("sessions journal: a direct base rewrite discards the journal it already absorbed", async () => {
+test("sessions journal: a base rewrite discards the journal it already absorbed", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "tt-journal-direct-stale-"));
   try {
     const file = path.join(dir, "fork-history", "sessions.json");
@@ -212,7 +212,7 @@ test("sessions journal: a direct base rewrite discards the journal it already ab
     // A small revision is journaled: row 0 now reads 1111 while the base still says 1000.
     await durable.write(file, rows.map((r, i) => (i === 0 ? sessionRow(0, 1111) : r)));
     assert.ok((await footprint(file)).journalBytes > 0, "the small revision must live in the journal");
-    // An oversized transaction rewrites the base directly and also touches row 0.
+    // An oversized transaction is folded into the base and also touches row 0.
     const bulk = rows.map((_, i) => sessionRow(i, 77777));
     await durable.write(file, bulk);
     // The new base already contains every earlier journal transaction. Left in
@@ -227,6 +227,58 @@ test("sessions journal: a direct base rewrite discards the journal it already ab
     assert.equal(last.find(r => r.session_hash === "hash-000000").total_tokens, 77777);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+// Commits the way production does, except that the process is killed right
+// before replacing the named file: nothing of that step runs.
+async function commitKilledBefore(file, data, victim) {
+  const journal = require(path.join(repo, "src/lib/fork-journal"));
+  const atomicWrite = async (target, value, raw = false) => {
+    const tmp = `${target}.killed-${process.pid}.tmp`;
+    await fs.writeFile(tmp, raw ? value : JSON.stringify(value));
+    await fs.rename(tmp, target);
+  };
+  await assert.rejects(
+    journal.withLock(file, () =>
+      journal.writeUnlocked(file, data, async (target, value, raw) => {
+        if (target === victim) throw new Error("killed");
+        await atomicWrite(target, value, raw);
+      }),
+    ),
+    /killed/,
+  );
+}
+
+test("sessions journal: an oversized commit killed at either replacement leaves a whole state, old or new", async () => {
+  for (const [name, victim] of [
+    ["before the base was replaced", "base"],
+    ["after the base was replaced, before the journal was reset", "journal"],
+  ]) {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "tt-journal-killed-"));
+    try {
+      const file = path.join(dir, "fork-history", "sessions.json");
+      const rows = Array.from({ length: 800 }, (_, i) => sessionRow(i));
+      await durable.write(file, rows);
+      // A small revision lives in the journal: row 0 reads 1111 over a base that still says 1000.
+      await durable.write(file, rows.map((r, i) => (i === 0 ? sessionRow(0, 1111) : r)));
+      const bulk = rows.map((_, i) => sessionRow(i, 77777));
+      await commitKilledBefore(file, bulk, victim === "base" ? file : `${file}.journal`);
+
+      const totals = (await durable.read(file, [])).map((r) => r.total_tokens);
+      const previous = rows.map((r, i) => (i === 0 ? 1111 : r.total_tokens));
+      const isPrevious = totals.length === previous.length && totals.every((n, i) => n === previous[i]);
+      const isNext = totals.length === bulk.length && totals.every((n) => n === 77777);
+      assert.ok(isPrevious || isNext, `killed ${name}: the store mixes old and new rows (${totals.filter((n) => n === 77777).length} of ${totals.length} rows are new)`);
+
+      // Whatever whole state was left, the next commit lands on top of it.
+      await durable.write(file, bulk.map((r, i) => (i === 1 ? sessionRow(1, 88888) : r)));
+      const after = await durable.read(file, []);
+      assert.equal(after.find((r) => r.session_hash === "hash-000001").total_tokens, 88888, `killed ${name}: the next commit must land`);
+      assert.ok(after.filter((r) => r.session_hash !== "hash-000001").every((r) => r.total_tokens === 77777), `killed ${name}: no row may revert`);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   }
 });
 

@@ -11,8 +11,10 @@
 //     checksum is corruption: reads fail loudly, the next write quarantines
 //     the journal and rebuilds from the base so the store self-heals without
 //     pretending the tail never existed.
-//   - A change larger than the compaction budget rewrites the base directly
-//     instead of appending a transaction that would be compacted right away.
+//   - A change that reaches the compaction budget is journaled like any other
+//     and then folded into the base right away. The transaction is in the
+//     journal before either file is replaced, so a process killed between the
+//     two replacements leaves a whole state (old or new), never a mix.
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -173,17 +175,6 @@ async function writeUnlocked(file, data, atomicWrite) {
   const payload = JSON.stringify({ version: 1, type: shape.type, set: changed, remove: removed, meta: next.meta });
   const line = JSON.stringify({ payload, sha256: digest(payload) }) + '\n';
   const lineBytes = Buffer.byteLength(line);
-  // A transaction at least as large as the compaction budget would append and
-  // then rewrite the base anyway; write the base once instead.
-  if (lineBytes >= compactionBudget(Number(base.size))) {
-    // The new base already contains every earlier journal transaction. The old
-    // journal must go with it: load() replays the journal over the base, so a
-    // journal left in place would put each key it last set back to that older
-    // value on every later read.
-    await atomicWrite(file, data);
-    await atomicWrite(file + '.journal', '', true);
-    invalidate(file); return;
-  }
   // Open without O_APPEND: on Windows an append-mode handle lacks the access
   // rights for SetEndOfFile, so truncating a torn tail would always fail with
   // EPERM and the journal could never repair itself. 'r+' preserves the file
@@ -201,8 +192,10 @@ async function writeUnlocked(file, data, atomicWrite) {
   } finally { await handle.close(); }
   invalidate(file);
   if (previous.completeBytes + lineBytes >= compactionBudget(Number(base.size))) {
-    // Both operations are atomic renames under the writer lock. Replaying the
-    // old journal over the new base is idempotent if interrupted between them.
+    // The new base already contains this transaction, so the journal must go
+    // with it: left in place, load() would replay it over the base. Replaying
+    // it over either the old or the new base yields the same rows, because the
+    // line written above re-applies this transaction after the older ones.
     await atomicWrite(file, data);
     await atomicWrite(file + '.journal', '', true);
     invalidate(file);
