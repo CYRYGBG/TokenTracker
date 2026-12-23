@@ -426,5 +426,5 @@ export function useUsageLimits(options?: UseUsageLimitsOptions) {
     })();
   }, [beginRequest, hasInitialState, initialRefresh, localEnabled, publishSuccessfulState]);
 
-  return { data, error, isLoading, refresh };
+  return { data, error, isLoading, refresh, refreshFromServerCache };
 }

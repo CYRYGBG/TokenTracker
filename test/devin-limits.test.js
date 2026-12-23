@@ -519,6 +519,7 @@ describe("devin inside the aggregated usage-limits round", () => {
       const data = await getUsageLimits({
         // Isolate Kiro directory fallback from any host kiro-cli install (#1245).
         globalBinDirs: [],
+        securityRunner: () => ({ status: 1, stdout: "" }),
         home,
         env: { CLAUDE_CONFIG_DIR: path.join(tmp, "no-claude") },
         fetchImpl: async (url) => {
@@ -546,6 +547,7 @@ describe("devin inside the aggregated usage-limits round", () => {
       const data = await getUsageLimits({
         // Isolate Kiro directory fallback from any host kiro-cli install (#1245).
         globalBinDirs: [],
+        securityRunner: () => ({ status: 1, stdout: "" }),
         home,
         env: { ...env, CLAUDE_CONFIG_DIR: path.join(tmp, "no-claude") },
         devinEnabled: true,
@@ -581,6 +583,8 @@ describe("devin inside the aggregated usage-limits round", () => {
     const base = {
       // Isolate Kiro directory fallback from any host kiro-cli install (#1245).
       globalBinDirs: [],
+      // Never the real keychain: reading it opens a password dialog on macOS.
+      securityRunner: () => ({ status: 1, stdout: "" }),
       home,
       env: { ...env, CLAUDE_CONFIG_DIR: path.join(tmp, "no-claude") },
       fetchImpl: async (url) => {
@@ -623,6 +627,7 @@ describe("devin inside the aggregated usage-limits round", () => {
     const base = {
       // Isolate Kiro directory fallback from any host kiro-cli install (#1245).
       globalBinDirs: [],
+      securityRunner: () => ({ status: 1, stdout: "" }),
       home,
       env: { ...env, CLAUDE_CONFIG_DIR: path.join(tmp, "no-claude") },
       fetchImpl: async (url) => {
@@ -659,6 +664,7 @@ describe("devin inside the aggregated usage-limits round", () => {
       const data = await getUsageLimits({
         // Isolate Kiro directory fallback from any host kiro-cli install (#1245).
         globalBinDirs: [],
+        securityRunner: () => ({ status: 1, stdout: "" }),
         home,
         env: { ...env, CLAUDE_CONFIG_DIR: path.join(tmp, "no-claude") },
         devinEnabled: true,
@@ -682,6 +688,7 @@ describe("devin inside the aggregated usage-limits round", () => {
       const data = await getUsageLimits({
         // Isolate Kiro directory fallback from any host kiro-cli install (#1245).
         globalBinDirs: [],
+        securityRunner: () => ({ status: 1, stdout: "" }),
         home,
         env: { CLAUDE_CONFIG_DIR: path.join(tmp, "no-claude") },
         devinEnabled: true,
@@ -704,6 +711,7 @@ describe("devin inside the aggregated usage-limits round", () => {
       const data = await getUsageLimits({
         // Isolate Kiro directory fallback from any host kiro-cli install (#1245).
         globalBinDirs: [],
+        securityRunner: () => ({ status: 1, stdout: "" }),
         home,
         env: { ...env, CLAUDE_CONFIG_DIR: path.join(tmp, "no-claude") },
         devinEnabled: true,

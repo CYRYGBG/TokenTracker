@@ -56,6 +56,8 @@ const {
   isBinaryAvailable,
   commonGlobalBinDirectories,
 } = require("./command-runner");
+const { trackerRootDirName } = require("./tracker-paths");
+const { keychainReadRefused, noteExplicitRefresh, noteKeychainRead } = require("./fork-keychain-refusal");
 
 const execFileAsync = promisify(cp.execFile);
 
@@ -944,7 +946,7 @@ function persistApprovedQoderWrite(edition, { home, accountKey, startOrder, allo
     const pendingObs = snapshotObservedAtMs(pending.limits);
     const limitsPath = path.join(
       writeHome || os.homedir(),
-      ".tokentracker",
+      trackerRootDirName(),
       "tracker",
       pending.opts?.namespace ? `qoder-${pending.opts.namespace}-usage-limits-cache.json` : "qoder-usage-limits-cache.json",
     );
@@ -1019,7 +1021,7 @@ function persistApprovedQoderWrite(edition, { home, accountKey, startOrder, allo
     const writeHome = pendingActivity.home || home;
     const activityPath = path.join(
       writeHome || os.homedir(),
-      ".tokentracker",
+      trackerRootDirName(),
       "tracker",
       pendingActivity.opts?.namespace ? `qoder-${pendingActivity.opts.namespace}-activity-cache.json` : "qoder-activity-cache.json",
     );
@@ -2861,7 +2863,7 @@ function parseKiroUsageOutput(output, { now = new Date() } = {}) {
 function readKiroCreditsSummary({ home = os.homedir() } = {}) {
   const sidecarPath = path.join(
     home,
-    ".tokentracker",
+    trackerRootDirName(),
     "tracker",
     KIRO_CREDITS_SIDECAR_FILE,
   );
@@ -2953,6 +2955,8 @@ const MACOS_SECURITY_BIN = "/usr/bin/security";
 // base64-encoded). Ciphertext layout: iv(12) ‖ ciphertext ‖ authTag(16).
 const COPILOT_LS_KEYCHAIN_SERVICE = "copilot-language-server";
 const COPILOT_LS_KEYCHAIN_ACCOUNT = "oauth-token-key";
+// Antigravity keeps its signed-in token under this item (account "antigravity").
+const ANTIGRAVITY_KEYCHAIN_SERVICE = "gemini";
 const COPILOT_AUTH_DB_SQL =
   "SELECT user_login, auth_authority, scopes, token_schema_version, hex(token_ciphertext) AS token_hex, "
   + "last_used_at, updated_at FROM oauth_tokens ORDER BY last_used_at DESC, updated_at DESC";
@@ -2998,9 +3002,15 @@ function readPlaintextCopilotOauthToken({ home }) {
   return readPlaintextCopilotAuth({ home })?.token || null;
 }
 
+// `security` opens a password dialog for a keychain item that belongs to
+// another app, on every read until the user picks "Always allow". An item it
+// was not given is not asked for again by automatic refreshes (see
+// fork-keychain-refusal.js); only a refresh the user asked for retries.
 function readMacosKeychainGenericPassword({ service, account, securityRunner } = {}) {
   const runner = typeof securityRunner === "function" ? securityRunner : cp.spawnSync;
-  if (runner === cp.spawnSync && !fs.existsSync(MACOS_SECURITY_BIN)) return null;
+  const automatic = runner === cp.spawnSync;
+  if (automatic && !fs.existsSync(MACOS_SECURITY_BIN)) return null;
+  if (automatic && keychainReadRefused(service)) return null;
   const args = ["find-generic-password", "-s", service];
   if (account) args.push("-a", account);
   args.push("-w");
@@ -3009,7 +3019,13 @@ function readMacosKeychainGenericPassword({ service, account, securityRunner } =
     timeout: 2000,
     encoding: "utf8",
   });
-  if (!result || result.error || result.status !== 0) return null;
+  if (!result || result.error || result.status !== 0) {
+    // A run that never finished (locked keychain, slow dialog killed at the
+    // deadline) is not a "no": the next poll may succeed, so it must not be
+    // recorded as a refusal. Only a completed run without the item is one.
+    if (automatic && !result?.error) noteKeychainRead(service, false);
+    return null;
+  }
   const stdout =
     typeof result.stdout === "string"
       ? result.stdout
@@ -3017,7 +3033,9 @@ function readMacosKeychainGenericPassword({ service, account, securityRunner } =
         ? result.stdout.toString("utf8")
         : "";
   const trimmed = stdout.trim();
-  return trimmed.length > 0 ? trimmed : null;
+  const secret = trimmed.length > 0 ? trimmed : null;
+  if (automatic) noteKeychainRead(service, secret !== null);
+  return secret;
 }
 
 async function readMacosKeychainGenericPasswordAsync({ service, account, securityRunner } = {}) {
@@ -3025,9 +3043,11 @@ async function readMacosKeychainGenericPasswordAsync({ service, account, securit
     return readMacosKeychainGenericPassword({ service, account, securityRunner });
   }
   if (!fs.existsSync(MACOS_SECURITY_BIN)) return null;
+  if (keychainReadRefused(service)) return null;
   const args = ["find-generic-password", "-s", service];
   if (account) args.push("-a", account);
   args.push("-w");
+  let secret = null;
   try {
     const result = await execFileAsync(MACOS_SECURITY_BIN, args, {
       timeout: 2000,
@@ -3037,13 +3057,19 @@ async function readMacosKeychainGenericPasswordAsync({ service, account, securit
       typeof result?.stdout === "string"
         ? result.stdout
         : Buffer.isBuffer(result?.stdout)
-          ? result.stdout.toString("utf8")
+          ? result?.stdout.toString("utf8")
           : "";
     const trimmed = stdout.trim();
-    return trimmed.length > 0 ? trimmed : null;
-  } catch (_e) {
-    return null;
+    secret = trimmed.length > 0 ? trimmed : null;
+  } catch (error) {
+    // A run that never finished (locked keychain, slow dialog killed at the
+    // deadline) is not a "no": leave without recording a refusal, so the next
+    // poll may ask again.
+    if (error?.killed || error?.code === "ETIMEDOUT") return null;
+    secret = null;
   }
+  noteKeychainRead(service, secret !== null);
+  return secret;
 }
 
 function decryptCopilotAuthDbToken(keyBase64, ciphertextHex) {
@@ -4023,7 +4049,7 @@ function resolveZcodeLimitsCachePath({ trackerDir, home } = {}) {
   const dir =
     typeof trackerDir === "string" && trackerDir.trim()
       ? trackerDir.trim()
-      : path.join(home || os.homedir(), ".tokentracker", "tracker");
+      : path.join(home || os.homedir(), trackerRootDirName(), "tracker");
   return path.join(dir, ZCODE_LIMITS_CACHE_FILE);
 }
 
@@ -4847,30 +4873,42 @@ function collectAntigravityFileCredentials({ home } = {}) {
 /** Read the agy Keychain entry synchronously; missing or unreadable entries return null. */
 function readAntigravityKeychainRaw({ securityRunner, timeoutMs = 2000 } = {}) {
   const runner = typeof securityRunner === "function" ? securityRunner : cp.spawnSync;
-  if (runner === cp.spawnSync) {
+  const automatic = runner === cp.spawnSync;
+  if (automatic) {
     if (process.platform !== "darwin" || !fs.existsSync(MACOS_SECURITY_BIN)) return null;
+    // Same dialog rule as the generic readers above.
+    if (keychainReadRefused(ANTIGRAVITY_KEYCHAIN_SERVICE)) return null;
   }
-  try {
-    const result = runner(
-      MACOS_SECURITY_BIN,
-      ["find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"],
-      {
-        encoding: "utf8",
-        timeout: timeoutMs,
-        stdio: ["ignore", "pipe", "ignore"],
-      },
-    );
-    if (!result || result.error || result.status !== 0) return null;
-    const stdout = typeof result.stdout === "string"
-      ? result.stdout
-      : Buffer.isBuffer(result.stdout)
-        ? result.stdout.toString("utf8")
-        : "";
-    const trimmed = stdout.trim();
-    return trimmed || null;
-  } catch {
+  const result = (() => {
+    try {
+      return runner(
+        MACOS_SECURITY_BIN,
+        ["find-generic-password", "-s", ANTIGRAVITY_KEYCHAIN_SERVICE, "-a", "antigravity", "-w"],
+        {
+          encoding: "utf8",
+          timeout: timeoutMs,
+          stdio: ["ignore", "pipe", "ignore"],
+        },
+      );
+    } catch {
+      return null;
+    }
+  })();
+  if (!result || result.error || result.status !== 0) {
+    // Same rule as the generic readers: a run killed at the deadline is not
+    // a refusal.
+    if (automatic && !result?.error) noteKeychainRead(ANTIGRAVITY_KEYCHAIN_SERVICE, false);
     return null;
   }
+  const stdout = typeof result.stdout === "string"
+    ? result.stdout
+    : Buffer.isBuffer(result.stdout)
+      ? result.stdout.toString("utf8")
+      : "";
+  const trimmed = stdout.trim();
+  const secret = trimmed || null;
+  if (automatic) noteKeychainRead(ANTIGRAVITY_KEYCHAIN_SERVICE, secret !== null);
+  return secret;
 }
 
 /** Run a Secret Service command with a deadline and cancellation, including injected runners. */
@@ -5389,7 +5427,7 @@ function isDevinTransientFetchError(reason) {
 }
 
 function resolveClaudeRateLimitPath({ home } = {}) {
-  return path.join(home || os.homedir(), ".tokentracker", "tracker", CLAUDE_RATE_LIMIT_FILE);
+  return path.join(home || os.homedir(), trackerRootDirName(), "tracker", CLAUDE_RATE_LIMIT_FILE);
 }
 
 /**
@@ -6150,6 +6188,12 @@ async function getUsageLimits(options = {}) {
     }
   }
   if (!requestInvalidated && !qoderIdentityUnresolved && inFlightBySelection[selection]) {
+    // A forced refresh meeting a running fetch joins it — but it must still
+    // open the keychain retry window, or the only recovery path for a refused
+    // item (the refresh button) would silently do nothing whenever a poll is
+    // in flight. Date.now(), not the fetch clock: the readers compare against
+    // the real one.
+    if (options.forceRefresh) noteExplicitRefresh(Date.now());
     inFlightJoinSeq += 1;
     const recordedIntl = !hiddenSet.has("qoder")
       ? recordQoderEditionSelection("intl", qoderAccount, startOrder, { claim: false })
@@ -6348,6 +6392,11 @@ async function fetchUsageLimitsUncached({
   const injectedNowMs = Number.isFinite(nowMs) ? nowMs : undefined;
   nowMs = injectedNowMs ?? Date.now();
   const hiddenSet = new Set(normalizeHiddenProviders(hiddenProviders) || []);
+  // A refresh the user asked for lets a keychain item macOS refused be asked
+  // for once more (fork-keychain-refusal.js). Date.now(), not the injectable
+  // clock: the readers compare the window against the real one, and production
+  // injects no clock.
+  if (forceRefresh) noteExplicitRefresh(Date.now());
   const customClaudeBackend = !hiddenSet.has("claude") && claudeBackend?.backend === "custom";
 
   // A hidden provider must not have its local credentials read at all (#956):
@@ -7743,7 +7792,9 @@ module.exports = {
   fetchCommandcodeLimits,
   fetchQoderLimits,
   fetchQoderCnLimits,
+  readMacosKeychainGenericPassword,
   readMacosKeychainGenericPasswordAsync,
+  readAntigravityKeychainRaw,
   fetchWorkbuddyLimits,
   fetchWorkbuddyAiLimits,
   fetchMuseLimits,

@@ -127,7 +127,7 @@ export function LimitsPage() {
     if (!backed || backed.size === 0) return hidden;
     return hidden.filter((id) => !backed.has(id));
   }, [prefs.showSubscriptions]);
-  const { data: usageLimits, error, isLoading, refresh } = useUsageLimits(
+  const { data: usageLimits, error, isLoading, refresh, refreshFromServerCache } = useUsageLimits(
     preloadedUsageLimits
       ? { initialRefresh: true, initialState: preloadedUsageLimits, publishToPreloadCache: true, getHiddenProviders }
       : { initialRefresh: true, publishToPreloadCache: true, getHiddenProviders },
@@ -194,25 +194,28 @@ export function LimitsPage() {
           && (previous.size !== providerIds.size
             || [...providerIds].some((id) => !previous.has(id)));
       subscriptionProviderIdsRef.current = providerIds;
-      if (changed) void refresh();
+      // Non-forcing re-read: this only re-filters rows under the new gate. A
+      // forced refresh here would run on every page mount and open a keychain
+      // dialog per refused item (only the Refresh button forces).
+      if (changed) void refreshFromServerCache();
     } catch (_e) {
       if (requestId !== subscriptionRefreshRef.current) return;
       // Keep the rows already on screen: wiping them would make a transient
       // fetch failure look like the subscriptions were deleted.
       setSubscriptionsError(true);
     }
-  }, [prefs.showSubscriptions, refresh]);
+  }, [prefs.showSubscriptions, refreshFromServerCache]);
 
   // Toggling subscription display flips whether hidden providers with a
   // hand-entered subscription stay in the fetch gate — re-read under the new
-  // effective gate.
+  // effective gate (the server's cache is enough; see above).
   const previousShowSubscriptions = React.useRef(prefs.showSubscriptions);
   React.useEffect(() => {
     if (previousShowSubscriptions.current === prefs.showSubscriptions) return;
     previousShowSubscriptions.current = prefs.showSubscriptions;
     if (!isLocalDashboardHost() && !isMockEnabled()) return;
-    void refresh();
-  }, [prefs.showSubscriptions, refresh]);
+    void refreshFromServerCache();
+  }, [prefs.showSubscriptions, refreshFromServerCache]);
 
   React.useEffect(() => {
     void refreshSubscriptions();

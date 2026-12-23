@@ -12,6 +12,7 @@ const useLimitsDisplayPrefsMock = vi.hoisted(() => vi.fn());
 const listSubscriptionsMock = vi.hoisted(() => vi.fn());
 const createSubscriptionMock = vi.hoisted(() => vi.fn());
 const refreshLimitsMock = vi.hoisted(() => vi.fn());
+const refreshFromServerCacheMock = vi.hoisted(() => vi.fn());
 const hiddenProviderIdsMock = vi.hoisted(() => vi.fn(() => []));
 
 vi.mock("../hooks/use-usage-limits", () => ({
@@ -67,6 +68,7 @@ describe("LimitsPage", () => {
       error: null,
       isLoading: false,
       refresh: refreshLimitsMock,
+      refreshFromServerCache: refreshFromServerCacheMock,
     }));
     useLimitsDisplayPrefsMock.mockReset();
     useLimitsDisplayPrefsMock.mockImplementation(() => ({
@@ -83,6 +85,8 @@ describe("LimitsPage", () => {
     createSubscriptionMock.mockResolvedValue({ id: "sub-new" });
     refreshLimitsMock.mockReset();
     refreshLimitsMock.mockResolvedValue(null);
+    refreshFromServerCacheMock.mockReset();
+    refreshFromServerCacheMock.mockResolvedValue(undefined);
   });
 
   it("passes Kimi limits from the API response into the limits panel", () => {
@@ -417,6 +421,7 @@ describe("LimitsPage fetch gate (issue 956)", () => {
       error: null,
       isLoading: false,
       refresh: refreshLimitsMock,
+      refreshFromServerCache: refreshFromServerCacheMock,
     }));
     useLimitsDisplayPrefsMock.mockReset();
     useLimitsDisplayPrefsMock.mockImplementation(() => ({
@@ -433,13 +438,17 @@ describe("LimitsPage fetch gate (issue 956)", () => {
     createSubscriptionMock.mockResolvedValue({ id: "sub-new" });
     refreshLimitsMock.mockReset();
     refreshLimitsMock.mockResolvedValue(null);
+    refreshFromServerCacheMock.mockReset();
+    refreshFromServerCacheMock.mockResolvedValue(undefined);
   });
 
-  it("re-reads limits when the first subscription load backs a hidden provider", async () => {
+  it("re-reads limits without forcing when the first subscription load backs a hidden provider", async () => {
     // The mount fetch runs without subscription knowledge, gated by prefs
     // alone; the first subscription load then reveals a hand-entered
     // subscription on a hidden provider — its row must get data, so the
-    // component re-reads limits under the shrunken gate.
+    // component re-reads limits under the shrunken gate. The re-read is the
+    // non-forcing one: a forced refresh here would run on every page mount
+    // and open a keychain dialog per refused item.
     hiddenProviderIdsMock.mockReturnValue(["claude"]);
     listSubscriptionsMock.mockResolvedValue([
       { provider: "claude", service: "Claude Pro", nextBillingAt: "2026-12-01T00:00:00.000Z" },
@@ -451,7 +460,8 @@ describe("LimitsPage fetch gate (issue 956)", () => {
       </MemoryRouter>,
     );
 
-    await waitFor(() => expect(refreshLimitsMock).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(refreshFromServerCacheMock).toHaveBeenCalledTimes(1));
+    expect(refreshLimitsMock).not.toHaveBeenCalled();
   });
 
   it("does not re-read limits when the first subscription load backs nothing hidden", async () => {
@@ -469,6 +479,7 @@ describe("LimitsPage fetch gate (issue 956)", () => {
     await waitFor(() => expect(listSubscriptionsMock).toHaveBeenCalled());
     // Give the post-load effect a tick to (not) fire.
     await act(async () => { await Promise.resolve(); });
+    expect(refreshFromServerCacheMock).not.toHaveBeenCalled();
     expect(refreshLimitsMock).not.toHaveBeenCalled();
   });
 

@@ -86,6 +86,8 @@ function baseOptions(home, overrides = {}) {
     home,
     // Isolate Kiro directory fallback from any host kiro-cli install (#1245).
     globalBinDirs: [],
+    // Never the real keychain: reading it opens a password dialog on macOS.
+    securityRunner: () => ({ status: 1, stdout: "" }),
     env: { CLAUDE_CONFIG_DIR: path.join(home, "no-claude") },
     devinEnabled: true,
     fetchImpl: devinFetchImpl(() => jsonResponse(404, {})),
