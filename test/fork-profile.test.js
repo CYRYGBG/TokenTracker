@@ -7,6 +7,19 @@ const test = require("node:test"),
   { spawn } = require("node:child_process"),
   { once } = require("node:events");
 const { setTimeout: delay } = require("node:timers/promises");
+// Every file under `dir`, as sorted paths relative to it.
+async function listTree(dir) {
+  const out = [];
+  async function walk(current, prefix) {
+    for (const entry of await fs.readdir(current, { withFileTypes: true })) {
+      const relative = prefix + entry.name;
+      if (entry.isDirectory()) await walk(path.join(current, entry.name), relative + "/");
+      else out.push(relative);
+    }
+  }
+  await walk(dir, "");
+  return out.sort();
+}
 test("personal CLI starts without official config, isolates storage and leaves an existing official profile intact", async (t) => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), "tt-personal-profile-"));
   t.after(() => fs.rm(home, { recursive: true, force: true }));
@@ -83,6 +96,14 @@ test("personal CLI starts without official config, isolates storage and leaves a
       "serve does not install or rewrite tool hooks",
     );
     assert.ok((await fs.readdir(home)).includes(".tokentracker-personal"));
+    // Nothing of the personal edition may land in the official profile: not
+    // a cache file, not a directory. Comparing the sentinel alone cannot see
+    // an addition next to it.
+    assert.deepEqual(
+      await listTree(path.join(home, ".tokentracker")),
+      ["tracker/config.json"],
+      "the official profile is left exactly as it was",
+    );
   } finally {
     child.kill("SIGTERM");
     const [code] = await Promise.race([
