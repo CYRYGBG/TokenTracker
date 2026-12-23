@@ -3,6 +3,7 @@ const path = require("node:path");
 const fs = require("node:fs/promises");
 const fssync = require("node:fs");
 const { runOpenclawCli } = require("./openclaw-cli");
+const { editionEnv, fallbackPackageName } = require("./fork-edition");
 
 const OPENCLAW_SESSION_PLUGIN_ID = "openclaw-session-sync";
 const OPENCLAW_SESSION_PLUGIN_DIRNAME = "openclaw-plugin";
@@ -346,7 +347,7 @@ function buildSessionPluginMeta() {
 
 function buildSessionPluginIndex({ trackerDir, packageName = "tokentracker-cli", openclawHome }) {
   const trackerBinPath = path.join(trackerDir, "app", "bin", "tracker.js");
-  const fallbackPkg = packageName || "tokentracker-cli";
+  const fallbackPkg = fallbackPackageName(packageName);
   const safeOpenclawHome = openclawHome || path.join(os.homedir(), ".openclaw");
 
   return (
@@ -357,6 +358,11 @@ function buildSessionPluginIndex({ trackerDir, packageName = "tokentracker-cli",
     `const trackerDir = ${JSON.stringify(trackerDir)};\n` +
     `const trackerBinPath = ${JSON.stringify(trackerBinPath)};\n` +
     `const fallbackPkg = ${JSON.stringify(fallbackPkg)};\n` +
+`// The edition that installed this file (it is started with another
+` +
+`// tool's environment, which does not say which edition that is).
+` +
+`const editionEnv = ${JSON.stringify(editionEnv())};\n` +
     `const openclawHome = ${JSON.stringify(safeOpenclawHome)};\n` +
     `const depsMarkerPath = path.join(trackerDir, 'app', 'bin', 'tracker.js');\n` +
     `const triggerStatePath = path.join(trackerDir, 'openclaw.session-sync.trigger-state.json');\n` +
@@ -410,11 +416,12 @@ function buildSessionPluginIndex({ trackerDir, packageName = "tokentracker-cli",
     `  const argv = Array.isArray(args) && args.length > 0 ? args : ['sync', '--auto'];\n` +
     `  const cmd = hasLocalRuntime && hasLocalDeps\n` +
     `    ? [process.execPath, trackerBinPath, ...argv]\n` +
-    `    : ['npx', '--yes', fallbackPkg, ...argv];\n` +
+    `    : fallbackPkg ? ['npx', '--yes', fallbackPkg, ...argv] : null;\n` +
+    `  if (!cmd) return;\n` +
     `  const child = cp.spawn(cmd[0], cmd.slice(1), {\n` +
     `    detached: true,\n` +
     `    stdio: 'ignore',\n` +
-    `    env: { ...process.env, ...env }\n` +
+    `    env: { ...process.env, ...editionEnv, ...env }\n` +
     `  });\n` +
     `  child.unref();\n` +
     `}\n` +

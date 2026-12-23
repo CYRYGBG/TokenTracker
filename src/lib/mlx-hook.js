@@ -8,6 +8,7 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { trackerRootDirName } = require("./tracker-paths");
 
 const HOOK_MODULE = "tokentracker_mlx_hook.py";
 const HOOK_PTH = "tokentracker_mlx_hook.pth";
@@ -18,7 +19,10 @@ function resolveMlxLedgerPath(trackerDir) {
 }
 
 // Same ledger line shape as the Ollama proxy (see parseUsageLedgerIncremental).
-const HOOK_SOURCE = String.raw`# Installed by TokenTracker. Remove with "tracker uninstall" or delete this
+// Built each time it is needed: the ledger's root folder depends on which
+// edition installs the hook, and that is decided when the hook is written.
+function buildHookSource() {
+  return String.raw`# Installed by TokenTracker. Remove with "tracker uninstall" or delete this
 # file and tokentracker_mlx_hook.pth.
 # Records model id + token counts only, never prompts or outputs.
 import importlib.abc
@@ -29,7 +33,7 @@ import sys
 import time
 
 _LEDGER = os.environ.get("TOKENTRACKER_MLX_LEDGER") or os.path.join(
-    os.path.expanduser("~"), ".tokentracker", "tracker", "mlx-usage.jsonl"
+    os.path.expanduser("~"), "${trackerRootDirName()}", "tracker", "mlx-usage.jsonl"
 )
 _names = {}
 # Set once mlx_lm.server actually serves (run/main), not when it is merely
@@ -195,6 +199,7 @@ class _Finder(importlib.abc.MetaPathFinder):
 if not any(isinstance(f, _Finder) for f in sys.meta_path):
     sys.meta_path.insert(0, _Finder())
 `;
+}
 
 // Python environments that ship mlx_lm: uv tools, pipx venvs, Homebrew/system
 // site-packages, plus TOKENTRACKER_MLX_SITE_PACKAGES (path-delimited).
@@ -265,7 +270,7 @@ function findInstalledMlxHooks({ trackerDir, ...options } = {}) {
 }
 
 function installMlxHook(sitePackages) {
-  fs.writeFileSync(path.join(sitePackages, HOOK_MODULE), HOOK_SOURCE, "utf8");
+  fs.writeFileSync(path.join(sitePackages, HOOK_MODULE), buildHookSource(), "utf8");
   fs.writeFileSync(path.join(sitePackages, HOOK_PTH), HOOK_PTH_SOURCE, "utf8");
 }
 
@@ -279,7 +284,7 @@ const HOOK_PTH_SOURCE = "import tokentracker_mlx_hook\n";
 // Both files must match: a module without its .pth never loads.
 function isMlxHookCurrent(sitePackages) {
   try {
-    return fs.readFileSync(path.join(sitePackages, HOOK_MODULE), "utf8") === HOOK_SOURCE
+    return fs.readFileSync(path.join(sitePackages, HOOK_MODULE), "utf8") === buildHookSource()
       && fs.readFileSync(path.join(sitePackages, HOOK_PTH), "utf8") === HOOK_PTH_SOURCE;
   } catch (_e) {
     return false;
@@ -287,7 +292,11 @@ function isMlxHookCurrent(sitePackages) {
 }
 
 module.exports = {
-  HOOK_SOURCE,
+  buildHookSource,
+  // The text as it is for the edition this process runs as.
+  get HOOK_SOURCE() {
+    return buildHookSource();
+  },
   findInstalledMlxHooks,
   findMlxSitePackages,
   recordMlxHookInstalls,

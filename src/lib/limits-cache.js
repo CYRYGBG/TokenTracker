@@ -23,6 +23,7 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { trackerRootDirName } = require("./tracker-paths");
 
 // Clock skew tolerated when a cache stamp lies slightly in the future (copied
 // files, VM pauses): up to one minute past `now` still counts as usable.
@@ -38,7 +39,7 @@ function parseTimeMs(value) {
 
 function resolveTrackerDir({ home, trackerDir } = {}) {
   if (typeof trackerDir === "string" && trackerDir.trim()) return trackerDir.trim();
-  return path.join(home || os.homedir(), ".tokentracker", "tracker");
+  return path.join(home || os.homedir(), trackerRootDirName(), "tracker");
 }
 
 // Reads and parses a cache file, collapsing every I/O / JSON error into null —

@@ -565,7 +565,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private static IEnumerable<(string Id, string Name)> InstalledCustomPets()
     {
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        var root = Path.Combine(home, ".tokentracker", "pets");
+        var root = Path.Combine(home, ".tokentracker-personal", "pets");
         var legacyRoot = Path.Combine(home, ".codex", "pets");
         var migrationComplete = File.Exists(Path.Combine(root, ".migrated-v1"));
         // The tray can build its menu before the embedded Node server migrates

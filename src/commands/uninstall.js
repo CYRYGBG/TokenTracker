@@ -28,7 +28,8 @@ const { removeOpenclawHookConfig } = require("../lib/openclaw-hook");
 const { removeOpenclawSessionPluginConfig } = require("../lib/openclaw-session-plugin");
 const { removeGrokHook } = require("../lib/grok-hook");
 const { removeOmpHook } = require("../lib/omp-hook");
-const { resolveTrackerPaths } = require("../lib/tracker-paths");
+const { resolveTrackerPaths, trackerRootDir } = require("../lib/tracker-paths");
+const { defaultSeedPath } = require("../lib/machine-id");
 
 async function cmdUninstall(argv) {
   const opts = parseArgs(argv);
@@ -166,10 +167,10 @@ async function cmdUninstall(argv) {
   // Deliberately NOT removed by --purge: the machine-identity seed lets a
   // reinstall reuse the same cloud device row instead of double-counting the
   // replayed history under a new device (issue #176).
-  const machineIdSeedPath = path.join(home, ".config", "tokentracker", "machine-id");
+  const machineIdSeedPath = defaultSeedPath(path.join(trackerDir, "queue.jsonl"));
   let machineIdSeedKept = false;
   if (opts.purge) {
-    await fs.rm(path.join(home, ".tokentracker"), { recursive: true, force: true }).catch(() => {});
+    await fs.rm(trackerRootDir(home), { recursive: true, force: true }).catch(() => {});
     machineIdSeedKept = await fs.access(machineIdSeedPath).then(
       () => true,
       () => false,
@@ -266,7 +267,7 @@ async function cmdUninstall(argv) {
       formatOmpHookRemoveLine(ompHookRemove),
       ...mlxHookLines,
       ...ollamaProxyLines,
-      opts.purge ? `- Purged: ${path.join(home, ".tokentracker")}` : "- Purge: skipped (use --purge)",
+      opts.purge ? `- Purged: ${trackerRootDir(home)}` : "- Purge: skipped (use --purge)",
       ...(machineIdSeedKept
         ? [`- Kept: ${machineIdSeedPath} (cloud device identity — a reinstall reuses the same device; delete it to fully reset)`]
         : []),

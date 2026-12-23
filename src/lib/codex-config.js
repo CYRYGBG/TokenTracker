@@ -2,6 +2,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 
 const { ensureDir, readJson, writeJson } = require("./fs");
+const { trackerRootDirName, underTrackerRoot } = require("./tracker-paths");
 
 // Build the notify command Codex/Every Code exec on turn end. `/usr/bin/env` is
 // not executable on native Windows, so the wrapper never launches notify.cjs
@@ -34,10 +35,18 @@ function buildAcodeNotifyCmd(notifyPath, options) {
 // the integration as not configured (pushing the user to re-run setup), and
 // `uninstall` skips it as `current-not-managed`, leaving a dead notify entry
 // that points at a deleted app directory and fails on every Codex turn.
-// Match on the notify.cjs tail instead — the path must live under
-// ~/.tokentracker/, and the args after it must match so the Codex command is
+// Match on the notify.cjs tail instead — the path must live under this
+// edition's root (~/.tokentracker, or ~/.tokentracker-personal for the
+// personal edition), and the args after it must match so the Codex command is
 // never confused with the Every Code one (`--source=every-code`).
-function isManagedNotifyCmd(cmd, expectedNotify) {
+//
+// `anyEdition` also accepts a command under the other edition's root. Setup
+// needs that: the other TokenTracker edition's notify.cjs is not the user's
+// own notifier, and saving it as the original to chain into would make the two
+// editions chain into each other without end. `status` and uninstall keep the
+// default, because a command of the other edition is not this edition's: it
+// does not feed this edition, and uninstalling this edition leaves it in place.
+function isManagedNotifyCmd(cmd, expectedNotify, { anyEdition = false } = {}) {
   if (!Array.isArray(cmd)) return false;
   if (arraysEqual(cmd, expectedNotify)) return true;
 
@@ -49,7 +58,8 @@ function isManagedNotifyCmd(cmd, expectedNotify) {
 
   const index = notifyIndexOf(cmd);
   if (index === -1) return false;
-  if (!cmd[index].replace(/\\/g, "/").includes("/.tokentracker/")) return false;
+  const slashPath = cmd[index].replace(/\\/g, "/");
+  if (!underTrackerRoot(slashPath, anyEdition ? null : trackerRootDirName())) return false;
 
   if (!Array.isArray(expectedNotify)) return true;
   const expectedIndex = notifyIndexOf(expectedNotify);
@@ -80,12 +90,14 @@ async function upsertNotify({
     // asks to replace the stored original and the config has no notify, record
     // that absence so uninstall does not resurrect a stale backup.
     // A command of ours that merely went stale (different argv[0] / binDir —
-    // see isManagedNotifyCmd) is NOT the user's original: recording it would
-    // make uninstall "restore" our own dead command forever. Treat it as an
-    // absence instead. Reachable when the backup file is gone but the config
-    // entry is not, e.g. after the user deletes ~/.tokentracker.
+    // see isManagedNotifyCmd), of either TokenTracker edition, is NOT the
+    // user's original: recording it would make uninstall "restore" our own
+    // dead command forever, or make each edition chain into the other.
+    // Treat it as an absence instead. Reachable when the backup file is gone
+    // but the config entry is not, e.g. after the user deletes ~/.tokentracker.
     const hasForeignNotify =
-      Array.isArray(existingNotify) && !isManagedNotifyCmd(existingNotify, notifyCmd);
+      Array.isArray(existingNotify)
+      && !isManagedNotifyCmd(existingNotify, notifyCmd, { anyEdition: true });
     if (captureOriginal && (hasForeignNotify || replaceOriginal)) {
       await ensureDir(path.dirname(notifyOriginalPath));
       const existing = await readJson(notifyOriginalPath);

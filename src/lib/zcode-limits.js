@@ -4,6 +4,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { fetchZcodeResetCredits } = require("./zcode-reset-credits");
 const { normalizeApiKey, readStoredApiKey } = require("./provider-api-key-store");
+const { trackerRootDirName } = require("./tracker-paths");
 
 const DEFAULT_BILLING_BASE_URL = "https://zcode.z.ai/api/v1/zcode-plan";
 const DEFAULT_ZAI_MONITOR_BASE_URL = "https://api.z.ai";
@@ -1232,7 +1233,7 @@ function zcodeLimitsCachePath({ home, trackerDir } = {}) {
   if (typeof trackerDir === "string" && trackerDir.trim()) {
     return path.join(trackerDir.trim(), ZCODE_TRACKER_DIR_CACHE_FILE);
   }
-  return path.join(home || os.homedir(), ".tokentracker", "tracker", ZCODE_LIMITS_CACHE_FILE);
+  return path.join(home || os.homedir(), trackerRootDirName(), "tracker", ZCODE_LIMITS_CACHE_FILE);
 }
 
 // A window whose reset_at has already passed is stale data, not a usable

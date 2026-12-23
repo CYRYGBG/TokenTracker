@@ -3,6 +3,7 @@ const fs = require("node:fs");
 const { baseSource } = require("./profile-source");
 const path = require("node:path");
 const crypto = require("node:crypto");
+const { trackerRootDirName } = require("./tracker-paths");
 
 function backendFromUrl(value) {
   try {
@@ -309,7 +310,7 @@ function readCustomBackend({ home, env = process.env }) {
   }
   if (configured) return backendFromUrl(configured);
   try {
-    const observed = JSON.parse(fs.readFileSync(path.join(home, ".tokentracker", "tracker", "claude-backend-current.json"), "utf8"));
+    const observed = JSON.parse(fs.readFileSync(path.join(home, trackerRootDirName(), "tracker", "claude-backend-current.json"), "utf8"));
     return backendFromUrl(observed.backend_origin);
   } catch { return { backend: "unknown" }; }
 }

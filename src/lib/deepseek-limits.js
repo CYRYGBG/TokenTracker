@@ -27,6 +27,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { readStoredApiKey } = require("./provider-api-key-store");
+const { trackerRootDirName } = require("./tracker-paths");
 
 const DEEPSEEK_BALANCE_URL = "https://api.deepseek.com/user/balance";
 const DEEPSEEK_LIMITS_CACHE_FILE = "deepseek-limits-cache.json";
@@ -116,7 +117,7 @@ function resolveDeepseekLimitsCachePath({ trackerDir, home } = {}) {
   const dir =
     typeof trackerDir === "string" && trackerDir.trim()
       ? trackerDir.trim()
-      : path.join(home || os.homedir(), ".tokentracker", "tracker");
+      : path.join(home || os.homedir(), trackerRootDirName(), "tracker");
   return path.join(dir, DEEPSEEK_LIMITS_CACHE_FILE);
 }
 

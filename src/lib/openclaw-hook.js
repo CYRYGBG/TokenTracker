@@ -3,6 +3,7 @@ const path = require("node:path");
 const fs = require("node:fs/promises");
 const fssync = require("node:fs");
 const { runOpenclawCli } = require("./openclaw-cli");
+const { editionEnv, fallbackPackageName } = require("./fork-edition");
 
 const OPENCLAW_HOOK_NAME = "tokentracker-openclaw-sync";
 const OPENCLAW_HOOK_DIRNAME = "openclaw-hook";
@@ -239,7 +240,7 @@ Triggers non-blocking 'tokentracker sync --auto --from-openclaw' runs when OpenC
 
 function buildHookHandler({ trackerDir, packageName = "tokentracker-cli", openclawHome }) {
   const trackerBinPath = path.join(trackerDir, "app", "bin", "tracker.js");
-  const fallbackPkg = packageName || "tokentracker-cli";
+  const fallbackPkg = fallbackPackageName(packageName);
   const safeOpenclawHome = openclawHome || path.join(os.homedir(), ".openclaw");
 
   return (
@@ -250,6 +251,11 @@ function buildHookHandler({ trackerDir, packageName = "tokentracker-cli", opencl
     `const trackerDir = ${JSON.stringify(trackerDir)};\n` +
     `const trackerBinPath = ${JSON.stringify(trackerBinPath)};\n` +
     `const fallbackPkg = ${JSON.stringify(fallbackPkg)};\n` +
+`// The edition that installed this file (it is started with another
+` +
+`// tool's environment, which does not say which edition that is).
+` +
+`const editionEnv = ${JSON.stringify(editionEnv())};\n` +
     `const openclawHome = ${JSON.stringify(safeOpenclawHome)};\n` +
     `const throttlePath = path.join(trackerDir, 'openclaw.sync.throttle');\n` +
     `const depsMarkerPath = path.join(trackerDir, 'app', 'bin', 'tracker.js');\n` +
@@ -279,6 +285,7 @@ function buildHookHandler({ trackerDir, packageName = "tokentracker-cli", opencl
     `\n` +
     `    const env = {\n` +
     `      ...process.env,\n` +
+    `      ...editionEnv,\n` +
     `      TOKENTRACKER_OPENCLAW_AGENT_ID: agentId,\n` +
     `      TOKENTRACKER_OPENCLAW_SESSION_KEY: sessionKey,\n` +
     `      TOKENTRACKER_OPENCLAW_PREV_SESSION_ID: sessionId,\n` +
@@ -299,9 +306,10 @@ function buildHookHandler({ trackerDir, packageName = "tokentracker-cli", opencl
     `    const hasLocalDeps = fs.existsSync(depsMarkerPath);\n` +
     `    const cmd = hasLocalRuntime && hasLocalDeps\n` +
     `      ? [process.execPath, trackerBinPath, 'sync', '--auto', '--from-openclaw']\n` +
-    `      : ['npx', '--yes', fallbackPkg, 'sync', '--auto', '--from-openclaw'];\n` +
+    `      : fallbackPkg ? ['npx', '--yes', fallbackPkg, 'sync', '--auto', '--from-openclaw'] : null;\n` +
     `\n` +
-    `    const child = cp.spawn(cmd[0], cmd.slice(1), { detached: true, stdio: 'ignore', env });\n` +
+    `    if (!cmd) return;\n` +
+`    const child = cp.spawn(cmd[0], cmd.slice(1), { detached: true, stdio: 'ignore', env });\n` +
     `    child.unref();\n` +
     `  } catch (_) {}\n` +
     `};\n` +

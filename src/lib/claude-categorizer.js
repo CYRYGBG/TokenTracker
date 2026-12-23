@@ -29,6 +29,7 @@ const {
   allocateByLargestRemainder,
 } = require("./categorizer-utils");
 const { claudeMessageDedupKeys, claudeMessageAlreadySeen, rememberClaudeMessage } = require("./rollout");
+const { trackerRootDirName } = require("./tracker-paths");
 
 const CATEGORY_KEYS = [
   "system_prefix",
@@ -571,7 +572,11 @@ function dayKeyToIsoBounds(from, to) {
 const CACHE = new Map();
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6h
 const CACHE_SCHEMA_VERSION = "skills-exec-v3";
-const DISK_CACHE_DIR = path.join(os.homedir(), ".tokentracker", "cache", "claude-categorizer");
+// Resolved each time it is used: which root this process may write to is
+// decided by TOKENTRACKER_PERSONAL (see tracker-paths.js).
+function diskCacheDir() {
+  return path.join(os.homedir(), trackerRootDirName(), "cache", "claude-categorizer");
+}
 
 function cacheKeyHash(key) {
   return crypto.createHash("sha1").update(key).digest("hex").slice(0, 32);
@@ -579,7 +584,7 @@ function cacheKeyHash(key) {
 
 function readDiskCache(key) {
   try {
-    const fp = path.join(DISK_CACHE_DIR, `${cacheKeyHash(key)}.json`);
+    const fp = path.join(diskCacheDir(), `${cacheKeyHash(key)}.json`);
     const raw = fssync.readFileSync(fp, "utf8");
     const obj = JSON.parse(raw);
     if (!obj || obj.schemaVersion !== CACHE_SCHEMA_VERSION) return null;
@@ -592,16 +597,17 @@ function readDiskCache(key) {
 
 function writeDiskCache(key, value) {
   try {
-    fssync.mkdirSync(DISK_CACHE_DIR, { recursive: true });
-    const fp = path.join(DISK_CACHE_DIR, `${cacheKeyHash(key)}.json`);
+    const dir = diskCacheDir();
+    fssync.mkdirSync(dir, { recursive: true });
+    const fp = path.join(dir, `${cacheKeyHash(key)}.json`);
     const payload = { schemaVersion: CACHE_SCHEMA_VERSION, at: Date.now(), value };
     fssync.writeFileSync(fp, JSON.stringify(payload));
     // Bound on-disk size; categorizer is cheap to recompute when miss.
     try {
-      const entries = fssync.readdirSync(DISK_CACHE_DIR)
+      const entries = fssync.readdirSync(dir)
         .filter((n) => n.endsWith(".json"))
         .map((n) => {
-          const p = path.join(DISK_CACHE_DIR, n);
+          const p = path.join(dir, n);
           let mtime = 0;
           try { mtime = fssync.statSync(p).mtimeMs; } catch (_e) {}
           return { p, mtime };

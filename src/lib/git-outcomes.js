@@ -9,9 +9,10 @@ const fsp = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
 const crypto = require("node:crypto");
+const { trackerRootDirName } = require("./tracker-paths");
 
 function resolveAutoOutcomesPath(home = os.homedir()) {
-  return path.join(home, ".tokentracker", "tracker", "auto-outcomes.jsonl");
+  return path.join(home, trackerRootDirName(), "tracker", "auto-outcomes.jsonl");
 }
 
 function readJsonl(filePath) {

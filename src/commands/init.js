@@ -68,7 +68,12 @@ const {
   upsertOmpHook,
   probeOmpHookState,
 } = require("../lib/omp-hook");
-const { resolveTrackerPaths } = require("../lib/tracker-paths");
+const {
+  resolveTrackerPaths,
+  trackerRootDirName,
+  TRACKER_ROOT_DIR_NAMES,
+} = require("../lib/tracker-paths");
+const { editionEnv, fallbackPackageName } = require("../lib/fork-edition");
 const {
   resolveOmpAgentDir,
   resolvePiAgentDir,
@@ -1374,8 +1379,13 @@ function shouldReplaceStoredOriginalNotify(currentNotify, expectedNotify) {
 // Single source of truth for "is this notify command ours?", shared with
 // status (configured check) and uninstall (restore gate) so the three cannot
 // drift apart. See isManagedNotifyCmd in src/lib/codex-config.js.
+// Here a command of either TokenTracker edition counts: this decides whether a
+// setup may replace the entry and whether the entry is the user's own to keep
+// as the original to chain into. The other edition's notify.cjs is neither a
+// stranger's nor the user's — chaining into it would make the two editions
+// chain into each other without end.
 function isTokenTrackerNotify(cmd, expectedNotify) {
-  return isManagedNotifyCmd(cmd, expectedNotify);
+  return isManagedNotifyCmd(cmd, expectedNotify, { anyEdition: true });
 }
 
 function isSkyComputerUseNotify(cmd) {
@@ -1428,8 +1438,9 @@ function buildNotifyHandler({ trackerDir, packageName }) {
   // It must never block Codex; it spawns sync in the background and exits 0.
   const queueSignalPath = path.join(trackerDir, "notify.signal");
   const originalPath = path.join(trackerDir, "codex_notify_original.json");
-  const fallbackPkg = packageName || "tokentracker-cli";
+  const fallbackPkg = fallbackPackageName(packageName);
   const trackerBinPath = path.join(trackerDir, "app", "bin", "tracker.js");
+  const edition = JSON.stringify(editionEnv());
 
   return `#!/usr/bin/env node
 'use strict';
@@ -1464,6 +1475,9 @@ const codeOriginalPath = ${JSON.stringify(path.join(trackerDir, "code_notify_ori
 const trackerBinPath = ${JSON.stringify(trackerBinPath)};
   const depsMarkerPath = path.join(trackerDir, 'app', 'bin', 'tracker.js');
 const fallbackPkg = ${JSON.stringify(fallbackPkg)};
+// The edition that installed this file. The tool that runs this hook starts
+// it with its own environment, which does not say which edition that is.
+const editionEnv = ${edition};
 const selfPath = path.resolve(__filename);
 const home = os.homedir();
 const debugLogPath = path.join(trackerDir, 'notify.debug.jsonl');
@@ -1509,9 +1523,9 @@ try {
     const hasLocalDeps = fs.existsSync(depsMarkerPath);
     const syncArgs = ['sync', '--auto', '--from-notify', '--source', source];
     if (hasLocalRuntime && hasLocalDeps) {
-      spawnDetached([process.execPath, trackerBinPath, ...syncArgs]);
-    } else {
-      spawnDetached(['npx', '--yes', fallbackPkg, ...syncArgs]);
+      spawnDetached([process.execPath, trackerBinPath, ...syncArgs], editionEnv);
+    } else if (fallbackPkg) {
+      spawnDetached(['npx', '--yes', fallbackPkg, ...syncArgs], editionEnv);
     }
   }
 } catch (_) {}
@@ -1541,13 +1555,13 @@ try {
 
 process.exit(0);
 
-function spawnDetached(argv) {
+function spawnDetached(argv, extraEnv) {
   try {
     const child = cp.spawn(argv[0], argv.slice(1), {
       detached: true,
       windowsHide: true,
       stdio: 'ignore',
-      env: process.env
+      env: extraEnv ? { ...process.env, ...extraEnv } : process.env
     });
     child.unref();
   } catch (_) {}
@@ -1582,9 +1596,11 @@ function isSelfNotifyPath(resolved) {
   try {
     if (fs.realpathSync(resolved) === selfPath) return true;
   } catch (_) {}
-  // Any notify.cjs under a .tokentracker dir is ours (matches the repair-time
-  // isTokenTrackerNotify heuristic), even if that copy no longer exists.
-  return resolved.replace(/\\\\/g, '/').includes('/.tokentracker/');
+  // Any notify.cjs under a TokenTracker data root is ours, whichever edition
+  // installed it (matches the repair-time isTokenTrackerNotify heuristic),
+  // even if that copy no longer exists. Never chain into the other edition's
+  // notify.cjs: it would chain back into this one, without end.
+  return ${JSON.stringify([...TRACKER_ROOT_DIR_NAMES])}.some((root) => resolved.replace(/\\\\/g, '/').includes('/' + root + '/'));
 }
 
 function shouldChainNotify(cmd) {
@@ -2215,6 +2231,7 @@ function containsSequence(haystack, needle) {
 module.exports = {
   cmdInit,
   buildNotifyHandler,
+  runFirstSyncAndRead,
   installLocalTrackerApp,
   repairCodexNotifyIntegration,
   repairAcodeNotifyIntegration,
@@ -2325,11 +2342,13 @@ async function runFirstSyncAndRead({ trackerBinPath, trackerDir, packageName }) 
   if (process.env.TOKENTRACKER_SKIP_FIRST_SYNC === "1") {
     return readFirstSyncTotals(trackerDir);
   }
-  const fallbackPkg = packageName || "tokentracker-cli";
+  const fallbackPkg = fallbackPackageName(packageName);
   // `--drain` was the cloud-upload backfill flag; the fork's sync is
   // local-only, so the first sync is a plain auto pass.
   const argv = ["sync", "--auto"];
   const hasLocalRuntime = typeof trackerBinPath === "string" && fssync.existsSync(trackerBinPath);
+  // The personal edition has no package to fall back to.
+  if (!hasLocalRuntime && !fallbackPkg) return readFirstSyncTotals(trackerDir);
   const cmd = hasLocalRuntime
     ? [process.execPath, trackerBinPath, ...argv]
     : ["npx", "--yes", fallbackPkg, ...argv];

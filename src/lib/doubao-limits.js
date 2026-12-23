@@ -26,6 +26,7 @@ const os = require("node:os");
 const path = require("node:path");
 
 const { resolveDoubaoDataDir, readDoubaoCookieSession, DOUBAO_SESSION_COOKIE_NAMES } = require("./doubao-cookies");
+const { trackerRootDirName } = require("./tracker-paths");
 
 const DOUBAO_ORIGIN = "https://www.doubao.com";
 // Doubao's commerce endpoints key their response shape on the web client's
@@ -241,7 +242,7 @@ async function postDoubaoEndpoint(url, cookieHeader, fetchImpl) {
 }
 
 function doubaoLimitsCachePath({ home = os.homedir() } = {}) {
-  return path.join(home, ".tokentracker", "tracker", DOUBAO_LIMITS_CACHE_FILE);
+  return path.join(home, trackerRootDirName(), "tracker", DOUBAO_LIMITS_CACHE_FILE);
 }
 
 // The disk cache outlives API calls, so it must never serve one account's

@@ -27,6 +27,16 @@ async function tree(dir) {
   await visit();
   return { files: rows.length, sha256: sha(JSON.stringify(rows)) };
 }
+// Relative paths of the files under `dir`, sorted; an empty list when it is missing.
+async function filesUnder(dir, prefix = "") {
+  const out = [];
+  for (const entry of await fs.readdir(path.join(dir, prefix), { withFileTypes: true }).catch(() => [])) {
+    const relative = path.join(prefix, entry.name);
+    if (entry.isDirectory()) out.push(...(await filesUnder(dir, relative)));
+    else out.push(relative);
+  }
+  return out.sort();
+}
 (async () => {
   const comparisons = {};
   for (const relative of ["src", "bin", "dashboard/dist"]) {
@@ -110,6 +120,38 @@ async function tree(dir) {
       '{"sentinel":"preserve"}',
     );
     assert.ok((await fs.readdir(home)).includes(".tokentracker-personal"));
+    // Every provider quota cache without a folder of its own resolves its
+    // folder through one module, and those caches were what kept re-creating
+    // ~/.tokentracker for the personal edition. Ask the packaged copy to keep
+    // one and check that it lands under the personal root only.
+    execFileSync(
+      node,
+      [
+        "--require",
+        preload,
+        "-e",
+        `require(${JSON.stringify(path.join(bundle, "src/lib/limits-cache.js"))})
+          .createLimitsCache({ file: "package-smoke.json", key: "smoke", windowKeys: ["primary_window"] })
+          .write(
+            {
+              configured: true,
+              primary_window: { used_percent: 1, reset_at: new Date(Date.now() + 3600000).toISOString() },
+            },
+            { home: ${JSON.stringify(home)} },
+          )`,
+      ],
+      {
+        cwd: bundle,
+        env: { ...process.env, HOME: home, USERPROFILE: home, TOKENTRACKER_PERSONAL: "1" },
+        stdio: "pipe",
+      },
+    );
+    await fs.access(path.join(home, ".tokentracker-personal/tracker/package-smoke.json"));
+    assert.deepEqual(
+      await filesUnder(path.join(home, ".tokentracker")),
+      ["tracker/config.json"],
+      "the packaged CLI put a file of the personal edition under the official folder",
+    );
     child.kill("SIGTERM");
     const [code] = await once(child, "exit");
     assert.equal(code, 0, output);
@@ -130,6 +172,7 @@ async function tree(dir) {
         offline: true,
         productionHtml: true,
         officialProfileUntouched: true,
+        quotaCacheUnderPersonalRoot: true,
         normalExit: true,
       },
       macOSAppBuilt: false,

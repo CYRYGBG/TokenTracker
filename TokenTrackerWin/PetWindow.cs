@@ -963,7 +963,7 @@ internal sealed class PetWindow : Window
 
     private static readonly string SettingsPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "TokenTracker", "native-settings.json");
+        "TokenTrackerPersonal", "native-settings.json");
 
     /// <summary>
     /// The persisted pet visibility, or null when the user has never toggled it.
@@ -1039,7 +1039,7 @@ internal sealed class PetWindow : Window
         try
         {
             var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            var file = Path.Combine(home, ".tokentracker", "pets", HiddenBuiltinsFilename);
+            var file = Path.Combine(home, ".tokentracker-personal", "pets", HiddenBuiltinsFilename);
             if (JsonNode.Parse(File.ReadAllText(file)) is not JsonArray ids) return false;
             return ids.Any(id => string.Equals(
                 id?.GetValue<string>()?.Trim(),

@@ -51,6 +51,31 @@ test("Codex reset row accessibility is reset-specific and does not announce quot
   assert.doesNotMatch(resetRowSource, /percent:\s*Int/);
 });
 
+// The harness stores a preference in a suite named after this run. Once a
+// suite has been used, macOS writes an (empty) preference file for it and
+// writes it again if the file is removed right away, so the run's own file
+// cannot be avoided. Take away what earlier runs left, so that they do not
+// pile up in the developer's Preferences folder.
+function removeEarlierPreferenceFiles() {
+  const preferences = path.join(os.homedir(), "Library", "Preferences");
+  const settledBefore = Date.now() - 60_000;
+  let entries;
+  try {
+    entries = fs.readdirSync(preferences);
+  } catch (_error) {
+    // A home without a Preferences folder has no earlier runs to clean up.
+    return;
+  }
+  for (const entry of entries) {
+    if (!/^tokentracker\.test\.tokentracker-reset-bank-native-.*\.plist$/.test(entry)) continue;
+    const file = path.join(preferences, entry);
+    try {
+      // A file another run has just written belongs to that run.
+      if (fs.statSync(file).mtimeMs < settledBefore) fs.rmSync(file, { force: true });
+    } catch (_error) {}
+  }
+}
+
 test("native reset strings support labelled rows, minute expiry, and passive states", (t) => {
   if (process.platform !== "darwin") {
     t.skip("requires xcrun swiftc on macOS");
@@ -62,6 +87,7 @@ test("native reset strings support labelled rows, minute expiry, and passive sta
     return;
   }
 
+  removeEarlierPreferenceFiles();
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "tokentracker-reset-bank-native-"));
   const harnessPath = path.join(tempDir, "main.swift");
   const binaryPath = path.join(tempDir, "reset-bank-native");

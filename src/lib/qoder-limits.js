@@ -9,6 +9,7 @@ const { DEFAULT_CLI_ATTEMPT_TIMEOUT_MS, fetchQoderCliLimits, readQoderCliCredent
 const { fetchQoderCnCliLimits, readQoderCnCliCredentials } = require("./qoder-cn-cli-limits");
 const { readProcessStarttime: readOsProcessStarttime, readProcessState, processStateIsDead, filenameSafeLockIdentity } = require("./qoder-lock-liveness");
 const { createLimitsCache } = require("./limits-cache");
+const { trackerRootDirName } = require("./tracker-paths");
 
 const QODER_SITES = {
   international: {
@@ -441,7 +442,7 @@ function qoderActivityCachePath({ home = os.homedir(), namespace } = {}) {
   const file = namespace
     ? `qoder-${namespace}-activity-cache.json`
     : QODER_ACTIVITY_CACHE_FILE;
-  return path.join(home, ".tokentracker", "tracker", file);
+  return path.join(home, trackerRootDirName(), "tracker", file);
 }
 
 function activityUsersMatch(left, right) {
@@ -5258,7 +5259,7 @@ async function fetchQoderLimits({
     const writeNamespace = writeOpts?.namespace ?? cacheNamespace;
     const lockPath = path.join(
       writeHome || os.homedir(),
-      ".tokentracker",
+      trackerRootDirName(),
       "tracker",
       writeNamespace ? `qoder-${writeNamespace}-usage-limits-cache.json` : "qoder-usage-limits-cache.json",
     );

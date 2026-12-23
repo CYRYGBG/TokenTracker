@@ -15,6 +15,7 @@
 const fssync = require("node:fs");
 const path = require("node:path");
 const { ensureDir, writeFileAtomic, chmod600IfPossible } = require("./fs");
+const { trackerRootDirName } = require("./tracker-paths");
 
 const PROVIDER_KEY_FILES = {
   "opencode-go": "opencode-go-api-key.json",
@@ -44,7 +45,7 @@ function envNameForProvider(provider) {
 function resolveProviderKeyDir({ trackerDir, home } = {}) {
   if (typeof trackerDir === "string" && trackerDir.trim()) return trackerDir.trim();
   if (typeof home === "string" && home.trim()) {
-    return path.join(home.trim(), ".tokentracker", "tracker");
+    return path.join(home.trim(), trackerRootDirName(), "tracker");
   }
   return null;
 }

@@ -2,11 +2,12 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { trackerRootDirName } = require("./tracker-paths");
 
 const LOGIN_TIMEOUT_MS = 10 * 60 * 1000;
 
 function cursorSessionPath({ home = os.homedir(), trackerDir } = {}) {
-  return path.join(trackerDir || path.join(home, ".tokentracker", "tracker"), "cursor-session.json");
+  return path.join(trackerDir || path.join(home, trackerRootDirName(), "tracker"), "cursor-session.json");
 }
 
 function normalizeCursorSubject(subject) {

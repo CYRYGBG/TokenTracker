@@ -41,7 +41,7 @@ internal sealed class WidgetWebViewEnvironment
     {
         var userDataFolder = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "TokenTracker", "WebView2Pet");
+            "TokenTrackerPersonal", "WebView2Pet");
         if (_userDataFolderOverride is not null) userDataFolder = _userDataFolderOverride;
         Environment.SetEnvironmentVariable("WEBVIEW2_DEFAULT_BACKGROUND_COLOR", "0");
         return CoreWebView2Environment.CreateAsync(null, userDataFolder, null);

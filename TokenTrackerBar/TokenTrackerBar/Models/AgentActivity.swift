@@ -5,8 +5,7 @@ import Foundation
 /// question tools mark it waiting on the user), Stop/SessionEnd idle.
 enum AgentActivity {
     static var fileURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".tokentracker/tracker/agent-activity.json")
+        Constants.trackerDirectory.appendingPathComponent("agent-activity.json")
     }
 
     /// A session whose Stop hook never arrives (interrupt, crash) stops counting after this.
