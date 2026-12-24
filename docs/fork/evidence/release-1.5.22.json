@@ -1,0 +1,48 @@
+{
+  "release": "personal-v1.5.22",
+  "tag": "personal-v1.5.22",
+  "releaseCommit": "6716044d02ad56a2679260baaaa7a2a3fe6ffd8b",
+  "releaseId": 494081591,
+  "publishedAt": "2026-12-24T04:59:54Z",
+  "makeLatest": true,
+  "branch": "codex/personal-release-20261027",
+  "assets": [
+    {
+      "name": "TokenTrackerPersonal-macOS-arm64.dmg",
+      "bytes": 77066769,
+      "sha256Local": "89c0031551cd749196a86fcd29f58566620472c00d2824256349bc2b76a02bd5",
+      "sha256Server": "sha256:89c0031551cd749196a86fcd29f58566620472c00d2824256349bc2b76a02bd5",
+      "hdiutilVerify": "VALID",
+      "codesignVerify": "ok (ad-hoc, deep, strict)",
+      "forkArtifacts": "pass (payload matches worktree, packaged CLI quota-cache smoke under personal root)",
+      "isolatedNativeLaunch": "pass (loopback-only :17897, official-root sentinel absent, zero open files in real data folders, keychain-blocked quota row configured:false without dialog, clean quit)"
+    },
+    {
+      "name": "TokenTrackerPersonal-Windows-x64-Setup.exe",
+      "bytes": 381886665,
+      "sha256Local": "3e94bc342c9b422b5d870f7f4831db522357d3811689b335d3dea9d448adaf63",
+      "sha256Server": "sha256:3e94bc342c9b422b5d870f7f4831db522357d3811689b335d3dea9d448adaf63",
+      "builtWith": "ISCC 6.7.3 under CrossOver tt-inno10 (Successful compile 183.9s)",
+      "verifyWindowsPackage": "391 inputs matched, 2965 package files, sourceSha=6716044d (docs/fork/evidence/windows-package-1.5.22.json)",
+      "wineSmoke": "packaged node.exe: fork-official-root-guard 2/2, fork-native-paths 2/2, fork-personal-paths 4/4, fork-keychain-refusal 6 pass/3 skip/0 fail, fork-edition-hooks 16 pass/4 skip/0 fail, fork-notify-editions 13/13, fork-profile 1/1",
+      "realMachineVerified": false
+    },
+    {
+      "name": "SHA256SUMS.txt",
+      "bytes": 210,
+      "sha256Server": "sha256:0e122cc7dc1e9e9f4cba13460fb88d584a5571db5d514cd6265eb6980f6b67a4",
+      "format": "same as 1.5.21 (bare filenames, two lines)",
+      "anonymousDownload": "byte-identical to local"
+    }
+  ],
+  "anonymousChecks": {
+    "releasesLatest": "302 -> releases/tag/personal-v1.5.22",
+    "assetHeads": {
+      "dmg": 302,
+      "setup": 302,
+      "sha256sums": 302
+    }
+  },
+  "uploadNote": "2026-12-23 的代理线路对大文件上传持续中断：Setup 经 22 轮重试（后台脚本，2026-12-24 12:52 成功）才挂上；DMG 于 2026-12-23 17:02 成功。",
+  "notDone": "未发布 npm、未写上游、未动 Actions、未覆盖安装本机应用；Windows 实机未验收。"
+}

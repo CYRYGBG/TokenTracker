@@ -2,10 +2,36 @@
 
 > 每次任务结束时更新。区分"设计完成 / 代码完成 / 测试通过 / 平台构建通过 / 真实网盘与双机实测通过"。
 
-**更新时间**：2026-12-21（personal-v1.5.21 已发布）
-**当前阶段**：**personal-v1.5.21 已发布**（release 490923867，latest，tag/源码 `451d2c8c`），包含 1.5.20 草稿的全部内容。出货线 = `codex/personal-release-20261027`，标签之后只有文档与证据提交。本机 Mac 安装的仍是 1.5.19、Windows 上次记录为 1.5.18，都等用户在应用内更新；1.5.20 的草稿 release 与标签保持原样。
+**更新时间**：2026-12-24（personal-v1.5.22 已发布，见下一条目）
+**当前阶段**：**personal-v1.5.22 已发布**（release 494081591，latest，tag/源码 `6716044d`）。出货线 = `codex/personal-release-20261027`，标签之后只有文档与证据提交。本机 Mac 与 Windows 都等用户在应用内更新到 1.5.22；1.5.20 / 1.4.17 的草稿 release 与标签保持原样。
 
-## 本轮：personal-v1.5.21 — 会话明细冻结修复、上游批次、定价纠正与双平台发布（2026-12-21，Mac 侧）
+## 本轮：personal-v1.5.22 — 数据目录隔离修复、钥匙串弹窗治理与双平台发布（2026-12-22 至 12-23，Mac 侧）
+
+- **本轮授权**：2026-12-21 晚的清理报告确认"个人版仍会往 `~/.tokentracker` 写缓存"后，用户 2026-12-22 说"那就修掉，发个 1.5.22 吧"。随后用户三次反馈 macOS 钥匙串密码弹窗持续打扰（"你在干什么，怎么一直弹出来这个""还是在一直弹窗啊，你处理一下解决掉这个问题，影响到我工作了""继续解决……解决完这个问题再继续完成你原来的任务"），弹窗治理并入本轮。沿用既定发布模式：不发布 npm、不写上游、不动 Actions、不覆盖安装本机应用。
+- **根因与修复 1：数据目录隔离**（约 25 处 CLI 字面量 + 原生端）
+  - `trackerRootDirName()` / `trackerRootDir()`（`src/lib/tracker-paths.js`）成为唯一的根目录名来源：limits-cache、usage-limits（6 处）、zcode/deepseek/qoder/doubao-limits、provider-api-key-store、cursor-login、outcomes/git-outcomes、pet-packages、skill-usage/skills-manager、claude-backend、claude-categorizer 全部改为按 `TOKENTRACKER_PERSONAL` 解析；兼容模式逐字节等价（独立审阅逐 site 核对）。
+  - init 写进其他工具的钩子现在携带版本（`src/lib/fork-edition.js`：`editionEnv()`；个人版 `fallbackPackageName()` 返回空，npx 回退分支随之关闭）；OpenClaw hook/session plugin、notify.cjs、omp 扩展、MLX hook 同步；`uninstall --purge` 删的是本版本根目录并在报告里点名（身份种子按版本分目录后正确保留）。
+  - 原生端：macOS AgentActivity / 宠物目录、Windows 宠物设置 / 额度小组件设置 / WebView 环境改读 `~/.tokentracker-personal`、`%LOCALAPPDATA%\TokenTrackerPersonal`。**Windows 更新一次后宠物显隐/位置与小组件选择/位置会重置一次。**
+- **根因与修复 2：双版本互链**（独立审阅 important，已复现：一次 hook 触发 42 次 notify/2 秒）
+  - 个人版 init 把官方版 notify 命令当成"用户的原 notifier"存进 `codex_notify_original.json`，官方版反向亦然；两个生成 notify 又都只认自己版本的根目录为自己 → 互相拉起、无节流、直至重启。修复：`codex-config.js` 的 `isManagedNotifyCmd` 增加 `anyEdition`（setup 用它把另一版本的钩子视为"自己的"，不记为用户原值、可替换；status/uninstall 保持默认语义），生成的 `isSelfNotifyPath` 认两个根目录。测试 `test/fork-notify-editions.test.js` 用记录器钉住五个安装顺序 + 卸载语义："先装的版本保留用户原 notifier、后装的接管条目、互不链"。
+- **根因与修复 3：钥匙串弹窗**（用户三轮反馈的直接来源）
+  - 1.5.20 起额度读取会经 `/usr/bin/security` 读别的应用的钥匙串项（Doubao Safe Storage 等），macOS 每次都弹登录密码框。新模块 `src/lib/fork-keychain-refusal.js`：一次"未取到"之后自动刷新不再询问；按 home+版本记忆并持久化到 `<root>/tracker/keychain-refused.json`（0600）；显式刷新（refresh=1/同步按钮）每项只放行一次；成功读取清除。超时被杀的运行**不算拒绝**（下轮自动重试）；强制刷新撞上进行中的 fetch 时也开窗（否则刷新按钮在轮询进行中会静默无效）；Limits 页订阅驱动的重读改为非强制（此前每次进页都会自行 force 一次）。
+  - **本机即时止血**（不影响发布的独立动作）：已安装的 1.5.21 两次重启——先把 Doubao 藏进原生额度偏好（用户可在设置里恢复），再用 `NODE_OPTIONS` 预载一个只拒 Doubao 项的守卫启动（`/tmp/tt-release-1522/tools/deny-doubao-keychain.cjs`，该文件在应用下次正常重启前不能删）；并在 1.5.22 的拒绝文件里预写了 `["Doubao Safe Storage"]`。守卫日志此后只有一条被拒记录，弹窗停止。应用内更新到 1.5.22 后这套临时措施不再需要。
+- **发布**：分支与标签 `personal-v1.5.22` → `6716044d` 已推送；release 494081591 已于 2026-12-24 12:59（+08:00）公开并设为 latest。三个资产的服务端 SHA-256 与本地文件、`SHA256SUMS.txt` 逐项一致；匿名 HEAD 均 302，匿名下载的校验和文件与本地逐字节相同；匿名 `releases/latest` 指向 1.5.22。证据见 `docs/fork/evidence/release-1.5.22.json`。未发布 npm、未写上游、未动 Actions、未覆盖安装本机应用。
+  - 上传波折的记录：2026-12-23 起代理线路对大文件上传持续中断（每次约 60-90 秒被重置），Setup 经后台脚本 22 轮自动重试、跨到 12-24 12:52 才挂上；期间曾考虑代切 Clash 节点，被权限拦截后未动，改为等待线路恢复。
+- **发布产物**（源码 `6716044d`，tag `personal-v1.5.22`）：
+  - macOS arm64 DMG `77,066,769` bytes，`sha256: 89c0031551cd749196a86fcd29f58566620472c00d2824256349bc2b76a02bd5`，`hdiutil verify` VALID，ad-hoc 签名完整，`fork-artifacts.cjs` 通过（包内 src/bin/dashboard 与工作区一致 + 包内 CLI 额度缓存写进 `.tokentracker-personal` 冒烟）。
+  - Windows x64 Setup `381,886,665` bytes，`sha256: 3e94bc342c9b422b5d870f7f4831db522357d3811689b335d3dea9d448af63`（ISCC 6.7.3 under CrossOver 编译成功）；`verify-windows-package` 391 项一致、包内 2965 文件，证据 `windows-package-1.5.22.json`（sourceSha = 发布提交）。**Windows 实机仍未验收**（应用内更新由用户执行，更新后注意第 2 条的一次性设置重置）。
+  - `SHA256SUMS.txt` 与两资产服务端 digest 逐项一致后才设 latest。
+- **验证记录**：
+  - Node 全量 5533：**5498 过 / 0 失败 / 35 跳过**，连续三次（含最终产物代码）；全程零真实钥匙串请求（阻断预载 + 注入 runner）。**环境敏感记录**：同一代码此前的三次全量在机器持续高负载时出现 46 条失败（usage-limits 44 + provider-status 2，全部是上游测试 1–2 秒 provider 预算被饿死），逐文件单独运行、对半/三等分拆分、HEAD 树全量均 0 失败——非代码回归；以后全量应在空载机器上跑。
+  - Wine（打包内 node.exe，`tt-smoke64`）：fork-official-root-guard 2/2、fork-native-paths 2/2、fork-personal-paths 4/4、fork-keychain-refusal 6 过/3 跳（macOS-only 用例）/0 失败、fork-edition-hooks 16 过/4 跳（npx 占位是 shebang 脚本）/0 失败、fork-notify-editions 13/13、fork-profile 1/1。
+  - `dotnet test` 193/193；校验器（copy/locale/ui-hardcode/guardrails/bot-frames/versions）与 `agent-docs-alignment` 8/8 全绿；dashboard vitest 1569：1560 过 / 9 既有基线（见"下一步"第 7 条），typecheck / lint / build 通过。
+  - **隔离真机启动**（最终 DMG 只读挂载、隔离 HOME、:17897、钥匙串全阻断，已安装应用全程未动）：服务仅回环监听；个人 tracker 目录就位、官方目录哨兵 ABSENT；两进程对真实数据目录零打开文件；额度接口正常、Doubao 行 `configured:false`（阻断被拒、无弹窗）；App 正常退出。
+  - 发布前 `git fetch upstream`（`139bde7e`，19 个新提交，见 `UPSTREAM.md` 2026-12-22 检查点）：本轮不集成，`10c02c72`（#1326 定价）记入下轮。
+- **未验证 / 已知残留**：Windows 实机；双版本互链只在测试与代码推演层验证（本机只有 Codex 一条 SkyComputerUseClient 原值、未装官方版）；Node 全量对机器负载的敏感是上游测试的固有属性；dashboard 9 条既有基线不变；测试卫生第 6 条（dotnet 日志进真实目录）未动。
+
+## 上一轮：personal-v1.5.21 — 会话明细冻结修复、上游批次、定价纠正与双平台发布（2026-12-21，Mac 侧）
 
 - **本轮授权**：2026-12-21 用户在只读评估之后说"按你推荐的来吧，然后发布双系统新版本，有什么问题就请你顺手处理好就行，我只是要最终的双平台新版本而已"。即：实施评估里建议的修复与上游批次，发布 macOS arm64 / Windows x64 个人版，过程中的问题自行处理。沿用既定发布模式：不发布 npm、不写上游、不动 Actions、不覆盖安装本机应用。
 - **版本与基线**：出货线 `2433e50b`（1.5.20 草稿）之上出 **1.5.21**，发布源码 `451d2c8c`（标签 `personal-v1.5.21`），之后只有文档与证据提交。1.5.20 的草稿 release（487355217）与标签没有动。
@@ -21,9 +47,32 @@
   - Node 全量 5483：5448 过 / 0 失败 / 0 取消 / 35 跳过（17 项官方云比对 + 平台限定）。dashboard 全量是在 `7794256b` 上做的：vitest 1569（1560 过 / 9 既有基线：`api.account-cache` 7、`SettingsPage` 1、`MenuBarSection` 1），typecheck、lint、build 通过；之后 dashboard 源码没有改动，产物沿用。`dotnet test` 193/193，之后 C# 没有改动。
   - **macOS arm64 DMG**：`75,302,050` bytes，`sha256: 40d10c4df8e550c21e043e1b77e6800ad63daecda666ee69532c4678f5e3f6b0`。`hdiutil verify` VALID，ad-hoc 签名完整，`fork-artifacts.cjs` 通过（包内 `src` 186 个文件、`bin`、`dashboard/dist` 与工作区一致，原生源码哈希一致，包内 CLI 隔离冒烟）。
   - **macOS 原生应用真机启动**（1.5.13–1.5.20 都只做过包内服务冒烟）：从只读挂载的 DMG、隔离 HOME、端口 17897 启动，已安装的 1.5.19 全程运行。应用与自己的服务起来，服务只监听回环；仪表盘窗口在屏上（1201×923）；WebView 从自己的服务取了 `main-ChV7xkAL.js`、样式、仪表盘分块和厂商图标；两个进程对真实数据目录零引用；正常退出，子服务随之结束、端口释放；更新检查按路径保护跳过（共享偏好里自动更新是开着的）；登录项没变（共享偏好里已有自动启用标记，副本不会去注册）；无崩溃报告。这个办法的边界：`HOME` 只隔离数据目录，偏好经 `cfprefsd` 与已安装应用共用，副本最多刷新过"额度最近一次成功结果"这个缓存键。**未验证**：像素级外观（本会话没有屏幕录制与辅助功能授权）。
-  - **Windows x64 Setup**：`381,881,659` bytes，`sha256: 9838eff4c4ba134257de7e1bc93d95c31c20c9cb60e3918f366fa10b45baf2e7`。本机交叉构建：`dotnet publish` → 载荷与 macOS 包相同的生产依赖 → `verify-windows-package` 389 个输入一致、包内 2963 个文件 → CrossOver `tt-inno10` 的 ISCC 6.7.3 编译成功。Wine `tt-smoke64`：打包内服务在隔离 profile 下启动（首页 200、主程序包同名、鉴权端点 401）；打包内 `node.exe` 跑 session-sync 17 项与本次改动相关的 27 项，共 44 项——整组首跑 43/44（见"下一步"第 4 条），其后单独 3 次、整组 2 次、加负载 4 次、冷启动 3 次都是 44/44。Windows 实机仍未验收。
+  - **Windows x64 Setup**：`381,881,659` bytes，`sha256: 9838eff4c4ba134257de7e1bc93d95c31c20c9cb60e3918f366fa10b45baf2e7`。本机交叉构建：`dotnet publish` → 载荷与 macOS 包相同的生产依赖 → `verify-windows-package` 389 个输入一致、包内 2963 个文件 → CrossOver `tt-inno10` 的 ISCC 6.7.3 编译成功。Wine `tt-smoke64`：打包内服务在隔离 profile 下启动（首页 200、主程序包同名、鉴权端点 401）；打包内 `node.exe` 跑 session-sync 17 项与本次改动相关的 27 项，共 44 项——整组首跑 43/44（见"下一步"第 5 条），其后单独 3 次、整组 2 次、加负载 4 次、冷启动 3 次都是 44/44。Windows 实机仍未验收。
   - 交叉构建的一个细节：npm 在 Mac 上为依赖包入口建的是符号链接（`node_modules/.bin` 下 4 个，应用运行时不用），Windows 载荷里去掉了 `.bin`。
 - **发布**：分支与标签 `personal-v1.5.21` → `451d2c8c` 已推送；release 490923867 已于 2026-12-21 16:58（+08:00）公开并设为 latest。三个资产的服务端 SHA-256 与本地文件、`SHA256SUMS.txt` 逐项一致；匿名 HEAD 均 302，匿名下载的校验和文件与本地逐字节相同；匿名 `releases/latest` 指向 1.5.21（两端应用内更新器用的就是这个接口）。证据见 `docs/fork/evidence/release-1.5.21.json`。未发布 npm、未写上游、未动 Actions、未覆盖安装本机应用。
+
+### 补充：本机清理（2026-12-21 晚，Mac 侧）
+
+- **授权**：发布报告列出两项待清理内容后，用户回复"那你直接清理掉吧"。范围以报告里列出的为准：本机残留的官方 TokenTracker（三个工具的 hook、`~/.tokentracker`、官方小组件进程、旧登录项），以及磁盘上的废弃文件（10 月的旧版备份、1.5.20 草稿产物、本轮被取代的 1.5.21 产物、测试残留的 plist、数据目录里的临时文件）。本轮没有改仓库源码。
+- **已清理**
+  - 三个工具的配置：`~/.claude/settings.json` 去掉 `hooks.Stop` 与 `hooks.SessionEnd`（各自只有官方 notify 一条）；`~/.gemini/settings.json` 去掉 `hooks.SessionEnd`；`~/.codex/config.toml` 的 `notify` 恢复为 `[SkyComputerUseClient, "turn-ended"]`，正是 TokenTracker 当初自己记录的安装前原值（`codex_notify_original.json`）。逐文件与备份比对，只有这两个键不同；JSON / TOML 均可解析；Computer Use 客户端的 `--previous-notify` 经其帮助输出确认是可选项。
+  - `~/.tokentracker`（104 MB）。删除前发现其中的用量记录从 2026-03-12 开始，而个人版的数据从 2026-06-26 开始，所以先把 `queue.jsonl`、`project.queue.jsonl`、`session.queue.jsonl(.meta.json)`、`fork-history/` 压缩留档（3.9 MB，不含任何凭证文件），连同三份配置的原件放进 `~/Library/Application Support/TokenTrackerPersonal-cleanup-backup-20261221.noindex/`（附 README）。确认各工具正常后整个文件夹可以删除。
+  - 官方小组件进程（PID 37076，自 10 月 12 日运行，应用本体早已删除）：SIGTERM 后 1 秒退出，没有被重新拉起。它的脚本目录与快照目录（`~/Library/Application Scripts/com.tokentracker.bar.widget`、`~/Library/Application Support/TokenTrackerBar`）一并删除。
+  - 登录项：官方的 `TokenTracker`（`com.tokentracker.bar`，指向已删除的应用）已移除；同类的测试遗留 `Acceptance`（指向早已不存在的 `dist/personal-build.noindex/Acceptance.app`）也移除了。个人版的 `TokenTrackerPersonal` 登录项保持启用。
+  - 旧备份：`TokenTrackerPersonal/Backups`（623 MB，2026-10-28 的 1.4.12 / 1.4.13 / 1.4.17 安装备份）与 `TokenTrackerPersonal-install-backup-1.4.20.noindex`（142 MB）。
+  - 仓库 `dist/` 下的 `reviewed-1.5.20-draft.noindex`（447 MB）与 `reviewed-1.5.21-superseded.noindex`（436 MB）。
+  - `~/Library/Preferences` 里 170 个 `tokentracker.test.*.plist`（都是空字典），以及个人数据目录里中断写入留下的 `session.queue.jsonl.69899.….tmp`。
+  - 合计释放约 1.7 GB。
+- **没有删，以及原因**
+  - `~/.tokentracker-personal/tracker/cursors.json`（23.7 MB）：评估条目第 5 条把它列为"遗留"，**不对**。`claude-backend.js` 的 `preserveLegacyClaudePrefix` 靠它保住升级前已计入的前缀，`cursor-store.js` 会在内容变化时重新导入，`status` / `sync` / `diagnostics` 也读它；删掉可能影响 Claude 用量的计数。
+  - `~/Library/Preferences/group.com.tokentracker.bar.plist`：名字是官方的，但个人版的界面语言就存在这里（`NativeLocalization.swift`）。
+  - 个人数据目录里的 `windows-host.log`、那台失联的导入设备的条目：不在本次范围内。
+- **清理时才发现的问题：个人版仍会往 `~/.tokentracker` 写缓存。** 删除后一分钟，`~/.tokentracker/tracker/` 下又出现了 `usage-limits-cache.json` 和 `codex-usage-limits-cache.json`，是已安装的个人版刷新额度时写的。原因是一批模块把根目录写死成 `~/.tokentracker`，没有像 `tracker-paths.js`、`machine-id.js`、`pricing/index.js` 那样按 `TOKENTRACKER_PERSONAL` 区分：`limits-cache.js:41`（各厂商额度缓存的回退目录）、`usage-limits.js:947 / 1022 / 2864 / 4026 / 5392`、`zcode-limits.js:1235`、`qoder-limits.js:444 / 5261`、`doubao-limits.js:244`、`deepseek-limits.js:119`、`claude-categorizer.js:574`（`~/.tokentracker/cache/claude-categorizer`）、`claude-backend.js:312`、`cursor-login.js:9`、`provider-api-key-store.js:47`。这是 fork 早期就有的隔离缺口，ACCEPTANCE 里"个人身份/数据隔离：验证通过"没有覆盖到它。后果只是会在官方路径下重建几个 KB 级的缓存，不影响统计。本轮把重建的文件又删了一次，**在代码修好并发布之前它还会回来**。修法很小：加一个按环境变量返回根目录名的辅助函数，替换这些字面量，再补一个在 `TOKENTRACKER_PERSONAL=1` 下逐个断言路径的测试。本轮没有动手，等用户决定是否单独出 1.5.22。
+- **其他需要知道的**
+  - 官方小组件的沙盒容器 `~/Library/Containers/com.tokentracker.bar.widget` 里的数据已删，只剩一个 32 KB 的空壳（容器元数据受系统保护，终端无权删除），需要在 Finder 里手动删除。
+  - 已经开着的 Claude Code 会话在重启前，每轮结束时可能提示一次找不到旧 hook 脚本（启动时已读入旧配置）；重开会话后消失。
+  - 测试会泄漏偏好文件：`test/codex-reset-bank-native.test.js` 与 pet-reset 用例各留下一个空的 `tokentracker.test.*` 偏好域，当天跑测试就新增了两个。删掉的 170 个下次跑全量测试还会再出现，直到用例补上清理。
+  - 被删除的官方目录里有 2026-12-01 的 `fork-history/` 与 `session.queue.jsonl`，说明当时有开发实例在兼容模式下用过旧目录。
 
 ## 上一轮：官方更新评估 + 本机体检（2026-12-21 上午，Mac 侧，只读评估、未改源码）
 
@@ -101,7 +150,7 @@
   2. **P1 官方 TokenTracker 残留仍在运行（清理需用户授权）**。三个工具的 hook 仍指向旧官方运行时 `~/.tokentracker/bin/notify.cjs`（2026-10-05，运行时 `tokentracker-cli` 1.1.11）：`~/.claude/settings.json`（Stop、SessionEnd）、`~/.gemini/settings.json`（SessionEnd）、`~/.codex/config.toml` 的 notify 链（挂在 Computer Use 客户端的 `--previous-notify` 里）。个人版不依赖 hook（服务进程定时跑后台 sync），这些 hook 只是让旧运行时在每轮结束后继续解析并写它自己的 `queue.jsonl`（2026-12-21 10:25 仍在写）；旧运行时每天一次的匿名心跳也还在发（内容是机器标识哈希、应用版本、平台，不含用量），2026-12-21 09:50 成功发往官方 InsForge 主机。`cloud-device-token.json` 仍在磁盘，但运行时解析不到 deviceToken，上传状态文件自 2026-10-24 没有变化——没有发现用量上传。另有一个官方小组件僵尸进程（PID 37076，2026-10-12 起，应用本体已删除）与 `~/.tokentracker` 102 MB。AGENTS.md §2 要求成品运行路径真正去掉，本机还差这一步。
   3. **P2 1.5.20 草稿悬空**：未发布、原生应用没有真机验证、当时没有留文档。建议先在真机验证 macOS 应用，再决定发布还是并入下一批。
   4. **P3 回环 IPv6 连接被拒的日志噪音**：应用用 `localhost:17680`，服务只绑 `127.0.0.1`，系统日志两天里约 770 条 `::1:17680` 连接被拒（每小时 9–34 条），随即回退 IPv4，功能正常。改 origin 会换掉 WebView 的 localStorage 来源，不建议为此改动。
-  5. **可清理项（需用户确认）**：`~/Library/Application Support/TokenTrackerPersonal/Backups` 623 MB（10 月的 1.4.12 / 1.4.13 / 1.4.17 备份）、同级 `TokenTrackerPersonal-install-backup-1.4.20.noindex` 142 MB、`~/Library/Preferences` 里 168 个 `tokentracker.test.*` plist、个人数据目录里的遗留 `cursors.json`（23.7 MB，2026-11-06）与半个 MB 的 `session.queue.jsonl.69899.…tmp`（2026-10-27）、`windows-host.log`（2026-12-18 跑 Windows 测试时经 Wine 写进了真实目录）、一台已失联的导入设备（Windows，最近同步 2026-11-02）。
+  5. **可清理项（需用户确认）**：`~/Library/Application Support/TokenTrackerPersonal/Backups` 623 MB（10 月的 1.4.12 / 1.4.13 / 1.4.17 备份）、同级 `TokenTrackerPersonal-install-backup-1.4.20.noindex` 142 MB、`~/Library/Preferences` 里 168 个 `tokentracker.test.*` plist、个人数据目录里的遗留 `cursors.json`（23.7 MB，2026-11-06）与半个 MB 的 `session.queue.jsonl.69899.…tmp`（2026-10-27）、`windows-host.log`（2026-12-18 跑 Windows 测试时经 Wine 写进了真实目录）、一台已失联的导入设备（Windows，最近同步 2026-11-02）。**2026-12-21 晚更正**：`cursors.json` 不是遗留文件，当前代码仍在读它，不应删除；plist 在清理时是 170 个，测试每跑一次还会新增。其余各项已按用户授权清理，见上面的"本机清理"条目。
   6. **测试环境陷阱**：在 Claude Code 的 shell 里跑 `npm test` 会继承 `ANTHROPIC_BASE_URL`，使 44 项 `usage-limits` 用例误报失败，要先取消该变量；机器标识在隔离 HOME 下退化为硬件指纹，与真实应用相同——测试实例绝不能指向真实 WebDAV。
   7. 会话同步日志里 2026-11-21 有两次上传失败（`webdav payload publish failed with 409`），之后的上传正常，没有复现。
 
@@ -234,6 +283,7 @@
 
 | 日期 | 范围 | 结果 |
 |---|---|---|
+| 2026-12-23 | `1.5.22` 数据目录隔离 + 钥匙串弹窗治理：发布源码 `6716044d` 全量 Node（三次）；Wine 打包内 node.exe 七个 fork 用例文件；dotnet；全部校验；双平台重建与验证；DMG 隔离真机启动 | Node 5533：5498 过 / 0 失败 / 35 跳过 ×3（此前 3 次在高负载机器上出现 46 条预算饿死，单文件与拆分全过，见本轮条目）；零真实钥匙串请求；Wine：guard 2/2、native 2/2、personal-paths 4/4、keychain-refusal 6 过/3 跳/0 败、edition-hooks 16 过/4 跳/0 败、notify-editions 13/13、profile 1/1；`dotnet test` 193/193；校验器 + agent-docs-alignment 8/8；dashboard vitest 1560 过 / 9 既有基线 + typecheck/lint/build；DMG 77,066,769 B sha256 89c00315…、hdiutil VALID、codesign OK、fork-artifacts 通过（含包内个人根额度冒烟）；隔离真机启动：回环监听、官方目录哨兵 ABSENT、真实数据目录零打开文件、Doubao 行 configured:false 无弹窗、正常退出；Windows Setup 381,886,665 B sha256 3e94bc34…、verify 391/2965 |
 | 2026-12-21 | `1.5.21` 会话明细冻结修复 + 上游批次 + 定价纠正：发布源码 `451d2c8c` 全量 Node；dashboard 全量（在 `7794256b` 上，之后 dashboard 未改）；双平台重建、冒烟与真机隔离启动 | Node 5483：5448 过 / 0 失败 / 0 取消 / 35 跳过；dashboard vitest 1569：1560 过 / 9 既有基线，typecheck / lint / build 通过；`dotnet test` 193/193；macOS DMG `hdiutil verify` VALID、真机隔离启动通过、包内载荷与工作区一致；Windows `verify-windows-package` 389 项一致，打包内 `node.exe` 在 Wine 下 44 项（首跑 43，其后 12 次 44/44），打包内服务隔离冒烟通过；真实数据副本：会话欠旧 339 → 3，账本 226 条改估、第二遍无变化 |
 | 2026-12-21 | 只读评估（未改源码）：HEAD `2433e50b`（1.5.20 草稿）临时导出树上的 Node 全量、dashboard 全量与校验器；上游区间新用例 229 项；候选补丁套用后的临时副本；草稿 DMG 挂载冒烟；隔离数据副本上的会话冻结复现 | Node 5424：5400 过 / 7 临时树固有（逐个单独运行均过）/ 17 跳过 / 0 取消；dashboard vitest 1569：1560 过 / 9 既有基线，typecheck / lint 通过；guardrails / versions / copy 2638 / locale / ui-hardcode / bot-frames 通过；上游用例 181 过 / 48 失败，套用建议补丁后剩 22 项官方云用例；草稿 DMG 内服务 `1.5.20` 冒烟各端点 200；冻结修复 A + B 在隔离副本上 363 → 30（剩余 30 个待定方案） |
 | 2026-12-13 | `1.5.19` Antigravity 会话名：合并树全量 `npm test` + 定向 vitest + 全部校验 + 双平台重建冒烟 | Node 4341：4322 过 / 2 既有遗留 / 0 取消；UsageLimitsPanel 69 + SessionSyncPanel 7 = 76/76；校验器与 lint/typecheck/build 全绿；`dotnet test` 186/186；真机 38 个 Antigravity 会话标题全可辨认（0 无标题 / 0 泄漏）；macOS DMG 挂载冒烟 `1.5.19` + Wine win-x64 `node.exe` 17/17 + 打包内服务端隔离冒烟 `1.5.19` |
@@ -247,29 +297,30 @@
 
 ## 下一步（按优先级）
 
-0. **等用户操作 / 决定（2026-12-21 发布后）**：
-   - 在应用内"检查更新"把本机 Mac 升到 1.5.21（Mac 现在是 1.5.19），Windows 机器同样在应用内更新。升级后第一次打开会话页时，长期存储会一次重建（本机数据约 30 秒），欠旧的会话随之追上。
-   - 是否清理本机的官方 TokenTracker 残留：三个工具的 hook、`~/.tokentracker`（102 MB）、小组件僵尸进程（PID 37076）、仍在启用旧登录项 `com.tokentracker.bar`。
-   - 可选清理项（上一节评估第 5 条）是否执行；另有本轮留下的被取代产物 `dist/reviewed-1.5.21-superseded.noindex/`（约 457 MB）与 1.5.20 草稿产物 `dist/reviewed-1.5.20-draft.noindex/`（约 468 MB），都不被引用。
-1. **下一轮上游候选**：FreePi 采集器（`4266a2ef`）、#1305 菜单栏图标（要手工移植）、`cf76a3ca` 里的 #1313 / #1293 / #1287；评估从 `c43500fe`（v1.5.64）开始。
-2. **两个超限的 Codex 归档**（解压后超过 256 MiB 的读取上限）仍读不了：它们的会话在明细里缺失，也让本机的扫描始终"不完整"。可行的办法是流式解析超限归档；在那之前长期记录只增不减。
-3. **会话明细的已知残留**（独立审阅列出，都不影响升级用户，记下备查）：
+0. **等用户操作 / 决定（2026-12-23 更新后）**：
+   - 在应用内"检查更新"把本机 Mac 升到 1.5.22（Mac 现在是 1.5.19 打了临时守卫环境），Windows 机器同样在应用内更新。**Windows 更新一次后宠物显隐/位置与额度小组件的选择/位置会重置**，用过后重新设置即可。升级到 1.5.22 后，本机那份临时钥匙串守卫（NODE_OPTIONS 预载）不再需要——应用下次从 Dock/登录项正常启动即可；`/tmp/tt-release-1522/` 整个目录（含 deny-doubao-keychain.cjs）随之可删。
+   - Mac 升级后可以删 `~/.tokentracker`（隔离修复后个人版不再写它；里面的内容只是 1.5.21 时代写下的缓存），以及 `~/Library/Application Support/TokenTrackerPersonal-cleanup-backup-20261221.noindex/`；官方小组件容器的 32 KB 空壳需在 Finder 里手动删除。
+   - 今日代理对 GitHub 大文件上传不稳（资产多次重试才挂上）；下次发布若再遇到，考虑换节点或换时段。
+1. **（已完成 2026-12-23，见本轮条目）路径隔离 + 钥匙串弹窗治理 + 双版本互链**；遗留：双版本互链未在真实双版本机器上验证，Windows 实机未验收。
+2. **下一轮上游候选**：FreePi 采集器（`4266a2ef`）、#1305 菜单栏图标（要手工移植）、`cf76a3ca` 里的 #1313 / #1293 / #1287；评估从 `c43500fe`（v1.5.64）开始。
+3. **两个超限的 Codex 归档**（解压后超过 256 MiB 的读取上限）仍读不了：它们的会话在明细里缺失，也让本机的扫描始终"不完整"。可行的办法是流式解析超限归档；在那之前长期记录只增不减。
+4. **会话明细的已知残留**（独立审阅列出，都不影响升级用户，记下备查）：
    - `sessions` 接口的 `skipped_files` 恒为 0、`partial` 恒为 false（返回的是长期存储快照），界面看不到"有文件读不了"。
    - `fork-view.js` 先写 `session-groups.json` 再写 `sessions.json`，两步之间被中断时，后者要等某个会话变化才会补齐。
    - 旧账本里没有 `priced` 标记、"估值为 0 而模型现在有价格"的记录会被重估一次——多数本来就该补；只给 `total_tokens` 的提供方重估后仍是 0。
-4. **Wine 下 session-sync 整组测试首跑偶发失败 1 次**（"upload from A, refresh+import on B, continue, upload back"：B 设备的上传项没拿到修订号），之后 12 次未复现，根因未明；这条路径不经过本轮改动的 journal 写入逻辑。下次在 Windows 实机上做"上传 → 另一台导入 → 续写 → 回传"时留意。
-5. **测试卫生**：`dotnet test` 在 Mac 上运行会往真实的 `~/Library/Application Support/TokenTrackerPersonal/windows-host.log` 追加日志（`TokenTrackerWin/Diag.cs` 用的是真实的 LocalApplicationData 目录），应改成隔离路径。
-6. **既有测试失败单独处理**：dashboard 9 条（`api.account-cache` 7、`SettingsPage` 1、`MenuBarSection` 1）。
-7. **官方云遗留文件**：`dashboard/edge-patches/*.ts`、`cloudflare/worker/src/{account-deletion,auth-apple,device-limits}.ts` 不进构建，但会让上游的官方价比对用例无法运行；可以清掉。
-8. dashboard/原生端按 M2c/M2d 清单切除残留云 UI；M3/M4 剩余（device 过滤、pricing reload 入口需对齐检查）。
-9. 可选清理（需用户确认后再删）：Windows 本机安装目录里的死文件（嵌套 `EmbeddedServer\EmbeddedServer` 2312 个文件 / 131.5 MB、历史 `main-*.js`），以及仓库里的旧草稿 release `personal-v1.4.17`。两者都不被引用。
-10. 下游候选：Antigravity 额度读取路径（2026-12-05 起待决）。
+5. **Wine 下 session-sync 整组测试首跑偶发失败 1 次**（"upload from A, refresh+import on B, continue, upload back"：B 设备的上传项没拿到修订号），之后 12 次未复现，根因未明；这条路径不经过 1.5.21 改动的 journal 写入逻辑。下次在 Windows 实机上做"上传 → 另一台导入 → 续写 → 回传"时留意。
+6. **测试卫生**：`dotnet test` 在 Mac 上运行会往真实的 `~/Library/Application Support/TokenTrackerPersonal/windows-host.log` 追加日志（`TokenTrackerWin/Diag.cs` 用的是真实的 LocalApplicationData 目录），应改成隔离路径。
+7. **既有测试失败单独处理**：dashboard 9 条（`api.account-cache` 7、`SettingsPage` 1、`MenuBarSection` 1）。
+8. **官方云遗留文件**：`dashboard/edge-patches/*.ts`、`cloudflare/worker/src/{account-deletion,auth-apple,device-limits}.ts` 不进构建，但会让上游的官方价比对用例无法运行；可以清掉。
+9. dashboard/原生端按 M2c/M2d 清单切除残留云 UI；M3/M4 剩余（device 过滤、pricing reload 入口需对齐检查）。
+10. 可选清理（需用户确认后再删）：Windows 本机安装目录里的死文件（嵌套 `EmbeddedServer\EmbeddedServer` 2312 个文件 / 131.5 MB、历史 `main-*.js`），以及仓库里的旧草稿 release `personal-v1.4.17`。两者都不被引用。
+11. 下游候选：Antigravity 额度读取路径（2026-12-05 起待决）。
 
 ## 阻塞与依赖用户事项
 
 - 用户决定：Antigravity 额度读取路径是否跟进上游（官方 CLI）。
-- 用户决定（2026-12-21 发布后仍待定）：是否清理本机的官方 TokenTracker 残留；可选清理项（含本轮与 1.5.20 的被取代产物）是否执行。超限归档的处理办法（流式解析）尚未排期。
-- 用户操作：Mac 与 Windows 机器都在应用内更新到 `1.5.21`（Mac 现为 1.5.19，Windows 上次记录为 1.5.18）。Windows 实机：ZCode 卡片展开后有"使用 API Key"；本机自动读取 ZCode 遗留 Key 目前可用，是否改填专用 Key 由用户决定。
+- 用户决定：何时删除清理留下的备份文件夹与 `~/.tokentracker`（1.5.22 之后两者都可删）。超限归档的处理办法（流式解析）尚未排期。
+- 用户操作：Mac 与 Windows 机器都在应用内更新到 `1.5.22`（Mac 现为 1.5.19 + 临时守卫环境，Windows 上次记录为 1.5.18）。Windows 更新后宠物/小组件设置会重置一次；Windows 实机：ZCode 卡片展开后有"使用 API Key"；本机自动读取 ZCode 遗留 Key 目前可用，是否改填专用 Key 由用户决定。
 - 坚果云：Mac 端 WebDAV 已配置且正常（2026-12-21 核实：30 分钟间隔，最近成功 11:48，无失败）；Windows 本机同步正常（2026-12-21 09:54 仍有同步）。
 - 未授权项不变：npm、上游写入、Actions 开关、手动覆盖安装本机应用。
 

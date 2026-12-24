@@ -1,7 +1,7 @@
 {
-  "checkedAt": "2026-12-21T08:45:52.328Z",
-  "version": "1.5.21",
-  "upstream": "85f7b6950856666c9b10a0b32fee495ff2ca79d5",
+  "checkedAt": "2026-12-23T05:26:21.986Z",
+  "version": "1.5.22",
+  "upstream": "139bde7ec62c38c93265473f11bd8831ec360b4f",
   "dashboard": "dashboard/dist",
   "embeddedServer": "TokenTrackerBar/EmbeddedServer",
   "architecture": "darwin-arm64",
@@ -9,8 +9,8 @@
   "nodeSha256": "31c9b901f72536e3710fb91381bc9371c5ee7880bdea9a03383a8d6e5d05949c",
   "comparisons": {
     "src": {
-      "files": 186,
-      "sha256": "2e49ba2f365d9d126f1414322f18593c69e78563c52d963dc687ae25edee53f3",
+      "files": 188,
+      "sha256": "c6f525b1b01111fe8f5354f9a957439ba3821930ab98e3c5cae0285924521055",
       "matchesWorkspace": true
     },
     "bin": {
@@ -24,11 +24,11 @@
       "matchesWorkspace": true
     },
     "package.json": {
-      "sha256": "c6390d77e284afa65d6edda9fc0dd576b630d6ebd9d5267ba72a2fcbc14b4e90",
+      "sha256": "d1b60dd4a0558a83d4b72c6a916da1bc9b44804ca593eb4d2242e956953527f8",
       "matchesWorkspace": true
     },
     "package-lock.json": {
-      "sha256": "bcb841081c42fb05ad299941f9a837e9b92387a92a6bde2354b1880fdd06b965",
+      "sha256": "3e2a3a3fd7a3c3ed9a334bbd77aecb1eebf720e73de01c2fb4776a565d6a061b",
       "matchesWorkspace": true
     }
   },
@@ -38,6 +38,7 @@
     "offline": true,
     "productionHtml": true,
     "officialProfileUntouched": true,
+    "quotaCacheUnderPersonalRoot": true,
     "normalExit": true
   },
   "macOSAppBuilt": true,
@@ -51,12 +52,12 @@
   },
   "installers": {
     "TokenTrackerPersonal-macOS-arm64.dmg": {
-      "bytes": 75302050,
-      "sha256": "40d10c4df8e550c21e043e1b77e6800ad63daecda666ee69532c4678f5e3f6b0"
+      "bytes": 77066769,
+      "sha256": "89c0031551cd749196a86fcd29f58566620472c00d2824256349bc2b76a02bd5"
     },
     "TokenTrackerPersonal-Windows-x64-Setup.exe": {
-      "bytes": 381881659,
-      "sha256": "9838eff4c4ba134257de7e1bc93d95c31c20c9cb60e3918f366fa10b45baf2e7"
+      "bytes": 381886665,
+      "sha256": "3e94bc342c9b422b5d870f7f4831db522357d3811689b335d3dea9d448adaf63"
     }
   },
   "windowsRealMachineVerified": false

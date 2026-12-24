@@ -122,6 +122,9 @@ UTC、半小时桶、append-only；读取方按 `(source, model, hour_start)` �
 - Git 提交信息用英文、conventional 风格（`feat:`/`fix:`/`refactor:`/`chore:`/`docs:`/`test:`）。
 - **隐私**：只有 token 计数与统计元数据——绝不采集/同步提示词、消息、对话正文、代码、凭证（fork 同步字段白名单见 SYNC_DESIGN.md）。
 - `TokenTrackerBar/EmbeddedServer/` gitignored；改 `TokenTrackerBar/project.yml` 后跑 `(cd TokenTrackerBar && xcodegen generate && ruby scripts/patch-pbxproj-icon.rb)`。
+- **数据根目录按版本解析**（fork）：个人版（`TOKENTRACKER_PERSONAL=1`）的一切文件都在 `~/.tokentracker-personal`，不得读写官方的 `~/.tokentracker`；未设开关时仍用 `~/.tokentracker`。CLI 代码不直接拼官方目录名，用 `trackerRootDirName()` / `trackerRootDir()`（`src/lib/tracker-paths.js`）；原生端用 `Constants.trackerDirectory`（macOS）和 `%LOCALAPPDATA%\TokenTrackerPersonal`（Windows）。守卫：`test/fork-official-root-guard.test.js`、`test/fork-native-paths.test.js`。
+- **写进其他工具的钩子脚本带版本标记**（fork）：init 生成的 notify / OpenClaw 脚本由别的工具用自己的环境启动，生成时用 `editionEnv()` 写明版本（`src/lib/fork-edition.js`）；个人版没有 npm 包，不回退到公共包（`fallbackPackageName()`）。读别的应用存在钥匙串里的密钥被拒绝后不自动重试（`src/lib/fork-keychain-refusal.js`）。
+- **测试不读真实钥匙串**：macOS 上 `security` 读钥匙串会弹密码框，还可能读到开发者自己的凭证。会走到钥匙串的调用在测试里一律注入 `securityRunner` / `keychainReader`。
 
 ### 解析器正确性（上游经验，长期有效）
 

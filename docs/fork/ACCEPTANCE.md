@@ -30,7 +30,7 @@
 | API 防护和同步隐私 | `local-auth.js`、`privacy.js`、`fork-backup.js` | 安全回归、正文/路径/凭证 URL/嵌套恶意字段 | 验证通过：白名单；HTTPS（环回测试例外）；凭据不随重定向外发；不引入内容加密 |
 | 备份/恢复与写失败 | `fork-backup.js`、`fork-store.js`、原生导出桥 | 隐私/补缺/幂等/原子写失败；浏览器下载恢复 | 验证通过：64 MB 上限，无密码；已有记录保留；真实 OS 凭证另列 |
 | 旧手动导入共存 | `local-usage-transfer.js`、`fork-view.js` | 既有导入和读取回归 | 验证通过：同设备 WebDAV 优先避免重复；旧桶备份没有会话明细 |
-| 个人身份/数据隔离 | `bin/personal.js`、`tracker-paths.js`、两端配置 | 真实 CLI 临时 HOME 启动、旧配置哨兵、退出 | 验证通过（CLI）：新目录/端口，不修改 hooks；原生安装级隔离待验 |
+| 个人身份/数据隔离 | `bin/personal.js`、`tracker-paths.js`、`fork-edition.js`、`fork-keychain-refusal.js`、两端配置 | 真实 CLI 临时 HOME 启动、旧配置哨兵、退出；逐模块路径探针（两种模式各一次，子进程）；打包产物的 CLI 冒烟 | 1.5.22 之前这项写得过满：个人版的额度缓存、Claude 分类缓存等约二十类文件仍写进官方目录 `~/.tokentracker`，原生端还有七处读官方目录。1.5.22 起全部经 `trackerRootDirName()` 解析，由 `fork-official-root-guard`、`fork-native-paths`、`fork-personal-paths` 三个测试守着；兼容模式（未设开关）路径与原来逐字相同。未迁移、未删除官方目录里已有的文件；Windows 原生端的目录名改动未经实机验证 |
 | 网页主要流程 | `scripts/fork-ui-smoke.cjs` | 生产 assets + 真实 local-api + 测试 WebDAV | 验证通过：`evidence/ui-check.json` 和四张截图；设置/同步、支出编辑重载、备份恢复、远端会话与明细、隐藏/取消及三个范围，零页面错误/外部请求 |
 | 前端回归/类型/校验/构建 | `scripts/fork-verify-local.cjs` | 全量套件和逐项校验 | 144 文件/1256 项；类型、copy、locale、guardrails、versions、UI hardcode、bot frames 和构建结果见 `evidence/local-verification.json` |
 

@@ -1,5 +1,27 @@
 # UPSTREAM 跟踪与 Fork 改动地图
 
+## 2026-12-22 personal-v1.5.22 检查点（数据目录隔离、钥匙串弹窗）
+
+1.5.21 发布后的本机清理里发现个人版仍在重建 `~/.tokentracker`，用户授权"那就修掉，发个 1.5.22 吧"。这是只含 fork 自有修复的补丁版，**没有集成任何上游提交**。
+
+**上游状态**（`git fetch upstream`，2026-12-22 15:30）：`upstream/main` 由 `c43500fe` 前移到 `139bde7e`（19 个提交，新标签 v1.5.65、v1.5.66）。
+
+| 上游 | 内容 | 处理 |
+|---|---|---|
+| `10c02c72` #1326 | 官方价：Claude Opus 5.5 Fast、Fable 5.1、Opus 5.6 / 5.6 Fast、Sonnet 5.6、GPT-6.3 Astra Law。未收录前 `claude-opus-5-6` 落到 Opus 5 档（5/25，官方 4/20），Sonnet 5.6 与 GPT-6.3 Astra Law 无价 | **未集成，下一轮优先评估。** 改动面包括匹配规则、Antigravity 转录里的 fast 标记、五份 InsForge edge 副本和 Worker，不是单纯的数据更新 |
+| 其余 18 个 | 官方云 D1 写入预算、徽章处理、小时历史存储、维护读的 OIDC、v85 定价构建对账、Worker 发布校验 | 不适用（官方云后端），不集成 |
+
+**本轮顺带做的上游对照**：上游同样在 `tracker-paths.js` 和约 33 处写死 `.tokentracker`，没有集中解析根目录的做法；上游的钥匙串读取（`readMacosKeychainGenericPassword*`、`readAntigravityKeychainRaw`）每次调用都直接执行 `security`，没有"被拒绝后不再重试"的逻辑；上游测试 `devin-limits*.test.js` 直接读真实钥匙串（macOS 上会弹密码框）。
+
+**fork 自有改动（随本版发布）**：
+- 根目录解析：`src/lib/tracker-paths.js` 新增 `trackerRootDirName()` / `trackerRootDir()`，每次调用时读开关。CLI 里 29 行写死的官方根目录改为经它解析，涉及 `limits-cache`、`usage-limits`、`zcode-limits`、`deepseek-limits`、`provider-api-key-store`、`cursor-login`、`doubao-limits`、`qoder-limits`、`outcomes-engine`、`git-outcomes`、`pet-packages`、`skill-usage`、`skills-manager`、`claude-backend`、`claude-categorizer`、`mlx-hook`、`omp-hook`、`codex-config`、`commands/init`、`commands/uninstall`。
+- 新模块：`src/lib/fork-edition.js`（写进其他工具的钩子脚本带版本标记；个人版没有 npm 包，不回退到公共包）、`src/lib/fork-keychain-refusal.js`（钥匙串项读不到之后不再自动重试，用户手动同步时才再问一次）。
+- 热文件上的最小改动：`src/lib/usage-limits.js` 的三个钥匙串读取函数和 `fetchUsageLimitsUncached` 开头；`init.js`、`openclaw-hook.js`、`openclaw-session-plugin.js` 的生成模板。
+- 原生：macOS 两处（`AgentActivity.swift`、`DesktopPetWindowController.swift`），Windows 五处（三个 `%LOCALAPPDATA%` 目录名、两个 pets 根目录）。
+- 守卫：`test/fork-official-root-guard.test.js`（CLI 不得写死官方根目录）、`test/fork-native-paths.test.js`（原生不得使用官方目录）；`AGENTS.md` §5 增加三条约定。
+
+**合并提示**：上游在这些文件里新增的 `".tokentracker"` 路径会在合并后的全量测试里被 `fork-official-root-guard` 报出来，按提示改成 `trackerRootDirName()` 即可；新增的钩子模板要用 `editionEnv()` / `fallbackPackageName()`。
+
 ## 2026-12-21 personal-v1.5.21 集成检查点
 
 用户在只读评估（下一节）之后授权"按你推荐的来吧，然后发布双系统新版本"。发布源码 `451d2c8c`（标签 `personal-v1.5.21`），出货线由 `2433e50b`（1.5.20 草稿）前移 17 个提交。`c9e59b63` 仍不是 HEAD 的祖先：统计层对齐靠的是 1.5.20 的内容对齐，本轮沿用同一做法。
