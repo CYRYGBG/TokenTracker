@@ -73,7 +73,78 @@ test("a worker that failed to run is recorded where status and diagnostics alrea
     marker.detail,
     "Error: Cannot find module '/tmp/tt-release-1522/tools/deny-doubao-keychain.cjs'",
   );
-  assert.equal(fs.statSync(markerPath(trackerDir)).mode & 0o777, 0o600, "the marker holds local paths: owner-only");
+  // Windows has no permission bits: the user's profile ACL keeps it private.
+  if (process.platform !== "win32") {
+    assert.equal(fs.statSync(markerPath(trackerDir)).mode & 0o777, 0o600, "the marker holds local paths: owner-only");
+  }
+});
+
+test("two workers that end at the same moment are both recorded, and no temp file is left behind", async (t) => {
+  const trackerDir = tempTrackerDir(t);
+
+  const first = health.recordLocalSyncOutcome(trackerDir, health.outcomeFromError(workerCrash("Error: first\n")));
+  const second = health.recordLocalSyncOutcome(trackerDir, health.outcomeFromError(workerCrash("Error: second\n")));
+  await Promise.all([first, second]);
+
+  assert.equal(readMarker(trackerDir).reason, "worker_failed");
+  assert.ok(["Error: first", "Error: second"].includes(readMarker(trackerDir).detail));
+  assert.deepEqual(fs.readdirSync(trackerDir), [MARKER]);
+});
+
+// What Windows answers when another program has the marker open at that
+// moment: a reader polling it, an antivirus scan. It lets go within a moment.
+function withBusyFS(t, method, code, busyCalls) {
+  const fsp = require("node:fs/promises");
+  const real = fsp[method];
+  let calls = 0;
+  fsp[method] = async (...args) => {
+    calls += 1;
+    if (calls <= busyCalls) throw Object.assign(new Error(`${method} is busy`), { code });
+    return real(...args);
+  };
+  t.after(() => {
+    fsp[method] = real;
+  });
+  return () => calls;
+}
+
+test("a marker another program holds for a moment does not cost the record", async (t) => {
+  const trackerDir = tempTrackerDir(t);
+  const options = { busyAttempts: 4, busyDelayMs: 1 };
+  const renames = withBusyFS(t, "rename", "EPERM", 2);
+
+  await health.recordLocalSyncOutcome(trackerDir, health.outcomeFromError(workerCrash("Error: held\n")), options);
+  assert.equal(readMarker(trackerDir).detail, "Error: held");
+  assert.equal(renames(), 3, "two refusals, then the rename goes through");
+  assert.deepEqual(fs.readdirSync(trackerDir), [MARKER], "the refused temp file is not left behind either way");
+
+  // A scan that ran while the same thing happens to the delete.
+  const unlinks = withBusyFS(t, "unlink", "EBUSY", 2);
+  await health.recordLocalSyncOutcome(trackerDir, health.outcomeFromResult({ code: 0 }), options);
+  assert.equal(fs.existsSync(markerPath(trackerDir)), false);
+  assert.equal(unlinks(), 3);
+});
+
+test("a marker that stays held is given up on loudly, not silently", async (t) => {
+  const trackerDir = tempTrackerDir(t);
+  const options = { busyAttempts: 3, busyDelayMs: 1 };
+  const renames = withBusyFS(t, "rename", "EACCES", Number.POSITIVE_INFINITY);
+
+  await assert.rejects(
+    health.recordLocalSyncOutcome(trackerDir, health.outcomeFromError(workerCrash("Error: held\n")), options),
+    { code: "EACCES" },
+  );
+  assert.equal(renames(), 3, "bounded: the attempts the caller asked for");
+  assert.deepEqual(fs.readdirSync(trackerDir), [], "no half-written record, no temp file");
+
+  // Anything else is not retried: a directory that is gone stays gone.
+  const removed = tempTrackerDir(t);
+  fs.rmSync(removed, { recursive: true });
+  await assert.rejects(
+    health.recordLocalSyncOutcome(removed, health.outcomeFromError(workerCrash("Error: x\n")), options),
+    { code: "ENOENT" },
+  );
+  assert.equal(fs.existsSync(removed), false, "a vanished tracker directory is not recreated");
 });
 
 test("a worker that could not be spawned and one killed by a signal are failures too", async (t) => {
@@ -219,10 +290,11 @@ async function call(handler, urlPath, body, token) {
   return { status: res.statusCode, body: res.body.length ? JSON.parse(res.body.toString("utf8")) : null };
 }
 
-// One stand-in worker per spawn. `act` runs on the next tick, as the real
-// worker's exit would arrive later than the request it belongs to.
-function workerSpawn(act) {
+// One stand-in worker per spawn. What the worker does is fixed when it is
+// started; its exit arrives on a later tick, as the real worker's would.
+function workerSpawn(currentAct) {
   return () => {
+    const act = currentAct();
     const child = new EventEmitter();
     child.stdout = new EventEmitter();
     child.stderr = new EventEmitter();
@@ -262,7 +334,7 @@ const BACKGROUND_SYNC = JSON.stringify({ auto: true, background: true, allLocalS
 test("the endpoint answers at once, and the next answer reports a worker that never scanned", async (t) => {
   const trackerDir = tempTrackerDir(t);
   let act = exitOk;
-  const { mod, restore } = loadLocalApiWithSpawn(workerSpawn((child) => act(child)));
+  const { mod, restore } = loadLocalApiWithSpawn(workerSpawn(() => act));
   t.after(restore);
   const handler = mod.createLocalApiHandler({ queuePath: path.join(trackerDir, "queue.jsonl") });
   const { body: auth } = await call(handler, "/api/local-auth", null);
@@ -305,7 +377,7 @@ test("the endpoint answers at once, and the next answer reports a worker that ne
 test("a lock the worker could not reclaim is reported; ordinary lock contention is not", async (t) => {
   const trackerDir = tempTrackerDir(t);
   let act = exitOk;
-  const { mod, restore } = loadLocalApiWithSpawn(workerSpawn((child) => act(child)));
+  const { mod, restore } = loadLocalApiWithSpawn(workerSpawn(() => act));
   t.after(restore);
   const handler = mod.createLocalApiHandler({ queuePath: path.join(trackerDir, "queue.jsonl") });
   const { body: auth } = await call(handler, "/api/local-auth", null);

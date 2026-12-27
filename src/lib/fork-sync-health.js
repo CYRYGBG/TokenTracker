@@ -16,6 +16,7 @@
 //     details or absolute paths and stays in the local marker, which is the
 //     contract dashboard/src/lib/dashboard-refresh.ts already documents.
 
+const crypto = require("node:crypto");
 const fs = require("node:fs/promises");
 const path = require("node:path");
 
@@ -24,6 +25,12 @@ const WORKER_FAILED_REASON = "worker_failed";
 const DETAIL_MAX_CHARS = 300;
 const DEFAULT_CHANGE_TIMEOUT_MS = 2500;
 const DEFAULT_CHANGE_INTERVAL_MS = 100;
+const DEFAULT_BUSY_ATTEMPTS = 5;
+const DEFAULT_BUSY_DELAY_MS = 50;
+// What Windows answers while another program has the file open at that moment
+// (a reader polling the marker, an antivirus scan). It lets go within a moment;
+// losing the record to that is what this module exists to prevent.
+const BUSY_ERROR_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
 
 const WARNING_CODES = Object.freeze(["local_sync_failed", "local_sync_skipped"]);
 
@@ -73,17 +80,39 @@ function outcomeFromResult(result) {
   return { skipped: debris ? "lock_debris" : "lock_busy" };
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function retryWhileHeld(operation, { busyAttempts = DEFAULT_BUSY_ATTEMPTS, busyDelayMs = DEFAULT_BUSY_DELAY_MS } = {}) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await operation();
+    } catch (error) {
+      if (attempt >= busyAttempts || !BUSY_ERROR_CODES.has(error?.code)) throw error;
+      await sleep(busyDelayMs);
+    }
+  }
+}
+
 // Owner-only and atomic: the detail can name local paths, and a reader must
-// never see a half-written marker.
-async function writeMarker(file, marker) {
-  const temp = `${file}.${process.pid}.tmp`;
-  await fs.writeFile(temp, `${JSON.stringify(marker)}\n`, { encoding: "utf8", mode: 0o600 });
-  await fs.rename(temp, file);
+// never see a half-written marker. The temp name carries a UUID: two workers
+// can end within the same moment, and one write must not take the other's
+// temp file away.
+async function writeMarker(file, marker, options) {
+  const temp = `${file}.${process.pid}.${crypto.randomUUID()}.tmp`;
+  try {
+    await fs.writeFile(temp, `${JSON.stringify(marker)}\n`, { encoding: "utf8", mode: 0o600 });
+    await retryWhileHeld(() => fs.rename(temp, file), options);
+  } catch (error) {
+    await fs.unlink(temp).catch(() => {});
+    throw error;
+  }
 }
 
 // A finished worker. A failed one is recorded; a clean one clears whatever was
 // recorded before it; a lock skip keeps the marker the worker wrote itself.
-async function recordLocalSyncOutcome(trackerDir, outcome, { now = () => new Date() } = {}) {
+async function recordLocalSyncOutcome(trackerDir, outcome, { now = () => new Date(), ...busy } = {}) {
   if (typeof trackerDir !== "string" || !trackerDir) return;
   const file = markerPathFor(trackerDir);
   if (outcome?.failed) {
@@ -93,13 +122,13 @@ async function recordLocalSyncOutcome(trackerDir, outcome, { now = () => new Dat
       at: now().toISOString(),
       exit_code: Number.isInteger(outcome.exitCode) ? outcome.exitCode : null,
       signal: outcome.signal || null,
-    });
+    }, busy);
     return;
   }
   if (outcome?.skipped) return;
-  await fs.unlink(file).catch((error) => {
+  await retryWhileHeld(() => fs.unlink(file).catch((error) => {
     if (error?.code !== "ENOENT") throw error;
-  });
+  }), busy);
 }
 
 function warningCodesFor(marker) {
@@ -119,10 +148,6 @@ async function readLocalSyncHealth(trackerDir) {
     marker = null;
   }
   return { codes: warningCodesFor(marker), marker };
-}
-
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 // Called right after a worker was started, when the previous one had left a
