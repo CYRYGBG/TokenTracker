@@ -2,10 +2,37 @@
 
 > 每次任务结束时更新。区分"设计完成 / 代码完成 / 测试通过 / 平台构建通过 / 真实网盘与双机实测通过"。
 
-**更新时间**：2026-12-24（personal-v1.5.22 已发布，见下一条目）
-**当前阶段**：**personal-v1.5.22 已发布**（release 494081591，latest，tag/源码 `6716044d`）。出货线 = `codex/personal-release-20261027`，标签之后只有文档与证据提交。本机 Mac 与 Windows 都等用户在应用内更新到 1.5.22；1.5.20 / 1.4.17 的草稿 release 与标签保持原样。
+**更新时间**：2026-12-27（本机统计停摆已排查并修复，见下一条目）
+**当前阶段**：**personal-v1.5.22 已发布**（release 494081591，latest，tag/源码 `6716044d`）。出货线 = `codex/personal-release-20261027`，标签之后只有文档提交。本机 Mac 已在 2026-12-24 21:05 更新到 1.5.22；Windows 等用户在应用内更新。1.5.20 / 1.4.17 的草稿 release 与标签保持原样。
 
-## 本轮：personal-v1.5.22 — 数据目录隔离修复、钥匙串弹窗治理与双平台发布（2026-12-22 至 12-23，Mac 侧）
+## 本轮：2026-12-27 本机统计停摆 — 排查与修复（Mac 侧，未改源码）
+
+- **授权与范围**：用户报告"本电脑的该软件今天突然无法统计 token 耗量，你调查一下怎么回事并进行修复"。本轮改了三样东西：本机的运行状态（把已安装的 1.5.22 正常退出，再以干净环境重启一次）、三份文档（本文件、`UPSTREAM.md`、`README.md`）。仓库源码未改，未提交、未构建、未发布。数据副本与探针都放在 `/tmp` 下并在结束时删除；真实数据目录只在重启之后由应用自己写入。
+- **现象**：`queue.jsonl` 最后一行停在 12-26 23:49。应用与服务进程存活，接口照常响应，额度缓存一直刷新到当天下午；12-27 00:07 之后 Claude Code 与 Antigravity 的用量一行未采。个人版在本机没有装任何工具钩子（`~/.claude/settings.json` 的 hooks 为空，`~/.codex/config.toml` 的 `notify` 是 Computer Use 客户端），采集完全靠 macOS 应用每 5 分钟调用一次本地同步接口。
+- **根因（已复现）**：
+  - 应用进程是 12-24 21:05 由应用内更新的自动重启拉起的，带着 1.5.22 发布时的临时止血环境变量 `NODE_OPTIONS=--require /tmp/tt-release-1522/tools/deny-doubao-keychain.cjs`（见上一轮"本机即时止血"）。更新器用 `open -n … --args --startup` 重启（`UpdateChecker.swift` 的 `relaunch`），新实例是旧实例的子进程，继承了它的全部环境；`ServerManager.swift` 再把应用环境原样交给内嵌 Node。
+  - 12-27 00:07:25–27，`/tmp` 下一批 `tt-*` 目录被一次清理（执行者没有在 Claude / Codex 的会话记录里找到），这个守卫文件随之消失。
+  - 服务每 5 分钟拉起的同步子进程继承该变量，在 Node 预加载阶段就崩溃：`Error: Cannot find module '/tmp/tt-release-1522/tools/deny-doubao-keychain.cjs'`（`MODULE_NOT_FOUND`，退出码 1），从未开始扫描。在副本上用应用的原命令复现，对数据零影响。
+  - 失败完全不可见：`/functions/tokentracker-local-sync` 立即返回 `{ok:true, local_only:true}`，子进程失败只 `console.warn` 到被丢弃的 stderr；Swift 侧把自动同步失败当作"非致命"吞掉，也不记日志。
+  - WebDAV 同一晚起也没有成功过（最后一次成功 12-26 23:30，`state.json` 记 `last_failure.code = MODULE_NOT_FOUND`，退避到第 4 档 60 分钟）。调度器在服务进程内运行、不拉子进程；在干净进程里把周期的全部非网络步骤（会话扫描、导出、费用捕获、隐私清洗）离线跑一遍无错误，所以判断为同一原因（旧进程里的守卫在钥匙串调用上抛错），不是周期自身的缺陷。
+- **修复**：19:09:55 用 AppleScript 正常退出应用（1 秒内退出，子服务随之结束，端口释放，无残留锁），再以最小环境拉起（`env -i HOME USER LOGNAME SHELL PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR` 加 `open -a … --args --startup`，与登录项启动等价）。新服务进程的环境里没有 `NODE_OPTIONS`，PATH 是系统默认。这个变量只存在于旧进程：`launchctl getenv`、LaunchAgents、shell 配置里都没有，本机不会再因它复发。
+- **验证**：
+  - 重启前在数据副本上预演应用的同款命令（`cmdSync(['--auto','--background','--all-local-sources'], {home, trackerDataDir})`）：第一次 12 秒，追加 17 行（Claude 5、Antigravity 12）；第二次 1 秒，零新增。副本按下面第 1 个坑做成与真实目录等价。
+  - 重启后 19:10:01 首轮同步落盘，停摆共 1142 分钟。与重启前（10415 行）逐桶比较：Antigravity 新增 8 个桶、+14,727,479 token；Claude 新增 5 个桶（排查会话当天的用量）；Codex / ZCode / DSH / WorkBuddy 没有任何桶变化；**没有任何既有桶被改大或改小，没有桶消失**。12-26 的 2 个桶（377,568 token）正是停摆那一刻漏掉的。
+  - 游标存储：新一代 `core-v3.json`，Codex 文件游标 474、去重事件 50127 与停摆前一致，没有触发旧快照重导入；之后按 5 分钟节奏正常提交。
+  - ZCode 与源库核对：`~/.zcode/cli/db/db.sqlite` 最后一条带用量的已完结请求在 12-19 12:20Z；当天 50 条请求的输出 79,808、缓存读 16,074,304 与账本逐项相等，输入差值恰为缓存读（16,785,856 − 16,074,304 = 711,552），符合 §5 口径。12-19 之后没有 ZCode 用量，账本没有 ZCode 行是对的。
+  - 额度与价格缓存恢复刷新；`keychain-refused.json` 未变（Doubao 仍在拒绝名单里，重启后没有再借助临时守卫）；重启后 `~/.tokentracker` 零写入。
+  - WebDAV：重启后沿用落盘的退避，19:22:53 的周期成功（19:23:01 完成），`last_failure` 清空、退避归零；用量桶序号 706 → 707、会话序号 192 → 193 已上传。真实网盘上的恢复由此确认。
+- **验证方法上的两个坑**（已写进 `README.md` 的隔离运行一节）：
+  1. 直接 `cp -R` 复制数据目录，会让旧版 `cursors.json` 换 inode。`openCursorStore` 只比较 dev / ino / size / mtimeNs，于是把它当成"旧版游标变了"，把 11-06 的旧快照重新导入成新一代（`core.json`，Codex 游标 269 / 事件 40300），同步在回退后的游标上跑。本次在副本上的表现是重写 188 个 Codex 历史桶、27 个变小、合计 −180,404,654 token；真实目录里 inode 没变，不会触发（重启后的逐桶比较证实了这一点）。要把副本做成等价：复制后把 `cursor-store-v2/manifest.json` 的 `legacyFingerprint` 改成副本里 `cursors.json` 的真实指纹。
+  2. 给探针写 `NODE_OPTIONS --require` 预载守卫时包了 `child_process.execFile`，会丢掉 Node 挂在上面的 `util.promisify.custom`：`promisify(execFile)` 只返回 stdout 字符串，`readSqliteJsonRowsAsync` 解构出 `undefined` 当成空结果。59 个 Antigravity 会话库因此全部报 "Unsupported Antigravity conversation schema"，是假象；用 `sqlite3` 直接查、以及不带守卫再跑，都是 59/59 正常。
+- **没有解决，等用户决定**：
+  1. **同步子进程失败仍然不可见。** REQUIREMENTS.md 里已确认的一条要求"超时、认证/权限、限流、网络及部分文件失败显示可理解原因"，没有覆盖"同步进程根本没跑起来"这种整轮失败。建议的最小改法：服务端在子进程非零退出或无法启动时，把原因写进已有的 `sync.skip.json`（`status` / `diagnostics` 已经读这个标记，下一次真正跑起来的同步会清掉它），并让原生应用与仪表盘显示。要动 CLI、macOS、Windows、仪表盘四处，需要发版。
+  2. **`~/.tokentracker`（官方目录）在 12-21 清理后又出现一套数据**，52 MB：`tracker/` 下有 `claude-backends`（433 项，12-23 10:55）、`session.queue.jsonl`（14 MB，12-25 10:50）、`fork-history`、空的 `webdav/`，没有 `queue.jsonl`。这是开发或测试期间以兼容模式（未设 `TOKENTRACKER_PERSONAL=1`）对真实源日志跑过会话扫描留下的，不是已安装应用写的：12-25 10:50:55 之后零写入，两个额度缓存文件的时间（12-24 21:01）是更新前 1.5.21 的已知泄漏。里面只有用量元数据。要不要删除请用户定。
+  3. **旧版 `cursors.json`（23.7 MB，11-06）是一个长期的回退开关。** 任何让它换 inode 的操作（从备份恢复、整目录拷到新机器、同步或备份工具改写）都会让游标回退到 11-06 并重算之后的账本，后果就是上面第 1 个坑里的数字。12-21 清理时因为 `preserveLegacyClaudePrefix` 靠它保住升级前已计入的前缀而保留，这里只记录风险，没有动。
+  4. 上游 51 个提交没有集成，清单见 `UPSTREAM.md` 同日检查点。
+
+## 上一轮：personal-v1.5.22 — 数据目录隔离修复、钥匙串弹窗治理与双平台发布（2026-12-22 至 12-23，Mac 侧）
 
 - **本轮授权**：2026-12-21 晚的清理报告确认"个人版仍会往 `~/.tokentracker` 写缓存"后，用户 2026-12-22 说"那就修掉，发个 1.5.22 吧"。随后用户三次反馈 macOS 钥匙串密码弹窗持续打扰（"你在干什么，怎么一直弹出来这个""还是在一直弹窗啊，你处理一下解决掉这个问题，影响到我工作了""继续解决……解决完这个问题再继续完成你原来的任务"），弹窗治理并入本轮。沿用既定发布模式：不发布 npm、不写上游、不动 Actions、不覆盖安装本机应用。
 - **根因与修复 1：数据目录隔离**（约 25 处 CLI 字面量 + 原生端）
@@ -16,7 +43,7 @@
   - 个人版 init 把官方版 notify 命令当成"用户的原 notifier"存进 `codex_notify_original.json`，官方版反向亦然；两个生成 notify 又都只认自己版本的根目录为自己 → 互相拉起、无节流、直至重启。修复：`codex-config.js` 的 `isManagedNotifyCmd` 增加 `anyEdition`（setup 用它把另一版本的钩子视为"自己的"，不记为用户原值、可替换；status/uninstall 保持默认语义），生成的 `isSelfNotifyPath` 认两个根目录。测试 `test/fork-notify-editions.test.js` 用记录器钉住五个安装顺序 + 卸载语义："先装的版本保留用户原 notifier、后装的接管条目、互不链"。
 - **根因与修复 3：钥匙串弹窗**（用户三轮反馈的直接来源）
   - 1.5.20 起额度读取会经 `/usr/bin/security` 读别的应用的钥匙串项（Doubao Safe Storage 等），macOS 每次都弹登录密码框。新模块 `src/lib/fork-keychain-refusal.js`：一次"未取到"之后自动刷新不再询问；按 home+版本记忆并持久化到 `<root>/tracker/keychain-refused.json`（0600）；显式刷新（refresh=1/同步按钮）每项只放行一次；成功读取清除。超时被杀的运行**不算拒绝**（下轮自动重试）；强制刷新撞上进行中的 fetch 时也开窗（否则刷新按钮在轮询进行中会静默无效）；Limits 页订阅驱动的重读改为非强制（此前每次进页都会自行 force 一次）。
-  - **本机即时止血**（不影响发布的独立动作）：已安装的 1.5.21 两次重启——先把 Doubao 藏进原生额度偏好（用户可在设置里恢复），再用 `NODE_OPTIONS` 预载一个只拒 Doubao 项的守卫启动（`/tmp/tt-release-1522/tools/deny-doubao-keychain.cjs`，该文件在应用下次正常重启前不能删）；并在 1.5.22 的拒绝文件里预写了 `["Doubao Safe Storage"]`。守卫日志此后只有一条被拒记录，弹窗停止。应用内更新到 1.5.22 后这套临时措施不再需要。
+  - **本机即时止血**（不影响发布的独立动作）：已安装的 1.5.21 两次重启——先把 Doubao 藏进原生额度偏好（用户可在设置里恢复），再用 `NODE_OPTIONS` 预载一个只拒 Doubao 项的守卫启动（`/tmp/tt-release-1522/tools/deny-doubao-keychain.cjs`，该文件在应用下次正常重启前不能删）；并在 1.5.22 的拒绝文件里预写了 `["Doubao Safe Storage"]`。守卫日志此后只有一条被拒记录，弹窗停止。应用内更新到 1.5.22 后这套临时措施不再需要。（**2026-12-27 补记：应用内更新的自动重启把这个环境变量原样继承给了新实例，守卫文件在 12-27 00:07 被清理后同步子进程全部启动失败，采集停摆 1142 分钟；见上一节。这类临时注入事后必须以干净环境显式重启应用才能撤掉。**）
 - **发布**：分支与标签 `personal-v1.5.22` → `6716044d` 已推送；release 494081591 已于 2026-12-24 12:59（+08:00）公开并设为 latest。三个资产的服务端 SHA-256 与本地文件、`SHA256SUMS.txt` 逐项一致；匿名 HEAD 均 302，匿名下载的校验和文件与本地逐字节相同；匿名 `releases/latest` 指向 1.5.22。证据见 `docs/fork/evidence/release-1.5.22.json`。未发布 npm、未写上游、未动 Actions、未覆盖安装本机应用。
   - 上传波折的记录：2026-12-23 起代理线路对大文件上传持续中断（每次约 60-90 秒被重置），Setup 经后台脚本 22 轮自动重试、跨到 12-24 12:52 才挂上；期间曾考虑代切 Clash 节点，被权限拦截后未动，改为等待线路恢复。
 - **发布产物**（源码 `6716044d`，tag `personal-v1.5.22`）：

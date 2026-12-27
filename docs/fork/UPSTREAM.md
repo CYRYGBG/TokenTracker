@@ -1,5 +1,27 @@
 # UPSTREAM 跟踪与 Fork 改动地图
 
+## 2026-12-27 检查点（本机统计停摆排查；未集成）
+
+用户报告本机当天不再统计。排查结论是运行环境问题，不是采集代码缺陷（见 STATUS.md 同日条目）。**本轮没有改源码，也没有集成任何上游提交**；按规范在动手前 `git fetch upstream`：`upstream/main` 由 `139bde7e` 前移到 `6f6a2bcf`（2026-12-27 13:04，51 个提交，新标签 v1.5.67–v1.5.70）。
+
+下表**按提交标题归类，没有逐个读 diff**，是下一轮的评估清单而不是结论：
+
+| 上游 | 内容 | 备注 |
+|---|---|---|
+| `575d0dfc` #1333、`652ac3a7`、`839d7255`、`f5ec0fc9` #1312、`7112f176` | Antigravity：fork 与 `/btw` 会话不再为继承的历史计费、`nativeSteps` 排除借用的已完成步骤、退出登录回退与手动刷新的并发栅栏、发现官方 CLI 与额度回滚 | **统计正确性相关，优先评估**（`839d7255`、`f5ec0fc9` 偏额度） |
+| `9a02bce1` #1341、`cdb7a9a3` #1339 | Copilot / CodeBuddy / Kimi：同步期间只写了一半的记录也计入 | 统计正确性相关 |
+| `c57bdfd0` | macOS 屏幕关闭时后台同步继续运行（`BackgroundRefreshPolicy.swift`、`TokenTrackerBarApp.swift`、`DashboardViewModel.swift`，附 Swift 测试与 `test/macos-idle-energy-policy.test.js`） | 原生层，属于"后台采集悄悄停摆"同一类问题；合并后需要 xcodebuild 与真机验证 |
+| `d6895fe0` | Codex 后台同步用带 stat 缓存的清单扫描 `archived_sessions` | 改的是 `sync.js` 的 Codex sources 段，正是 fork 的 `codexArchiveBackfill_2026_10_fork` 所在位置，合并时保留该键 |
+| `36d80fcd` | PR #1340 评审整改：Doubao 缓存、macOS sync-only、Antigravity 元数据、Windows 外观 | 需逐项看；涉及钥匙串与 Antigravity 采集 |
+| `e43be26b` #1348 | Doubao 钥匙串提示只保留一个，直到被回答 | 与 fork 的 `fork-keychain-refusal.js` 改同一块代码 |
+| `7c1d9727` #1295 | 可选的 Doubao 桌面端用量采集 | 新采集器，是否纳入看是否使用 |
+| `fa0f2e4d` #1354、`10c02c72` #1326 | 官方价：讯飞 MaaS Spark-X2.6 系列；Claude / GPT 新型号定价（上轮已记） | 数据更新；#1326 改动面大，见下一节 |
+| `4d728375` #1329、`b07a4fc1` #1342、`d1142440`、`0494729e`、`658cdff7`、`e0578907`、`73ce21e8` | 仪表盘：可见时每 5 分钟刷新账号级用量、周期选择写入 URL、用量趋势曲线、对比度与窄屏布局、排行榜徽章提示 | 纯界面；#1329 面向官方账号视图，要先判断对 fork 的设备视图是否适用 |
+| `41c6a057` #1328、`f8e8c469`、`e454dc37` | Windows：关闭即退出改为可选、隐藏宠物时释放 WebView2、经典模式禁用 Acrylic | 原生层 |
+| 其余 | 官方云 D1 / Worker / 徽章、登录错误页、发布提交 | 不适用，不集成 |
+
+**上游对照（本轮顺带）**：上游的 `/functions/tokentracker-local-sync` 同样是"发射后不管"（立即回 `{ok:true}`，子进程失败只 `console.warn`），内嵌服务的 stdout / stderr 同样指向 `/dev/null`（`ServerManager.swift`）。同步子进程失败不可见这一点**没有现成的上游改进可以复用**，要做就是 fork 自有改动。
+
 ## 2026-12-22 personal-v1.5.22 检查点（数据目录隔离、钥匙串弹窗）
 
 1.5.21 发布后的本机清理里发现个人版仍在重建 `~/.tokentracker`，用户授权"那就修掉，发个 1.5.22 吧"。这是只含 fork 自有修复的补丁版，**没有集成任何上游提交**。

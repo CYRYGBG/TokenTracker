@@ -79,6 +79,9 @@ HOME="$T" TOKENTRACKER_PERSONAL_PORT=17897 "/Volumes/TokenTracker Personal/Token
 - 登录项：偏好里没有 `LaunchAtLoginAutoEnabled` 时，应用首次启动会把自己注册成登录项。已安装应用启动过一次后这个标记就在共享偏好里，副本因此不会去注册；在一台从没装过个人版的机器上不要用这个办法。
 - WebKit 的 XPC 进程不继承 `HOME`，缓存仍在 `~/Library/Caches/com.cyrygbg.tokentracker.personal/WebKit/` 下按来源（端口）区分。
 - 退出用应用的正常退出（如 `NSRunningApplication.terminate`），子服务随之结束、端口释放。
+- 上面这份隔离 HOME 不带游标（`cursors.json`、`cursor-store-v2/`），所以是全量重扫。要连**游标状态**一起复制来验证恢复或增量行为时，不要只 `cp -R`：副本里的 `cursors.json` 会换 inode，`openCursorStore` 把它当成"旧版游标变了"，把 11-06 的旧快照重新导入成新一代（`core.json`），同步在回退后的游标上跑——2026-12-27 的表现是重写 188 个 Codex 历史桶、其中 27 个变小。真实目录里 inode 没变，不会触发。复制后先把副本 `cursor-store-v2/manifest.json` 的 `legacyFingerprint` 改成副本里 `cursors.json` 的真实指纹（`dev` / `ino` / `size` / `mtimeNs`），再跑；跑完确认没有新生成 `core.json` 的一代。
+- 给探针写 `NODE_OPTIONS --require` 预载守卫时，如果包了 `child_process.execFile`，要保留 Node 挂在上面的 `util.promisify.custom`，否则 `promisify(execFile)` 只返回 stdout 字符串，`readSqliteJsonRowsAsync` 把它当成空结果（Antigravity 59 个会话库会全部报 "Unsupported Antigravity conversation schema"，是假象）。
+- **不要给已安装的应用临时注入 `NODE_OPTIONS` 守卫。** 应用内更新的自动重启是 `open -n` 由旧实例拉起的，会继承这个变量；`/tmp` 里的预载文件一消失，同步子进程就全部在启动时崩溃，而失败在界面上完全不可见（2026-12-27 的事故，见 STATUS.md）。确实需要时，事后要以干净环境显式重启应用，不能等"下次重启"。
 - 没有屏幕录制与辅助功能授权时，可以这样取证：`lsof -nP -iTCP:17897`（服务监听与 WebView 连接）、CoreGraphics 窗口列表（仪表盘窗口在屏上）、上述 NetworkCache 的 `Records` 里出现该端口的 `assets/main-*.js` 与厂商图标（说明页面已渲染出厂商卡片）。
 
 ## Windows 验收（需要 Windows + .NET 8 WindowsDesktop SDK）
