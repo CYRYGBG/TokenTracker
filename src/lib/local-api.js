@@ -20,6 +20,9 @@ const { getOrCreateMachineId, computeStableMachineId } = require("./machine-id")
 const { negotiateEncoding } = require("./accept-encoding");
 const { isSupersededHourlySnapshot } = require("./upload-queue");
 const { createLocalUsageTransfer, MAX_BYTES: LOCAL_USAGE_MAX_BYTES } = require("./local-usage-transfer");
+// Personal fork: nothing waits for the local sync worker, so its outcome has
+// to be recorded for the next request to report (see ./fork-sync-health).
+const syncHealth = require("./fork-sync-health");
 
 // Local sync children own their lifetime (#1055): the endpoint answers
 // immediately and the child holds the sync lock until the whole scan finishes,
@@ -2206,6 +2209,12 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       const background =
         auto && (body.background === true || body.lightweight === true);
       const allLocalSources = background && body.allLocalSources === true;
+      // Personal fork: the answer still goes out at once, but it now carries
+      // the stable notice codes for the last worker that did not run. Only
+      // codes: child-process text stays in the local marker. When a notice is
+      // pending, give the worker started here a moment to take over, so a
+      // sync that recovered drops the notice on this very request.
+      const healthBefore = await syncHealth.readLocalSyncHealth(trackerDataDir);
       runSyncCommand(
         {},
         {
@@ -2215,10 +2224,22 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
           background,
           allLocalSources,
         },
+      ).then(
+        (result) => syncHealth.recordLocalSyncOutcome(trackerDataDir, syncHealth.outcomeFromResult(result)),
+        (error) => syncHealth.recordLocalSyncOutcome(trackerDataDir, syncHealth.outcomeFromError(error)),
       ).catch((e) => {
-        console.warn("[LocalAPI] local sync failed:", e?.message || e);
+        console.warn("[LocalAPI] local sync outcome was not recorded:", e?.message || e);
       });
-      json(res, { ok: true, local_only: true });
+      const localSyncNotices = healthBefore.codes.length
+        ? (await syncHealth.waitForLocalSyncHealthChange(trackerDataDir, healthBefore.marker)).codes
+        : healthBefore.codes;
+      // The healthy answer keeps the shape every client already knows.
+      const localSyncResponse = { ok: true, local_only: true };
+      if (localSyncNotices.length) {
+        localSyncResponse.sync_warnings = localSyncNotices;
+        localSyncResponse.warnings = localSyncNotices;
+      }
+      json(res, localSyncResponse);
       return true;
     }
 

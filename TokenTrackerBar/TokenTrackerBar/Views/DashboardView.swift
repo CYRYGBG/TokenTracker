@@ -27,6 +27,12 @@ struct DashboardView: View {
                             if viewModel.syncWarnings.contains("cursor_export_failed") {
                                 syncNotice(Strings.cursorExportFailed)
                             }
+                            if viewModel.syncWarnings.contains("local_sync_failed") {
+                                syncNotice(Strings.localSyncFailed)
+                            }
+                            if viewModel.syncWarnings.contains("local_sync_skipped") {
+                                syncNotice(Strings.localSyncSkipped)
+                            }
                             if let until = viewModel.cloudUploadPausedUntil {
                                 TimelineView(.periodic(from: .now, by: 15)) { context in
                                     if until > context.date {

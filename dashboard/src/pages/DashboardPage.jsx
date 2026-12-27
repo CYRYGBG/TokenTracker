@@ -1504,6 +1504,8 @@ export function DashboardPage({
         <div role="status" className="mb-3 text-sm text-amber-700 dark:text-amber-300">
           {syncWarnings.includes("qoder_unreadable") && <p>{copy("dashboard.sync.qoder_unreadable")}</p>}
           {syncWarnings.includes("cursor_export_failed") && <p>{copy("dashboard.sync.cursor_export_failed")}</p>}
+          {syncWarnings.includes("local_sync_failed") && <p>{copy("dashboard.sync.local_sync_failed")}</p>}
+          {syncWarnings.includes("local_sync_skipped") && <p>{copy("dashboard.sync.local_sync_skipped")}</p>}
         </div>
       ) : null}
       copy={copy}

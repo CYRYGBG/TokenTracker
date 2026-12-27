@@ -784,7 +784,10 @@ class DashboardViewModel: ObservableObject {
         } catch let pause as CloudUploadPause {
             cloudUploadPausedUntil = pause.until
         } catch {
-            // Sync failure is non-fatal — proceed with whatever data exists
+            // Sync failure is non-fatal — proceed with whatever data exists.
+            // Say so in the log: a background sync that keeps failing is the
+            // one way collection stops with the app still looking healthy.
+            Self.logger.warning("Background sync request failed: \(error.localizedDescription, privacy: .public)")
         }
         if didSync {
             lastBackgroundSyncAt = Date()
@@ -818,6 +821,7 @@ class DashboardViewModel: ObservableObject {
             cloudUploadPausedUntil = pause.until
         } catch {
             // Sync failure is non-fatal; visible cached data can still refresh.
+            Self.logger.warning("Background sync request failed: \(error.localizedDescription, privacy: .public)")
         }
         if didSync {
             lastBackgroundSyncAt = Date()

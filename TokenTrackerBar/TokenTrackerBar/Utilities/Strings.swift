@@ -309,6 +309,24 @@ enum Strings {
           "Cursor 사용량 내보내기에 실패했습니다. 요금제 한도와 Grok Bot 사용량은 별도로 업데이트됩니다.",
           "Échec de l’export Cursor. Les limites du forfait et l’usage de Grok Bot sont actualisés séparément.")
     }
+    // Personal fork: the local sync answer carries codes for the scan that did
+    // not run (see src/lib/fork-sync-health.js).
+    static var localSyncFailed: String {
+        t("The last local usage sync didn’t finish. Newer usage may not be counted yet. Restart the app; if this stays, report it.",
+          "最近一次本机用量同步没有完成，新产生的用量可能尚未统计。请重启应用；若持续出现，请反馈问题。",
+          "最近一次本機用量同步沒有完成，新產生的用量可能尚未統計。請重新啟動應用程式；若持續出現，請回報問題。",
+          "直近のローカル使用量同期が完了しませんでした。新しい使用量がまだ集計されていない可能性があります。アプリを再起動してください。繰り返す場合は問題を報告してください。",
+          "최근 로컬 사용량 동기화가 완료되지 않았습니다. 새 사용량이 아직 집계되지 않았을 수 있습니다. 앱을 다시 시작하세요. 계속되면 문제를 알려 주세요.",
+          "La dernière synchronisation locale de l’utilisation n’a pas abouti. L’utilisation récente n’est peut-être pas encore comptée. Redémarrez l’application ; si l’avis persiste, signalez le problème.")
+    }
+    static var localSyncSkipped: String {
+        t("Local usage sync is blocked by a leftover sync lock. Newer usage is not being counted. Restart the app; if this stays, restart the computer.",
+          "本机用量同步被残留的同步锁挡住，新产生的用量尚未统计。请重启应用；若持续出现，请重新启动电脑。",
+          "本機用量同步被殘留的同步鎖擋住，新產生的用量尚未統計。請重新啟動應用程式；若持續出現，請重新啟動電腦。",
+          "残っていた同期ロックによりローカル使用量同期が妨げられています。新しい使用量は集計されていません。アプリを再起動してください。繰り返す場合はコンピュータを再起動してください。",
+          "남아 있는 동기화 잠금 때문에 로컬 사용량 동기화가 막혀 있습니다. 새 사용량이 집계되지 않고 있습니다. 앱을 다시 시작하세요. 계속되면 컴퓨터를 다시 시작하세요.",
+          "Un verrou de synchronisation restant bloque la synchronisation locale de l’utilisation. L’utilisation récente n’est plus comptée. Redémarrez l’application ; si l’avis persiste, redémarrez l’ordinateur.")
+    }
     static func cloudUploadPaused(_ time: String) -> String {
         t("Cloud upload paused. Retry after \(time).", "云端上传已暂停，\(time) 后可重试。",
           "雲端上傳已暫停，\(time) 後可重試。", "クラウドへのアップロードは一時停止中です。\(time) 以降に再試行してください。",

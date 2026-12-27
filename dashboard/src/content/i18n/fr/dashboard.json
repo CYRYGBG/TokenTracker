@@ -1,6 +1,8 @@
 {
   "dashboard.sync.qoder_unreadable": "Certaines sessions Qoder sont illisibles. Vérifiez les droits d’accès aux fichiers puis actualisez la page.",
   "dashboard.sync.cursor_export_failed": "Impossible d’exporter les données d’utilisation de Cursor. Vérifiez la connexion à Cursor et réessayez.",
+  "dashboard.sync.local_sync_failed": "La dernière synchronisation locale de l’utilisation n’a pas abouti ; l’utilisation récente n’est peut-être pas encore comptée. Redémarrez l’application ; si l’avis persiste, signalez le problème.",
+  "dashboard.sync.local_sync_skipped": "Un verrou de synchronisation restant bloque la synchronisation locale de l’utilisation ; l’utilisation récente n’est plus comptée. Redémarrez l’application ; si l’avis persiste, redémarrez l’ordinateur.",
   "limits.antigravity.status.setup": "Afficher les quotas depuis le CLI officiel",
   "limits.antigravity.status.disabled": "La vérification automatique des quotas est désactivée. Utilisez /usage dans le CLI Antigravity pour voir vos limites.",
   "limits.antigravity.status.not_installed": "Le CLI Antigravity n'est pas installé.",

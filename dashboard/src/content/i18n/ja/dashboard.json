@@ -1,6 +1,8 @@
 {
   "dashboard.sync.qoder_unreadable": "一部の Qoder セッションを読み取れませんでした。ファイルのアクセス権を確認して更新してください。",
   "dashboard.sync.cursor_export_failed": "Cursor の使用量をエクスポートできませんでした。Cursor の接続を確認して再試行してください。",
+  "dashboard.sync.local_sync_failed": "直近のローカル使用量同期が完了しなかったため、新しい使用量がまだ集計されていない可能性があります。アプリを再起動してください。繰り返す場合は問題を報告してください。",
+  "dashboard.sync.local_sync_skipped": "残っていた同期ロックによりローカル使用量同期が妨げられ、新しい使用量が集計されていません。アプリを再起動してください。繰り返す場合はコンピュータを再起動してください。",
   "limits.antigravity.status.setup": "公式 CLI の利用上限を表示",
   "limits.antigravity.status.disabled": "上限の自動取得は停止しています。Antigravity CLI の /usage で利用上限を確認できます。",
   "limits.antigravity.status.not_installed": "Antigravity CLI がインストールされていません。",

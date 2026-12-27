@@ -2,6 +2,7 @@ import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { DashboardPage } from "./DashboardPage.jsx";
+import * as api from "../lib/api";
 
 // DashboardPage composes nearly every data hook in the app but has no
 // slice-state of its own, so this suite renders the page with inert hook
@@ -51,8 +52,9 @@ vi.mock("../hooks/useTokenFormat.js", () => ({
 
 // Heavy children: their internals are covered by their own suites. Inert
 // markers keep this test about the page body, not three.js/chart code.
+// The shell also renders the sync notice the page hands it, so a notice can be asserted.
 vi.mock("../ui/dashboard/views/DashboardView.jsx", () => ({
-  DashboardView: () => <div data-testid="dashboard-page-shell">dashboard-shell-ok</div>,
+  DashboardView: ({ cloudNotice }) => <div data-testid="dashboard-page-shell">dashboard-shell-ok{cloudNotice}</div>,
 }));
 vi.mock("../ui/dashboard/components/ActivityHeatmap.jsx", () => ({
   ActivityHeatmap: () => <div data-testid="activity-heatmap-mock" />,
@@ -89,5 +91,31 @@ describe("DashboardPage render regression", () => {
     // throws, so the shell's presence proves the body executed end to end.
     const shell = await screen.findByTestId("dashboard-page-shell", {}, { timeout: 4000 });
     expect(shell).toBeTruthy();
+  });
+
+  // Personal fork: the local sync endpoint answers at once with stable codes
+  // for the scan that did not run. The page has to turn them into a notice —
+  // a scan that never started used to leave this page looking healthy.
+  it("shows the notice for a local sync that did not run, and nothing otherwise", async () => {
+    window.scrollTo = vi.fn();
+    const sync = vi.mocked(api.triggerLocalSync);
+    const page = () => (
+      <MemoryRouter><DashboardPage auth="token" signedIn onMainContentVisible={() => {}} /></MemoryRouter>
+    );
+
+    sync.mockResolvedValueOnce({ ok: true, local_only: true, sync_warnings: ["local_sync_failed", "local_sync_skipped"] });
+    const failing = render(page());
+    expect(await screen.findByText("The last local usage sync did not finish, so newer usage may not be counted yet. Restart the app; if this stays, report it.")).toBeTruthy();
+    expect(screen.getByText("Local usage sync is blocked by a leftover sync lock, so newer usage is not being counted. Restart the app; if this stays, restart the computer.")).toBeTruthy();
+    failing.unmount();
+
+    for (const answer of [{ ok: true, local_only: true }, { ok: true, local_only: true, sync_warnings: [] }]) {
+      sync.mockResolvedValueOnce(answer);
+      const healthy = render(page());
+      await screen.findByTestId("dashboard-page-shell", {}, { timeout: 4000 });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(screen.queryByText(/local usage sync/i)).toBeNull();
+      healthy.unmount();
+    }
   });
 });

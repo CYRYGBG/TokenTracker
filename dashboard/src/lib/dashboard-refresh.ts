@@ -23,9 +23,18 @@ export async function refreshDashboardAggregates({
 
 // Only stable codes are UI data. Never show child-process diagnostics, which
 // may contain account details or absolute paths, on the dashboard.
+// local_sync_* (personal fork): the local sync endpoint answers at once, and
+// these report that the scan it started last did not run at all.
+const LOCAL_SYNC_NOTICE_CODES = [
+  "qoder_unreadable",
+  "cursor_export_failed",
+  "local_sync_failed",
+  "local_sync_skipped",
+];
+
 export function localSyncWarnings(result: unknown, previous: string[] = []): string[] {
   if ((result as { sync_skipped?: unknown } | null)?.sync_skipped === true) return previous;
   const warnings = (result as { sync_warnings?: unknown } | null)?.sync_warnings;
   if (!Array.isArray(warnings)) return [];
-  return ["qoder_unreadable", "cursor_export_failed"].filter((code) => warnings.includes(code));
+  return LOCAL_SYNC_NOTICE_CODES.filter((code) => warnings.includes(code));
 }

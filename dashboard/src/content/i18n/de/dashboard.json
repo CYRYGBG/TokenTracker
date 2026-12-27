@@ -1,6 +1,8 @@
 {
   "dashboard.sync.qoder_unreadable": "Einige Qoder-Sitzungen konnten nicht gelesen werden. Prüfe die Dateiberechtigungen und aktualisiere die Ansicht.",
   "dashboard.sync.cursor_export_failed": "Cursor konnte die Nutzung nicht exportieren. Prüfe die Cursor-Verbindung und versuche es erneut.",
+  "dashboard.sync.local_sync_failed": "Die letzte lokale Nutzungssynchronisierung wurde nicht abgeschlossen; neuere Nutzung ist möglicherweise noch nicht erfasst. Starte die App neu; bleibt der Hinweis, melde das Problem.",
+  "dashboard.sync.local_sync_skipped": "Eine verbliebene Synchronisierungssperre blockiert die lokale Nutzungssynchronisierung, neuere Nutzung wird derzeit nicht erfasst. Starte die App neu; bleibt der Hinweis, starte den Computer neu.",
   "limits.antigravity.status.setup": "Limits der offiziellen CLI anzeigen",
   "limits.antigravity.status.disabled": "Die automatische Abfrage ist deaktiviert. Mit /usage in der Antigravity-CLI kannst du deine Limits prüfen.",
   "limits.antigravity.status.not_installed": "Die Antigravity-CLI ist nicht installiert.",
