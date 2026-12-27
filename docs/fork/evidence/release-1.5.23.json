@@ -1,0 +1,59 @@
+{
+  "release": "personal-v1.5.23",
+  "tag": "personal-v1.5.23",
+  "releaseCommit": "af2b7d71d5aa447122bf0f4474afe53062cc5004",
+  "releaseId": 499545463,
+  "publishedAt": "2026-12-27T12:55:34Z",
+  "makeLatest": true,
+  "branch": "codex/personal-release-20261027",
+  "assets": [
+    {
+      "name": "TokenTrackerPersonal-macOS-arm64.dmg",
+      "bytes": 76021604,
+      "sha256Local": "19e4990232c27efb80e67ed93930a2cf20b53c1d19149088df41ab2ab489dd22",
+      "sha256Server": "sha256:19e4990232c27efb80e67ed93930a2cf20b53c1d19149088df41ab2ab489dd22",
+      "anonymousDownload": "HTTP 200, byte-identical to local",
+      "hdiutilVerify": "VALID",
+      "codesignVerify": "ok (ad-hoc, deep, strict)",
+      "forkArtifacts": "pass (payload matches the worktree: src 189 files, bin 2, dashboard/dist 200; Node 22.22.2; packaged CLI quota-cache smoke under the personal root)",
+      "outageReplay": "pass (final package embedded server, isolated HOME :17897): healthy answer -> worker preload file removed -> sync.skip.json worker_failed -> next answer carries local_sync_failed -> packaged CLI status prints the reason -> the recovery answer drops the notice; no not-recorded warnings, no temp files left",
+      "dashboardScreenshot": "docs/fork/evidence/sync-notice-1.5.23.png (real Chrome against the final package)",
+      "isolatedNativeLaunch": "pass, on the ff977a99 build (it differs from the final build only in src/lib/fork-sync-health.js; the native binary is byte-identical once the ad-hoc signature is removed): the app own 5-minute schedule went healthy -> worker crash at preload -> marker -> next tick -> recovery; loopback-only :17897, official-root sentinel absent, zero open files in the real data folders, keychain blocked, clean quit by PID"
+    },
+    {
+      "name": "TokenTrackerPersonal-Windows-x64-Setup.exe",
+      "bytes": 381925383,
+      "sha256Local": "f1d584711912d4c75c695cdbec5aeccd34221e82840690ec9cbc218abfd0273d",
+      "sha256Server": "sha256:f1d584711912d4c75c695cdbec5aeccd34221e82840690ec9cbc218abfd0273d",
+      "anonymousDownload": "HTTP 200, byte-identical to local",
+      "builtWith": "dotnet publish -r win-x64 with the official SDK 8.0.132 (EnableWindowsTargeting); ISCC 6.7.3 under CrossOver tt-inno10 (Successful compile 83.0s)",
+      "verifyWindowsPackage": "392 inputs matched, 2966 package files, sourceSha=af2b7d71 (docs/fork/evidence/windows-package-1.5.23.json)",
+      "wineSmoke": "packaged node.exe: fork-sync-health 13/13 (13 runs in total, 0 warnings), fork-official-root-guard 2/2, fork-native-paths 2/2, fork-personal-paths 4/4, fork-edition-hooks 16 pass/4 skip/0 fail, fork-notify-editions 13/13, fork-profile 1/1; the packaged server under Wine (isolated HOME/USERPROFILE :17898, serverVersion 1.5.23) replayed the outage: healthy -> worker_failed marker -> local_sync_failed -> CLI status prints the reason -> recovery",
+      "realMachineVerified": false
+    },
+    {
+      "name": "SHA256SUMS.txt",
+      "bytes": 212,
+      "sha256Server": "sha256:f7e32d1c821cae13d7052431ef92c03c4237cf9bcb4137dbd19a879f232ed627",
+      "format": "same as 1.5.22 (bare filenames, two lines)",
+      "anonymousDownload": "HTTP 200, byte-identical to local"
+    }
+  ],
+  "anonymousChecks": {
+    "releasesLatest": "personal-v1.5.23 (499545463)",
+    "assetHeads": {
+      "dmg": 302,
+      "setup": 302,
+      "sha256sums": 302
+    }
+  },
+  "tests": {
+    "node": "5546 tests: 5511 pass / 0 fail / 0 cancelled / 35 skipped, three times on af2b7d71; under deliberate overload (load about 41 on 10 CPUs) 5510 pass / 1 fail (upstream qoder-cn-cli-limits timing test, 3/3 alone)",
+    "dashboard": "vitest 1571: 1562 pass / 9 known baseline; typecheck 0, lint 0, build ok (sources unchanged since that run)",
+    "dotnet": "193/193",
+    "validators": "copy 2640, locale, ui-hardcode, guardrails, bot-frames, versions, agent-docs-alignment 8/8",
+    "keychain": "no real keychain request in any test run"
+  },
+  "uploadNote": "all three assets uploaded on the first attempt (SHA256SUMS 2 s, DMG 63 s, Setup 293 s at about 1.3 MB/s); each was checked against the server-side digest before the release was published",
+  "notDone": "未发布 npm、未写上游、未动 Actions、未覆盖安装本机应用；Windows 实机未验收；macOS 原生面板里这条提示未做像素级验证。"
+}

@@ -20,7 +20,7 @@
 | `41c6a057` #1328、`f8e8c469`、`e454dc37` | Windows：关闭即退出改为可选、隐藏宠物时释放 WebView2、经典模式禁用 Acrylic | 原生层 |
 | 其余 | 官方云 D1 / Worker / 徽章、登录错误页、发布提交 | 不适用，不集成 |
 
-**上游对照（本轮顺带）**：上游的 `/functions/tokentracker-local-sync` 同样是"发射后不管"（立即回 `{ok:true}`，子进程失败只 `console.warn`），内嵌服务的 stdout / stderr 同样指向 `/dev/null`（`ServerManager.swift`）。同步子进程失败不可见这一点**没有现成的上游改进可以复用**，要做就是 fork 自有改动。
+**上游对照（本轮顺带）**：上游的 `/functions/tokentracker-local-sync` 同样是"发射后不管"（立即回 `{ok:true}`，子进程失败只 `console.warn`），内嵌服务的 stdout / stderr 同样指向 `/dev/null`（`ServerManager.swift`）。同步子进程失败不可见这一点**没有现成的上游改进可以复用**，要做就是 fork 自有改动。当天晚上按用户指示以 personal-v1.5.23 发布了 fork 自有的修法（`src/lib/fork-sync-health.js`，见 STATUS.md）；上游这批提交仍未集成，下次合并 `local-api.js` 的这个端点时保留 fork 的结局记录。
 
 ## 2026-12-22 personal-v1.5.22 检查点（数据目录隔离、钥匙串弹窗）
 

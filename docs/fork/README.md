@@ -83,6 +83,7 @@ HOME="$T" TOKENTRACKER_PERSONAL_PORT=17897 "/Volumes/TokenTracker Personal/Token
 - 给探针写 `NODE_OPTIONS --require` 预载守卫时，如果包了 `child_process.execFile`，要保留 Node 挂在上面的 `util.promisify.custom`，否则 `promisify(execFile)` 只返回 stdout 字符串，`readSqliteJsonRowsAsync` 把它当成空结果（Antigravity 59 个会话库会全部报 "Unsupported Antigravity conversation schema"，是假象）。
 - **不要给已安装的应用临时注入 `NODE_OPTIONS` 守卫。** 应用内更新的自动重启是 `open -n` 由旧实例拉起的，会继承这个变量；`/tmp` 里的预载文件一消失，同步子进程就全部在启动时崩溃，而失败在界面上完全不可见（2026-12-27 的事故，见 STATUS.md）。确实需要时，事后要以干净环境显式重启应用，不能等"下次重启"。
 - 没有屏幕录制与辅助功能授权时，可以这样取证：`lsof -nP -iTCP:17897`（服务监听与 WebView 连接）、CoreGraphics 窗口列表（仪表盘窗口在屏上）、上述 NetworkCache 的 `Records` 里出现该端口的 `assets/main-*.js` 与厂商图标（说明页面已渲染出厂商卡片）。
+- 用**打包后的服务**重演"同步子进程启动即崩溃"（删掉 `NODE_OPTIONS --require` 指向的占位文件）时，预载里要同时挂上拒绝 `security` 的守卫和那份会被删掉的占位文件（`--require <守卫> --require <占位>`）。只挂占位文件的话，恢复后的那一轮同步会真的去读钥匙串（2026-12-27 在隔离 HOME 里留下了 `keychain-refused.json` 的 `gemini` 一项）。
 
 ## Windows 验收（需要 Windows + .NET 8 WindowsDesktop SDK）
 
@@ -93,6 +94,18 @@ powershell -File TokenTrackerWin/scripts/bundle-node.ps1
 ```
 
 按脚本实际输出目录检查 EmbeddedServer 中的 Node、src 和 dashboard 版本。不要执行正式发布或安装覆盖操作。先运行独立 Debug 产物，检查托盘、完整窗口、关窗驻留、同步范围、退出/重启、DPAPI 当前用户绑定、URL scheme 和开机启动。`TokenTrackerPersonal.exe` 及安装器 AppId 与官方版分离。本轮已在 macOS 上完成跨平台 publish 与安装器编译；这些构建和 Wine 冒烟不能代替 Windows 实机操作。
+
+### 在 Mac 上交叉构建 Windows 包（2026-12-27 补记）
+
+- **dotnet 用官方 SDK**：`~/dotnet-official-8/dotnet`（8.0.132，自带 WindowsDesktop targets）。Homebrew 的 `dotnet@8` 是源码构建，没有 `Sdks/Microsoft.NET.Sdk.WindowsDesktop`，直接 publish 会报 `MSB4019`。要让 PATH 上的 Homebrew dotnet 也能用，运行 `HTTP_PROXY=http://127.0.0.1:7897 HTTPS_PROXY=http://127.0.0.1:7897 zsh scripts/ensure-windowsdesktop-sdk.sh`：它从同版本的官方 SDK 包里只取这一个目录，按官方 SHA-512 校验后放到 `~/.cache/tokentracker-build/`，再链接进 SDK，除此之外不碰 SDK 里的任何东西。这个目录以前放在 `/tmp` 下，被系统清理掉之后交叉构建就断了（和 2026-12-27 的采集停摆是同一类问题）：构建输入不要放 `/tmp`。
+- **步骤**：
+  1. `npm run dashboard:build`。
+  2. 按 `TokenTrackerWin/scripts/bundle-node.ps1` 的第 2–4 步在 Mac 上准备 `TokenTrackerWin/EmbeddedServer`：官方 win-x64 `node.exe`（22.22.2，与 nodejs.org 的压缩包核对 SHA-256）、`tokentracker/bin`、`src`、`dashboard/dist`、`package.json`、`package-lock.json`；在其下 `npm ci --omit=dev --no-optional --ignore-scripts`；删掉 `node_modules/.bin` 的符号链接；按脚本裁剪文档、类型声明和示例目录，再跑 `node scripts/trim-embedded-deps.cjs <node_modules>`。生产依赖是纯 JS，这样得到的 `node_modules` 与 macOS 包逐字节相同。
+  3. 删掉旧的 `TokenTrackerWin/publish`，再 `dotnet publish TokenTrackerWin/TokenTrackerWin.csproj -c Release -r win-x64 --self-contained true -p:EnableWindowsTargeting=true -o TokenTrackerWin/publish`；把 `EmbeddedServer` 整个拷进 `publish/`。
+  4. `node scripts/verify-windows-package.cjs TokenTrackerWin/publish docs/fork/evidence/windows-package-<版本>.json`（包内 `src`、`bin`、`dashboard/dist` 与工作区逐字节一致，`sourceSha` 是发布提交）。
+  5. Inno Setup 6.7.3 在 CrossOver 瓶颈 `tt-inno10` 的 `C:\InnoSetup673\ISCC.exe`：往瓶颈的 `drive_c\Temp` 写一个 `.bat`（`cd /d` 到 `installer`，`ISCC.exe /DMyAppVersion=<版本> TokenTracker.iss`，输出重定向到文件），用 `wine --bottle tt-inno10 cmd /c` 运行；直接把带空格的路径传给 `wine` 会被拆开。产物改名放进 `dist/reviewed/TokenTrackerPersonal-Windows-x64-Setup.exe`。
+  6. Wine 瓶颈 `tt-smoke64`：打包内 `node.exe` 跑 fork 相关测试文件，再用打包内服务在隔离的 `HOME`/`USERPROFILE` 和独立端口上重演一遍同步失败与恢复。跑完停掉自己拉起的 Wine 进程，删掉放进瓶颈的守卫文件。
+- `dotnet test TokenTrackerWin.Tests` 在 Mac 上会往真实的 `~/Library/Application Support/TokenTrackerPersonal/windows-host.log` 追加日志；改 `$HOME` 挡不住（.NET 取的是真实用户目录），这一项还没修。
 
 ## 坚果云与真实双机
 

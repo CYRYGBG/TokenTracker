@@ -2,10 +2,40 @@
 
 > 每次任务结束时更新。区分"设计完成 / 代码完成 / 测试通过 / 平台构建通过 / 真实网盘与双机实测通过"。
 
-**更新时间**：2026-12-27（本机统计停摆已排查并修复，见下一条目）
-**当前阶段**：**personal-v1.5.22 已发布**（release 494081591，latest，tag/源码 `6716044d`）。出货线 = `codex/personal-release-20261027`，标签之后只有文档提交。本机 Mac 已在 2026-12-24 21:05 更新到 1.5.22；Windows 等用户在应用内更新。1.5.20 / 1.4.17 的草稿 release 与标签保持原样。
+**更新时间**：2026-12-27（personal-v1.5.23 已发布：同步子进程整轮失败现在可见，见下一条目）
+**当前阶段**：**personal-v1.5.23 已发布**（release 499545463，latest，tag/源码 `af2b7d71`）。出货线 = `codex/personal-release-20261027`，标签之后只有文档、证据与构建辅助脚本提交。本机 Mac 仍是 1.5.22（2026-12-27 19:09 以干净环境重启，采集与 WebDAV 已恢复），等用户在应用内更新；Windows 同样由用户在应用内更新。1.5.20 / 1.4.17 的草稿 release 与标签保持原样。
 
-## 本轮：2026-12-27 本机统计停摆 — 排查与修复（Mac 侧，未改源码）
+## 本轮：personal-v1.5.23 — 同步子进程整轮失败可见 + 双平台发布（2026-12-27，Mac 侧）
+
+- **本轮授权**：用户看完上一条的排查报告后说"把同步失败不可见的问题也修掉，发个双系统新版本"。沿用既定发布模式：不发布 npm、不写上游、不动 Actions、不覆盖安装本机应用。本轮不集成上游（同日检查点见 `UPSTREAM.md`）。
+- **修复 1：本机同步子进程没跑起来时可见**（`4095276a`）
+  - 服务端：`/functions/tokentracker-local-sync` 仍然立即应答，但现在记下它拉起的每个同步子进程的结局（新模块 `src/lib/fork-sync-health.js`）。子进程启动失败、启动后崩溃或被信号终止 → 写 `sync.skip.json`（`reason: worker_failed`，带退出码和一行原因；原子写，在有权限位的系统上仅所有者可读）；正常跑完 → 清掉；因锁跳过 → 保留子进程自己写的标记。`status` / `diagnostics` 本来就读这个文件，所以原因在那里可查。
+  - 界面只拿稳定提示码：`local_sync_failed`（整轮没跑成）、`local_sync_skipped`（残留的同步锁挡住每一轮扫描）。子进程的报错原文可能带本机路径，只留在本机标记里（沿用 `dashboard-refresh.ts` 的既有约定）。健康的应答形状不变，有提示时才多出 `sync_warnings` / `warnings`。
+  - 出现与消失的时机：失败的那一轮自己的应答里还没有提示（应答先于子进程的结局）；**下一次同步触发**（macOS 应用 5 分钟一次）带出提示；恢复后的第一轮同步在同一次应答里撤下提示（最多等 2.5 秒，等子进程接管）。
+  - 四处同步接入：网页仪表盘（`dashboard-refresh.ts` 过滤、`DashboardPage.jsx` 顶部提示、`copy.csv` 与六种语言文案）、macOS 原生面板（`DashboardView.swift`，与既有两条同步提示同一个位置）、macOS 后台同步请求失败写日志（`DashboardViewModel.swift`）、Windows（界面就是同一份网页仪表盘；`LocalSyncPublisher.cs` 不解析同步应答，不需要改）。
+  - REQUIREMENTS.md §12 那条"失败显示可理解原因"原先不覆盖"进程根本没跑起来"，本轮补上。
+- **修复 2：这份记录自己不能丢**（`af2b7d71`，发布提交；Wine 冒烟时发现）
+  - 两个子进程几乎同时失败时会写同一个临时文件，后一个 `rename` 报 ENOENT、那一轮的记录丢失。此前三次全量测试的日志里各有一条 "local sync outcome was not recorded: ENOENT"，测试全绿所以没被追查；这次在 Wine 下又多了一条 EPERM，用探针逐个请求追踪才定位到临时文件名只带 pid。临时文件名改带 UUID，写失败时清掉。
+  - Windows 上别的程序此刻打开着这个文件时，替换和删除都会被拒（EPERM / EACCES / EBUSY）。Wine 下的测试里，读标记的轮询就足以撞上。现在遇到这三种错误重试至多 5 次（间隔 50 ms），其余错误照旧立刻报出；数据目录已经不存在时不会把它建回来。
+  - 测试：`test/fork-sync-health.test.js` 13 项（新增"同时失败""短暂被占用""一直被占用"三项）。替身子进程的行为改为在拉起时确定（原来会捡到下一个请求的行为）；Windows 上不再断言 POSIX 权限位。
+- **发布**：分支与标签 `personal-v1.5.23` → `af2b7d71` 已推送（`origin/main` 未动）；release 499545463 于 2026-12-27 20:55:34（+08:00）公开并设为 latest。三个资产的服务端 SHA-256 与本地文件、`SHA256SUMS.txt` 逐项一致后才公开；匿名 HEAD 均 302，匿名下载的校验和文件与本地逐字节相同，匿名 `releases/latest` 指向 1.5.23；**两份安装包的匿名完整下载（更新器的做法）也与本地逐字节相同**。证据见 `docs/fork/evidence/release-1.5.23.json`。未发布 npm、未写上游、未动 Actions、未覆盖安装本机应用。
+  - 上传：三份资产都一次成功（校验和文件 2 秒、DMG 63 秒、Setup 293 秒，约 1.3 MB/s），今晚的代理线路稳定；每份上传后先按服务端 digest 核对，三份都对上才把草稿公开。
+- **发布产物**（源码 `af2b7d71`，tag `personal-v1.5.23`）：
+  - macOS arm64 DMG `76,021,604` bytes，`sha256: 19e4990232c27efb80e67ed93930a2cf20b53c1d19149088df41ab2ab489dd22`，`hdiutil verify` VALID，ad-hoc 签名完整（`codesign --verify --deep --strict` 退出 0），`fork-artifacts.cjs` 通过；包内 `src` 189 个文件、`bin` 2 个、`dashboard/dist` 200 个与工作区逐字节一致，Node 22.22.2，版本 1.5.23。
+  - Windows x64 Setup `381,925,383` bytes，`sha256: f1d584711912d4c75c695cdbec5aeccd34221e82840690ec9cbc218abfd0273d`；`verify-windows-package` 392 项一致、包内 2966 个文件，`sourceSha = af2b7d71`，证据 `windows-package-1.5.23.json`；Inno Setup 6.7.3（CrossOver `tt-inno10`）编译成功。**Windows 实机仍未验收。**
+  - `SHA256SUMS.txt`（212 bytes）与两资产的服务端 digest 逐项一致后才设 latest。
+- **验证记录**（最终产物，源码 `af2b7d71`）：
+  - Node 全量 5546：**5511 过 / 0 失败 / 0 取消 / 35 跳过**，连续三次，零真实钥匙串请求（阻断预载 + 注入 runner；运行时去掉会话里的 `ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN`，见下面"更正"）。另在 10 核机器上压 20 个忙循环（负载约 41）跑了一次：5510 过 / **1 失败**，是上游 `qoder-cn-cli-limits` 的计时用例，单独重跑 3/3、与本轮改动无关。
+  - dashboard（源码自 19:51 的验证后未改）：vitest 1571：1562 过 / 9 既有基线（`api.account-cache` 7、`SettingsPage` 1、`MenuBarSection` 1），typecheck 0、lint 0、build 通过。校验器（copy 2640、locale、ui-hardcode、guardrails、bot-frames、versions）与 `agent-docs-alignment` 8/8 全绿。`dotnet test` 193/193（C# 本轮只改了版本号）。
+  - **事故重演（macOS 最终包的打包内服务，隔离 HOME、:17897）**：健康 `{ok,local_only}` → 删掉 `NODE_OPTIONS` 指向的占位文件 → 标记 `worker_failed`（`Cannot find module …`）→ 下一次请求带 `local_sync_failed` → 打包内 CLI `status` 输出 "Last sync skipped: … (worker_failed, …)" → 恢复后同一次应答撤下提示；全程没有 "not recorded" 警告、没有残留临时文件。真实浏览器（Chrome）里仪表盘顶部出现中文提示，截图 `evidence/sync-notice-1.5.23.png`。
+  - **隔离真机启动**（在 `ff977a99` 的构建上做，钥匙串全阻断，已安装应用全程未动）：从只读挂载的 DMG、隔离 HOME、:17897 启动，服务仅回环监听，个人 tracker 目录就位、官方目录哨兵 ABSENT，两进程对真实数据目录零打开文件。应用自己的 5 分钟节奏完整重演了事故：20:06 健康一轮 → 20:06 删掉守卫 → 20:11:10 子进程在预加载阶段崩溃、标记写入（与事故当晚同一类报错：`NODE_OPTIONS` 指向的文件不存在）→ 20:16:11 下一轮同步再次失败、标记被重写（按上面的重演，这一轮的应答带出提示）→ 20:17 恢复守卫 → 20:21:11 标记清除；随后按 PID 正常退出，端口释放。**最终包与这次启动的构建只差三处**：`src/lib/fork-sync-health.js`（修复 2）、原生二进制（去掉 ad-hoc 签名后逐字节相同，7,008,176 bytes）、`CodeResources`。
+  - **Windows（Wine，最终包的打包内 `node.exe`）**：`fork-sync-health` 13/13（另有 12 次重复，0 失败 0 警告）、`fork-official-root-guard` 2/2、`fork-native-paths` 2/2、`fork-personal-paths` 4/4、`fork-edition-hooks` 16 过/4 跳/0 败、`fork-notify-editions` 13/13、`fork-profile` 1/1。打包内服务（隔离 `HOME`/`USERPROFILE`、:17898，`serverVersion` 1.5.23）同样重演一遍：健康 → 占位文件删除 → 标记 `worker_failed`（`Cannot find module 'C:\Temp\…'`）→ 下一次应答 `local_sync_failed` → CLI `status` 输出原因 → 恢复后清除。
+- **构建环境上的一个发现**：Mac 侧交叉构建 Windows 包时，PATH 上的 Homebrew `dotnet@8`（源码构建）没有 `Sdks/Microsoft.NET.Sdk.WindowsDesktop`，10-27 留下的链接指向 `/tmp`，目标已被系统清掉，publish 报 `MSB4019`。本轮的包是用一直以来的官方 SDK `~/dotnet-official-8/dotnet`（8.0.132）出的；另加了 `scripts/ensure-windowsdesktop-sdk.sh`，让 Homebrew 那份也能用（从同版本官方包取这一个目录、校验 SHA-512、放在 `~/.cache/tokentracker-build/` 再链接），步骤写进了 `README.md`。
+- **一处操作失误（已还原）**：想隔离着跑 `dotnet test`，把 `HOME` 指到了临时目录，但 .NET 取的是真实用户目录，测试仍向真实的 `~/Library/Application Support/TokenTrackerPersonal/windows-host.log` 追加了 200 行（16,287 bytes，全是 20:40 的 `[update]` 测试诊断）。核对新增内容正好从原文件末尾开始后，把文件截回原来的 253,173 bytes（截断前的副本留到收尾时删除）。"测试卫生"第 6 条仍未修。
+- **更正 1.5.22 条目里的一个说法**：那里把 46 条失败（usage-limits 44 + provider-status 2）归因于"机器持续高负载、上游测试被饿死"。本轮查明直接原因：跑测试的 agent 会话带着 `ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN`，fork 的 Claude 自定义后端判定因此返回 not_applicable。同一台机器、同一份代码上对照过这两个文件：`usage-limits` 195 项，带着变量 150 过 / 44 败 / 1 跳，`env -u` 去掉后 194 过 / 0 败 / 1 跳；`provider-status` 9 项，7 过 / 2 败 → 9 过。负载的影响另有其事，但只是上面那 1 条。以后全量一律 `env -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN`；zsh 不会对未加引号的变量做分词，`env $CLEAN` 这种写法会静默失效（1.5.22 条目里"对半/三等分拆分、HEAD 树全量均 0 失败"的那几次很可能就是这样才通过的）。
+- **未验证 / 已知残留**：Windows 实机（安装、托盘、应用内更新）；macOS 原生面板里这条提示的像素外观（本会话没有屏幕录制与辅助功能授权，只到"代码路径 + 契约测试 + 编译通过"）；提示要到下一次同步触发才出现（最晚约 5 分钟后）；dashboard 9 条既有基线不变。
+
+## 同日早些时候：2026-12-27 本机统计停摆 — 排查与修复（Mac 侧，未改源码）
 
 - **授权与范围**：用户报告"本电脑的该软件今天突然无法统计 token 耗量，你调查一下怎么回事并进行修复"。本轮改了三样东西：本机的运行状态（把已安装的 1.5.22 正常退出，再以干净环境重启一次）、三份文档（本文件、`UPSTREAM.md`、`README.md`）。仓库源码未改，未提交、未构建、未发布。数据副本与探针都放在 `/tmp` 下并在结束时删除；真实数据目录只在重启之后由应用自己写入。
 - **现象**：`queue.jsonl` 最后一行停在 12-26 23:49。应用与服务进程存活，接口照常响应，额度缓存一直刷新到当天下午；12-27 00:07 之后 Claude Code 与 Antigravity 的用量一行未采。个人版在本机没有装任何工具钩子（`~/.claude/settings.json` 的 hooks 为空，`~/.codex/config.toml` 的 `notify` 是 Computer Use 客户端），采集完全靠 macOS 应用每 5 分钟调用一次本地同步接口。
@@ -26,8 +56,8 @@
 - **验证方法上的两个坑**（已写进 `README.md` 的隔离运行一节）：
   1. 直接 `cp -R` 复制数据目录，会让旧版 `cursors.json` 换 inode。`openCursorStore` 只比较 dev / ino / size / mtimeNs，于是把它当成"旧版游标变了"，把 11-06 的旧快照重新导入成新一代（`core.json`，Codex 游标 269 / 事件 40300），同步在回退后的游标上跑。本次在副本上的表现是重写 188 个 Codex 历史桶、27 个变小、合计 −180,404,654 token；真实目录里 inode 没变，不会触发（重启后的逐桶比较证实了这一点）。要把副本做成等价：复制后把 `cursor-store-v2/manifest.json` 的 `legacyFingerprint` 改成副本里 `cursors.json` 的真实指纹。
   2. 给探针写 `NODE_OPTIONS --require` 预载守卫时包了 `child_process.execFile`，会丢掉 Node 挂在上面的 `util.promisify.custom`：`promisify(execFile)` 只返回 stdout 字符串，`readSqliteJsonRowsAsync` 解构出 `undefined` 当成空结果。59 个 Antigravity 会话库因此全部报 "Unsupported Antigravity conversation schema"，是假象；用 `sqlite3` 直接查、以及不带守卫再跑，都是 59/59 正常。
-- **没有解决，等用户决定**：
-  1. **同步子进程失败仍然不可见。** REQUIREMENTS.md 里已确认的一条要求"超时、认证/权限、限流、网络及部分文件失败显示可理解原因"，没有覆盖"同步进程根本没跑起来"这种整轮失败。建议的最小改法：服务端在子进程非零退出或无法启动时，把原因写进已有的 `sync.skip.json`（`status` / `diagnostics` 已经读这个标记，下一次真正跑起来的同步会清掉它），并让原生应用与仪表盘显示。要动 CLI、macOS、Windows、仪表盘四处，需要发版。
+- **当时没有解决的事项**（第 1 项当天即按用户指示在 personal-v1.5.23 解决，见上一节；其余仍等用户决定）：
+  1. **同步子进程失败不可见。（已解决：personal-v1.5.23）** REQUIREMENTS.md 里已确认的一条要求"超时、认证/权限、限流、网络及部分文件失败显示可理解原因"，没有覆盖"同步进程根本没跑起来"这种整轮失败。当时的建议是最小改法：服务端在子进程非零退出或无法启动时，把原因写进已有的 `sync.skip.json`（`status` / `diagnostics` 已经读这个标记，下一次真正跑起来的同步会清掉它），并让原生应用与仪表盘显示。实际做法与这条建议一致。
   2. **`~/.tokentracker`（官方目录）在 12-21 清理后又出现一套数据**，52 MB：`tracker/` 下有 `claude-backends`（433 项，12-23 10:55）、`session.queue.jsonl`（14 MB，12-25 10:50）、`fork-history`、空的 `webdav/`，没有 `queue.jsonl`。这是开发或测试期间以兼容模式（未设 `TOKENTRACKER_PERSONAL=1`）对真实源日志跑过会话扫描留下的，不是已安装应用写的：12-25 10:50:55 之后零写入，两个额度缓存文件的时间（12-24 21:01）是更新前 1.5.21 的已知泄漏。里面只有用量元数据。要不要删除请用户定。
   3. **旧版 `cursors.json`（23.7 MB，11-06）是一个长期的回退开关。** 任何让它换 inode 的操作（从备份恢复、整目录拷到新机器、同步或备份工具改写）都会让游标回退到 11-06 并重算之后的账本，后果就是上面第 1 个坑里的数字。12-21 清理时因为 `preserveLegacyClaudePrefix` 靠它保住升级前已计入的前缀而保留，这里只记录风险，没有动。
   4. 上游 51 个提交没有集成，清单见 `UPSTREAM.md` 同日检查点。
@@ -51,7 +81,7 @@
   - Windows x64 Setup `381,886,665` bytes，`sha256: 3e94bc342c9b422b5d870f7f4831db522357d3811689b335d3dea9d448af63`（ISCC 6.7.3 under CrossOver 编译成功）；`verify-windows-package` 391 项一致、包内 2965 文件，证据 `windows-package-1.5.22.json`（sourceSha = 发布提交）。**Windows 实机仍未验收**（应用内更新由用户执行，更新后注意第 2 条的一次性设置重置）。
   - `SHA256SUMS.txt` 与两资产服务端 digest 逐项一致后才设 latest。
 - **验证记录**：
-  - Node 全量 5533：**5498 过 / 0 失败 / 35 跳过**，连续三次（含最终产物代码）；全程零真实钥匙串请求（阻断预载 + 注入 runner）。**环境敏感记录**：同一代码此前的三次全量在机器持续高负载时出现 46 条失败（usage-limits 44 + provider-status 2，全部是上游测试 1–2 秒 provider 预算被饿死），逐文件单独运行、对半/三等分拆分、HEAD 树全量均 0 失败——非代码回归；以后全量应在空载机器上跑。
+  - Node 全量 5533：**5498 过 / 0 失败 / 35 跳过**，连续三次（含最终产物代码）；全程零真实钥匙串请求（阻断预载 + 注入 runner）。**环境敏感记录**：同一代码此前的三次全量在机器持续高负载时出现 46 条失败（usage-limits 44 + provider-status 2，全部是上游测试 1–2 秒 provider 预算被饿死），逐文件单独运行、对半/三等分拆分、HEAD 树全量均 0 失败——非代码回归；以后全量应在空载机器上跑。（**2026-12-27 更正**：这 46 条的直接原因是跑测试的会话带着 `ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN`，不是负载；对照数据见 1.5.23 条目的"更正"。）
   - Wine（打包内 node.exe，`tt-smoke64`）：fork-official-root-guard 2/2、fork-native-paths 2/2、fork-personal-paths 4/4、fork-keychain-refusal 6 过/3 跳（macOS-only 用例）/0 失败、fork-edition-hooks 16 过/4 跳（npx 占位是 shebang 脚本）/0 失败、fork-notify-editions 13/13、fork-profile 1/1。
   - `dotnet test` 193/193；校验器（copy/locale/ui-hardcode/guardrails/bot-frames/versions）与 `agent-docs-alignment` 8/8 全绿；dashboard vitest 1569：1560 过 / 9 既有基线（见"下一步"第 7 条），typecheck / lint / build 通过。
   - **隔离真机启动**（最终 DMG 只读挂载、隔离 HOME、:17897、钥匙串全阻断，已安装应用全程未动）：服务仅回环监听；个人 tracker 目录就位、官方目录哨兵 ABSENT；两进程对真实数据目录零打开文件；额度接口正常、Doubao 行 `configured:false`（阻断被拒、无弹窗）；App 正常退出。
@@ -310,6 +340,7 @@
 
 | 日期 | 范围 | 结果 |
 |---|---|---|
+| 2026-12-27 | `1.5.23` 同步子进程整轮失败可见：发布源码 `af2b7d71` 全量 Node（三次 + 一次满载）；Wine 打包内 node.exe 七个 fork 用例文件；dotnet；全部校验；dashboard（19:51 之后源码未改）；双平台重建、事故重演与真机隔离启动 | Node 5546：5511 过 / 0 失败 / 35 跳过 ×3；满载（负载 41）5510 过 / 1 失败（上游 Qoder 计时用例，单跑 3/3）；零真实钥匙串请求；Wine：sync-health 13/13、guard 2/2、native-paths 2/2、personal-paths 4/4、edition-hooks 16 过/4 跳/0 败、notify-editions 13/13、profile 1/1；`dotnet test` 193/193；校验器 + agent-docs-alignment 8/8；dashboard vitest 1562 过 / 9 既有基线 + typecheck/lint/build；DMG 76,021,604 B sha256 19e49902…、hdiutil VALID、codesign OK、fork-artifacts 通过；隔离真机启动在 `ff977a99` 构建上（与最终包只差 `fork-sync-health.js`，原生二进制去签名后相同）：应用自己的 5 分钟节奏走完"健康 → 崩溃 → 提示 → 恢复"；Windows Setup 381,925,383 B sha256 f1d58471…、verify 392/2966、ISCC 6.7.3 |
 | 2026-12-23 | `1.5.22` 数据目录隔离 + 钥匙串弹窗治理：发布源码 `6716044d` 全量 Node（三次）；Wine 打包内 node.exe 七个 fork 用例文件；dotnet；全部校验；双平台重建与验证；DMG 隔离真机启动 | Node 5533：5498 过 / 0 失败 / 35 跳过 ×3（此前 3 次在高负载机器上出现 46 条预算饿死，单文件与拆分全过，见本轮条目）；零真实钥匙串请求；Wine：guard 2/2、native 2/2、personal-paths 4/4、keychain-refusal 6 过/3 跳/0 败、edition-hooks 16 过/4 跳/0 败、notify-editions 13/13、profile 1/1；`dotnet test` 193/193；校验器 + agent-docs-alignment 8/8；dashboard vitest 1560 过 / 9 既有基线 + typecheck/lint/build；DMG 77,066,769 B sha256 89c00315…、hdiutil VALID、codesign OK、fork-artifacts 通过（含包内个人根额度冒烟）；隔离真机启动：回环监听、官方目录哨兵 ABSENT、真实数据目录零打开文件、Doubao 行 configured:false 无弹窗、正常退出；Windows Setup 381,886,665 B sha256 3e94bc34…、verify 391/2965 |
 | 2026-12-21 | `1.5.21` 会话明细冻结修复 + 上游批次 + 定价纠正：发布源码 `451d2c8c` 全量 Node；dashboard 全量（在 `7794256b` 上，之后 dashboard 未改）；双平台重建、冒烟与真机隔离启动 | Node 5483：5448 过 / 0 失败 / 0 取消 / 35 跳过；dashboard vitest 1569：1560 过 / 9 既有基线，typecheck / lint / build 通过；`dotnet test` 193/193；macOS DMG `hdiutil verify` VALID、真机隔离启动通过、包内载荷与工作区一致；Windows `verify-windows-package` 389 项一致，打包内 `node.exe` 在 Wine 下 44 项（首跑 43，其后 12 次 44/44），打包内服务隔离冒烟通过；真实数据副本：会话欠旧 339 → 3，账本 226 条改估、第二遍无变化 |
 | 2026-12-21 | 只读评估（未改源码）：HEAD `2433e50b`（1.5.20 草稿）临时导出树上的 Node 全量、dashboard 全量与校验器；上游区间新用例 229 项；候选补丁套用后的临时副本；草稿 DMG 挂载冒烟；隔离数据副本上的会话冻结复现 | Node 5424：5400 过 / 7 临时树固有（逐个单独运行均过）/ 17 跳过 / 0 取消；dashboard vitest 1569：1560 过 / 9 既有基线，typecheck / lint 通过；guardrails / versions / copy 2638 / locale / ui-hardcode / bot-frames 通过；上游用例 181 过 / 48 失败，套用建议补丁后剩 22 项官方云用例；草稿 DMG 内服务 `1.5.20` 冒烟各端点 200；冻结修复 A + B 在隔离副本上 363 → 30（剩余 30 个待定方案） |
@@ -324,12 +355,12 @@
 
 ## 下一步（按优先级）
 
-0. **等用户操作 / 决定（2026-12-23 更新后）**：
-   - 在应用内"检查更新"把本机 Mac 升到 1.5.22（Mac 现在是 1.5.19 打了临时守卫环境），Windows 机器同样在应用内更新。**Windows 更新一次后宠物显隐/位置与额度小组件的选择/位置会重置**，用过后重新设置即可。升级到 1.5.22 后，本机那份临时钥匙串守卫（NODE_OPTIONS 预载）不再需要——应用下次从 Dock/登录项正常启动即可；`/tmp/tt-release-1522/` 整个目录（含 deny-doubao-keychain.cjs）随之可删。
-   - Mac 升级后可以删 `~/.tokentracker`（隔离修复后个人版不再写它；里面的内容只是 1.5.21 时代写下的缓存），以及 `~/Library/Application Support/TokenTrackerPersonal-cleanup-backup-20261221.noindex/`；官方小组件容器的 32 KB 空壳需在 Finder 里手动删除。
-   - 今日代理对 GitHub 大文件上传不稳（资产多次重试才挂上）；下次发布若再遇到，考虑换节点或换时段。
+0. **等用户操作 / 决定（2026-12-27 更新后）**：
+   - 在应用内"检查更新"把本机 Mac 和 Windows 机器升到 `1.5.23`。本机 Mac 现为 1.5.22（12-27 19:09 以干净环境重启，采集与 WebDAV 正常）；当前实例的环境里没有 `NODE_OPTIONS`，应用内更新的自动重启会继承这份干净环境。Windows 上次记录为 1.5.18（12-10）；**Windows 更新一次后宠物显隐/位置与额度小组件的选择/位置会重置**（1.5.22 的目录迁移），用过后重新设置即可。
+   - `~/.tokentracker`（官方目录）在 12-22 至 12-25 又出现一套 52 MB 的数据，不是已安装应用写的（12-25 之后零写入，里面只有用量元数据）。要不要删除请用户定；`~/Library/Application Support/TokenTrackerPersonal-cleanup-backup-20261221.noindex/` 同样可删；官方小组件容器的 32 KB 空壳需在 Finder 里手动删除。
+   - 旧版 `cursors.json`（23.7 MB，11-06）是一个长期的回退开关：任何让它换 inode 的操作都会让 Codex 游标回退到 11-06 并重算之后的账本。要不要处理（例如把它的前缀并进 `cursor-store-v2` 后归档）请用户定，本轮没有动。
 1. **（已完成 2026-12-23，见本轮条目）路径隔离 + 钥匙串弹窗治理 + 双版本互链**；遗留：双版本互链未在真实双版本机器上验证，Windows 实机未验收。
-2. **下一轮上游候选**：FreePi 采集器（`4266a2ef`）、#1305 菜单栏图标（要手工移植）、`cf76a3ca` 里的 #1313 / #1293 / #1287；评估从 `c43500fe`（v1.5.64）开始。
+2. **下一轮上游候选**：上游已到 `6f6a2bcf`（v1.5.70，比上次集成的 `c43500fe` 多 51 个提交），清单见 `UPSTREAM.md` 的 2026-12-27 检查点——优先看 Antigravity 计费口径（`575d0dfc`、`652ac3a7`）、半写记录计入（`9a02bce1`、`cdb7a9a3`），以及上游自己给 macOS 加的"屏幕关闭时后台同步继续运行"（`c57bdfd0`，与本轮修的是同一类"后台采集悄悄停摆"）。1.5.22 那轮记下的 FreePi 采集器、#1305 菜单栏图标、#1313 / #1293 / #1287 仍在候选里。
 3. **两个超限的 Codex 归档**（解压后超过 256 MiB 的读取上限）仍读不了：它们的会话在明细里缺失，也让本机的扫描始终"不完整"。可行的办法是流式解析超限归档；在那之前长期记录只增不减。
 4. **会话明细的已知残留**（独立审阅列出，都不影响升级用户，记下备查）：
    - `sessions` 接口的 `skipped_files` 恒为 0、`partial` 恒为 false（返回的是长期存储快照），界面看不到"有文件读不了"。
@@ -346,9 +377,9 @@
 ## 阻塞与依赖用户事项
 
 - 用户决定：Antigravity 额度读取路径是否跟进上游（官方 CLI）。
-- 用户决定：何时删除清理留下的备份文件夹与 `~/.tokentracker`（1.5.22 之后两者都可删）。超限归档的处理办法（流式解析）尚未排期。
-- 用户操作：Mac 与 Windows 机器都在应用内更新到 `1.5.22`（Mac 现为 1.5.19 + 临时守卫环境，Windows 上次记录为 1.5.18）。Windows 更新后宠物/小组件设置会重置一次；Windows 实机：ZCode 卡片展开后有"使用 API Key"；本机自动读取 ZCode 遗留 Key 目前可用，是否改填专用 Key 由用户决定。
-- 坚果云：Mac 端 WebDAV 已配置且正常（2026-12-21 核实：30 分钟间隔，最近成功 11:48，无失败）；Windows 本机同步正常（2026-12-21 09:54 仍有同步）。
+- 用户决定：何时删除清理留下的备份文件夹与 `~/.tokentracker`（1.5.22 之后两者都可删；`~/.tokentracker` 在 12-22 至 12-25 又出现了一套 52 MB 的开发/测试残留）。旧版 `cursors.json` 的回退风险要不要处理。超限归档的处理办法（流式解析）尚未排期。
+- 用户操作：Mac 与 Windows 机器都在应用内更新到 `1.5.23`（Mac 现为 1.5.22，12-27 以干净环境重启；Windows 上次记录为 1.5.18）。Windows 更新后宠物/小组件设置会重置一次；Windows 实机：ZCode 卡片展开后有"使用 API Key"；本机自动读取 ZCode 遗留 Key 目前可用，是否改填专用 Key 由用户决定。
+- 坚果云：Mac 端 WebDAV 已配置且正常（2026-12-27 核实：应用以干净环境重启后 19:23 恢复上传，`last_failure` 清空；停摆期间从 12-27 00:30 起没有成功过）；Windows 本机同步正常（2026-12-21 09:54 仍有同步）。
 - 未授权项不变：npm、上游写入、Actions 开关、手动覆盖安装本机应用。
 
 
