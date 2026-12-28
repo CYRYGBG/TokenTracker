@@ -1,0 +1,60 @@
+{
+  "checkedAt": "2026-12-28T03:01:07.000Z",
+  "version": "1.5.24",
+  "commits": {
+    "fix": "dda7143e",
+    "release": "a11f377c",
+    "tag": "personal-v1.5.24"
+  },
+  "release": {
+    "id": 500260607,
+    "publishedAt": "2026-12-28T02:59:04.000Z",
+    "latest": true,
+    "draft": false,
+    "url": "https://github.com/CYRYGBG/TokenTracker/releases/tag/personal-v1.5.24"
+  },
+  "assets": [
+    {
+      "name": "TokenTrackerPersonal-macOS-arm64.dmg",
+      "bytes": 75147449,
+      "sha256": "3a11fd2bd45a280263b91573e4da71419f1a5c7efe5539f503bc830c55c1ad20",
+      "serverDigestMatched": true
+    },
+    {
+      "name": "TokenTrackerPersonal-Windows-x64-Setup.exe",
+      "bytes": 381924856,
+      "sha256": "2594236f67441978e0d385e8520253b62c8d3af6fceeb4c9f51517f76b999443",
+      "serverDigestMatched": true
+    },
+    {
+      "name": "SHA256SUMS.txt",
+      "bytes": 212,
+      "sha256": "8ce4ee7e47fc970a9199726cf2c03cd98e0810843d21d464e43ce71c09bdc87c",
+      "serverDigestMatched": true
+    }
+  ],
+  "checks": {
+    "digestsVerifiedBeforePublish": true,
+    "anonymousHeads": {
+      "dmg": 200,
+      "setup": 200,
+      "sha256sums": 200
+    },
+    "anonymousFullDownloadsByteIdentical": "see anonymousDownloads below",
+    "releasesLatest": "personal-v1.5.24"
+  },
+  "network": {
+    "note": "GitHub TLS through the local proxy failed this round (SSL_ERROR_SYSCALL) while curl succeeded via both proxy and direct; git push, gh and asset uploads all ran direct",
+    "push": "direct",
+    "gh": "direct",
+    "uploads": "direct (~200 KB/s)"
+  },
+  "anonymousDownloads": {
+    "dmg": {
+      "sha256": "3a11fd2bd45a280263b91573e4da71419f1a5c7efe5539f503bc830c55c1ad20",
+      "matchesLocal": true,
+      "verifiedAt": "2026-12-28T03:05:31.462Z"
+    },
+    "setup": "verification in progress"
+  }
+}

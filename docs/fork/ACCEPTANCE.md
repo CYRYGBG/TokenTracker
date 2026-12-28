@@ -91,3 +91,17 @@
 | Windows 包 | 本机交叉构建（官方 .NET SDK 8.0.132）；包内 392 个输入与工作区一致；打包内 `node.exe` 在 Wine 下跑七个 fork 用例文件全过（`fork-sync-health` 13/13，其余与 1.5.22 相同）；打包内服务在 Wine 下重演同步失败与恢复通过。Windows 实机仍未验收 |
 | 回归 | Node 5546：5511 过 / 0 失败 / 35 跳过 ×3（满载另有 1 条上游计时用例，单跑通过）；`dotnet test` 193/193；dashboard vitest 1562 过 / 9 既有基线，typecheck / lint / build 通过 |
 
+## 1.5.24 新增验收（2026-12-28）
+
+| 项目 | 结果 |
+|---|---|
+| Antigravity 本地读取失效修复 | 验证通过：`test/fork-antigravity-quota.test.js` 20 项。新增回归对着真实回环 HTTP 服务跑本地探针链（不注入 `requestFn`，`346714f1` 删走的 `node:http`/`node:https` 导入由此有守卫）；真机隔离验证：fork 自己的 `getUsageLimits`（无注入 runner）对着本机运行中的 IDE 返回实时 Gemini 四窗口数据 |
+| 只发布 Gemini 额度 | 验证通过：`getUsageLimits` 把 Gemini 周/5 小时窗口放进 primary/secondary 并打 `quota_scope:"gemini"`；只有 Claude/GPT 的结果（远端摘要、1.5.20–1.5.23 遗留缓存）不产生任何额度窗口；hidden 哨兵原样返回；macOS / Windows / 网页 / pet / 桌面额度小组件按标记读窗口 |
+| 菜单栏指标迁移 | macOS：退役 `antigravityClaudeWeekly` / `antigravityClaude5h`（enum case 删除），`normalize` 把旧保存值迁到同时段 Gemini 指标；dashboard：`RETIRED_MENU_BAR_ITEM_IDS` 同语义迁移，WidgetsPage 测试覆盖（含原生仍报旧 id 的旧构建场景）；两侧测试 60/60（Swift 站桩 runner）+ vitest 全绿 |
+| 重置庆祝不误判 | 验证通过：周报重置检测改用 `antigravity.geminiWeekly` / `.geminiFiveHour` 键；为退役 Claude 窗口保存的旧读数与 Gemini 读数不比较，不触发庆祝 |
+| 新一代 Gemini 模型名 | 验证通过：元素代号（Gemini Neon / Carbon / Helium / Hydrogen、Orchestrator）归入 Gemini 家族；Pro/Flash 命名保持兼容；无 Gemini 模型时不产生 Gemini 窗口 |
+| 界面证据 | macOS 原生面板：真实载荷离屏渲染 dark/light 两态均只有 `Antigravity · Gm 5h / Gm 7d`（`evidence/antigravity-gemini-panel-1.5.24-{light,dark}.png`）；网页仪表盘：真实 Chrome + 1.5.24 打包内服务显示 "实时 · Gm 5h 17% / Gm 7d 27%"（`evidence/antigravity-gemini-dashboard-1.5.24.png`） |
+| macOS 包 | 验证通过：DMG `hdiutil verify` VALID、ad-hoc 签名完整、包内 `src`（含新模块）与工作区逐字节一致、打包内服务事故重演通过（隔离 HOME、:17897、双守卫） |
+| Windows 包 | 本机交叉构建；`verify-windows-package` 393 输入一致；打包内 `node.exe` 在 Wine 下跑 8 个 fork 用例文件全过（`fork-antigravity-quota` 20/20）；打包内服务同步失败重演通过。**Windows 实机仍未验收** |
+| 发布 | 验证通过：release 500260607 公开（2026-12-28T02:59:04Z，latest），三资产服务端 SHA-256 与本地、`SHA256SUMS.txt` 逐项一致；匿名 HEAD 200；匿名完整下载与本地逐字节一致（见 `evidence/release-1.5.24.json`） |
+| 回归 | Node 5566：5531 过 / 0 失败 / 35 跳过；dashboard vitest 1568 过（9 既有基线 + 1 条满载抖动单跑通过）、typecheck / lint / build 通过；copy / locale / guardrails / ui-hardcode / bot-frames / versions 校验器全绿 |

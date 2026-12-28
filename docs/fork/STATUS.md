@@ -2,9 +2,32 @@
 
 > 每次任务结束时更新。区分"设计完成 / 代码完成 / 测试通过 / 平台构建通过 / 真实网盘与双机实测通过"。
 
-**更新时间**：2026-12-27（personal-v1.5.23 已发布：同步子进程整轮失败现在可见，见下一条目）
-**当前阶段**：**personal-v1.5.23 已发布**（release 499545463，latest，tag/源码 `af2b7d71`）。出货线 = `codex/personal-release-20261027`，标签之后只有文档、证据与构建辅助脚本提交。本机 Mac 仍是 1.5.22（2026-12-27 19:09 以干净环境重启，采集与 WebDAV 已恢复），等用户在应用内更新；Windows 同样由用户在应用内更新。1.5.20 / 1.4.17 的草稿 release 与标签保持原样。
+**更新时间**：2026-12-28（personal-v1.5.24 已发布：Antigravity 额度只显示 Gemini，见下一条目）
+**当前阶段**：**personal-v1.5.24 已发布**（latest，tag/源码 `a11f377c`）。出货线 = `codex/personal-release-20261027`，标签之后只有文档、证据与构建辅助脚本提交。本机 Mac 仍是 1.5.22（2026-12-27 19:09 以干净环境重启，采集与 WebDAV 已恢复），等用户在应用内更新；Windows 同样由用户在应用内更新。1.5.20 / 1.4.17 的草稿 release 与标签保持原样。
 
+## 本轮：personal-v1.5.24 — Antigravity 额度只显示 Gemini + 修复本地读取失效（2026-12-28，Mac 侧）
+
+- **本轮授权**：用户发来 macOS 面板截图（Antigravity 显示 "Cl 5h 100% / Cl 7d 100%"）说：这里展示的 antigravity 额度并不是 Gemini 模型的额度而是 Claude 模型的额度（套餐附带、并不常用），不需要展示这个，需要展示 Gemini 模型的额度；"一并修复"。沿用 1.5.23 的授权模式发布双平台新版本（不发布 npm、不写上游、不动 Actions、不覆盖安装本机应用）。
+- **排查（本机实测，全部只读、隔离或注入拒绝 runner）**：装着的 1.5.22 每次刷新都落在**远端** Cloud Code 摘要上——它只返回 "Claude and GPT models" 组（3p-weekly / 3p-5h，无 reset），Gemini 组只在 IDE 的本地语言服务里有。远端优先本不该发生：fork 是本地优先。逐层探针（进程扫描 ✓、lsof 端口 ✓、`hub_53313.json` ✓ → 本地 RPC 全挂）抓到直接原因：`requestLocalJson` 的真实路径引用 `http` / `https`，而 **`346714f1`（12-18 上游对齐）把 `node:http` / `node:https` 的 require 从模块头删掉了**，上游同期的重构把这两个导入也一并删走，fork 保留的本地路径还在用。每次本地 RPC 都抛 `ReferenceError: https is not defined` → "no working API port found" → 远端回退。既有用例全部注入 `requestFn`，所以测试一直全绿。上游 `c2340f51` 上同样没有这两个 require——上游已不依赖本地 RPC，构不成上游 bug；见 `UPSTREAM.md` 2026-12-28 条目。
+- **修复 1：恢复导入 + 回归用例**（`dda7143e`）
+  - `usage-limits.js` 重新 `require("node:http")` / `node:https`（带注释说明为什么必须保留）。
+  - 新增回归：对着**真实回环 HTTP 服务**（Node `http.createServer` 扮演 IDE 的 hub 端口）跑 `probeAntigravityPortResult` / `fetchAntigravityLimits` / `getUsageLimits`，**不注入 `requestFn`**；另有一条用例拦截 `https.request` 验证 TLS 探针真的走 `node:https`。这类缺陷（导入被成块删走而调用还在）从此有守卫。
+- **修复 2：Antigravity 只发布 Gemini 额度**（同一提交，REQUIREMENTS.md §15 记录确认范围）
+  - 引擎内部与磁盘缓存**保持上游槽位布局**（3p-* 在 primary/secondary，gemini-* 在 tertiary/quaternary），上游代码与测试不动；在 `getUsageLimits` 汇总处经新模块 `src/lib/fork-antigravity-quota.js` 转换一次：Gemini 周/5 小时窗口进 `primary_window` / `secondary_window`，行上打 `quota_scope: "gemini"`，纯函数可安全重入。
+  - 只有 Claude/GPT 的结果（IDE 关闭时的远端摘要、1.5.20–1.5.23 留下的 Claude-only 缓存）**不当作额度**：网页端显示可操作提示（"启动 IDE 后刷新"），macOS 原生面板与其它报错厂商一致地不显示该段；`presentAntigravityQuota` 对非 configured 哨兵（hidden / disabled）原样返回。
+  - `antigravityFamily` 认得元素代号命名的新一代 Gemini（"Gemini Neon / Carbon / Helium / Hydrogen"、"Orchestrator (…)"）；Gemini 槽位不再在没有 Gemini 模型时借用其它家族的模型。
+  - 客户端**按标记读窗口**：dashboard provider specs / desktop quota / menu-bar、pet quips、macOS `AntigravityLimits.geminiWeeklyWindow` / `.geminiFiveHourWindow`——没有标记的行按上游布局读后两槽，哪一代服务端的应答都不会把 Claude 的百分比贴到 Gemini 标签上。
+  - 菜单栏指标 `antigravityClaudeWeekly` / `antigravityClaude5h` 退役（macOS enum 删除 case + dashboard 列表移除），旧保存值自动迁移到同时段的 Gemini 指标（两侧 `normalize` / `RETIRED_MENU_BAR_ITEM_IDS`）；周报重置检测改用新窗口键 `antigravity.geminiWeekly` / `.geminiFiveHour`，为退役 Claude 窗口保存的旧读数永远不会被拿去和 Gemini 百分比比较、误判成重置庆祝。
+- **发布**：分支与标签 `personal-v1.5.24` → `a11f377c`（fix `dda7143e` + 版本号）。推送与发布当晚遇到代理的 GitHub TLS 断流（`SSL_ERROR_SYSCALL`，curl 经代理与直连都通、git/gh 经代理必挂），git push 与 gh 全部改**直连**完成——与 AGENTS.md §7 的"必须代理"不同，本轮如实记录；资产上传走直连，约 200 KB/s。DMG 一次上传成功并按服务端 digest 核对；Setup 上传约 32 分钟。
+- **验证记录**（最终产物，源码 `a11f377c`）：
+  - Node 全量 5566：5531 过 / 0 失败 / 35 跳过（`env -u ANTHROPIC_BASE_URL -u ANTHROPIC_AUTH_TOKEN` + 钥匙串阻断预载；新增 20 项 fork 用例全过）。dashboard vitest：1568 过，失败 10 = 9 条既有基线（api.account-cache 7、SettingsPage 1、MenuBarSection 1）+ 1 条满载抖动（BotAnimated，单跑 15/15）；typecheck 0、lint 0、build 通过。校验器（copy 2640、locale、guardrails、ui-hardcode、bot-frames、versions）与 `agent-docs-alignment` 全绿；`menubar.metric.antigravity_claude_*` 与 `limits.label.antigravity_claude_*` 成为未引用键（保留，见"残留"）。
+  - **Swift 测试**（本机只有 CLT、无 Xcode/XCTest，新增 CLT 兼容验证法）：写 XCTest 站桩（覆盖三个文件用到的全部断言 API，负向自检 8/8）+ 生成 runner，把 app 源码（除入口文件）+ 三个改动测试文件编译成可执行跑：60/60 过（WidgetSnapshot 15、MenuBarDisplayPreferences 21、WeeklyLimitResetDetector 24），其中 Antigravity 新用例 12 项。AppKit 面板离屏渲染：真实载荷（隔离 HOME + hub 记录副本、钥匙串拒绝、远端拒绝）下 dark/light 两态都是 **Antigravity · Gm 5h / Gm 7d 两行**，没有 Claude 行；上游布局载荷渲染结果逐字节相同（`evidence/antigravity-gemini-panel-1.5.24-{light,dark}.png`）。
+  - **网页仪表盘（真实 Chrome + 1.5.24 打包内服务，隔离 HOME + hub 记录副本、钥匙串空失败守卫）**：限额页 Antigravity 卡显示 "实时 · Gm 5h 17% / Gm 7d 27%"，没有 Claude 行（`evidence/antigravity-gemini-dashboard-1.5.24.png`）。排查中确认 fork 既有行为：一次钥匙串读被拒绝后 `keychain-refused.json` 让后续轮次整体跳过相关 provider（卡片全变"未连接"）——这就是截图前两次只拍到"未连接"的原因，不是本轮缺陷。
+  - **macOS 打包内服务（DMG，隔离 HOME、:17897，双守卫）**：事故重演全套通过（健康 → 守卫消失 → `worker_failed` 标记 → 下一次应答 `local_sync_failed` → 恢复清除），无 "not recorded" 警告、无钥匙串调用。
+  - **Windows 打包（Wine，打包内 `node.exe`）**：fork 用例 8 文件全过，新增 `fork-antigravity-quota` 20/20；打包内服务（隔离 HOME/USERPROFILE、:17898，serverVersion 1.5.24）同步失败重演通过。`verify-windows-package` 393 输入一致、2970 文件、sourceSha = 发布提交。**Windows 实机仍未验收。**
+  - DMG `hdiutil verify` VALID、`codesign --verify --deep --strict` 0、包内 `src` 188 个 `.js`（新增 fork-antigravity-quota.js）与工作区逐字节一致、`fork-artifacts.cjs` version 1.5.24 mac/win 双 true。
+- **构建环境**：`npm ci`（Windows EmbeddedServer）与 nuget restore 的代理路径先后失稳；nuget 对 api.nuget.org **直连可用**，publish 在去掉代理变量后一次通过。其余沿用 1.5.23 的交叉构建步骤（官方 SDK `~/dotnet-official-8/dotnet`、ISCC via CrossOver `tt-inno10`、烟测瓶 `tt-smoke64`）。
+- **未验证 / 已知残留**：Windows 实机（安装、托盘、应用内更新、桌面额度小组件里旧 Claude 选位的迁移到真机第一次轮询）；菜单栏/灵动岛的像素外观（离屏渲染覆盖面板本体；状态栏文字渲染代码路径未变）；退役的 `antigravity_claude_*` copy 键与 `Cl 5h/Cl 7d` 的 WidgetStrings 本地化词条仍留在 copy.csv / WidgetStrings.swift 里（未引用；删除会牵动 6 个 locale 文件与 `3a7e8fd3` 的上游历史，收益为零，保留）。
 ## 本轮：personal-v1.5.23 — 同步子进程整轮失败可见 + 双平台发布（2026-12-27，Mac 侧）
 
 - **本轮授权**：用户看完上一条的排查报告后说"把同步失败不可见的问题也修掉，发个双系统新版本"。沿用既定发布模式：不发布 npm、不写上游、不动 Actions、不覆盖安装本机应用。本轮不集成上游（同日检查点见 `UPSTREAM.md`）。

@@ -1,5 +1,18 @@
 # UPSTREAM 跟踪与 Fork 改动地图
 
+## 2026-12-28 检查点（personal-v1.5.24 开发前 fetch；未集成）
+
+按规范在动手前 `git fetch upstream`：`upstream/main` 由 2026-12-27 复核时的 `6f6a2bcf` 前移到 `c2340f51`（2026-12-27 21:46，3 个提交，新标签 v1.5.71）。
+
+| 上游 | 内容 | 备注 |
+|---|---|---|
+| `c0159e37` | cloud：对齐 Worker v92、准备退掉 InsForge（`cloudflare/` 与隐私页） | 官方云运营，fork 已整体移除该面，不适用 |
+| `b6781df2` | CLI：有新版本时提示（新 `src/lib/update-notice.js` + `serve.js` 接入 + `test/update-notice.test.js`） | 指向官方发布渠道的提示；fork 的更新走自己的 personal release 检查（§8），不适用。下次若借"启动时轻量版本比较"的形态，必须换成 CYRYGBG 的 personal 渠道 |
+| `c2340f51` | chore(release): v1.5.71 | 发布提交，不适用 |
+
+**本轮顺带对照**：本轮自身改动（Antigravity 额度只显示 Gemini）没有对应的上游提交——上游 `usage-limits.js` 的 normalizer 在更早已移入 `src/lib/antigravity-*.js`，且上游界面仍是 Cl/Gm 四行，等于 fork 继续独立演化这一块。`requestLocalJson` 缺 `node:http` / `node:https` 导入这一缺陷**上游同样存在**（`c2340f51` 上 grep 仍无 require），但上游已不依赖本地 RPC 路径，所以不构成上游 bug；fork 保留本地路径，必须带这个修复。
+
+
 ## 2026-12-27 检查点（本机统计停摆排查；未集成）
 
 用户报告本机当天不再统计。排查结论是运行环境问题，不是采集代码缺陷（见 STATUS.md 同日条目）。**本轮没有改源码，也没有集成任何上游提交**；按规范在动手前 `git fetch upstream`：`upstream/main` 由 `139bde7e` 前移到 `6f6a2bcf`（2026-12-27 13:04，51 个提交，新标签 v1.5.67–v1.5.70）。
