@@ -273,13 +273,13 @@ test("Antigravity per-family 5h and 7d widget labels are wired and localized", (
   const widgetStrings = read("TokenTrackerBar/TokenTrackerWidget/Views/WidgetStrings.swift");
 
   assert.ok(widgetSnapshotWriter.includes("limits.antigravity.widgetLimitProviders(parseReset: parseISO)"));
-  for (const label of [
-    "Antigravity · Claude 5h",
-    "Antigravity · Claude 7d",
-    "Antigravity · Gemini 5h",
-    "Antigravity · Gemini 7d",
-  ]) {
+  // Personal fork: Antigravity's widget rows are the Gemini quota only — the
+  // plan's Claude/GPT add-on pool is not emitted (fork-antigravity-quota.js).
+  for (const label of ["Antigravity · Gemini 5h", "Antigravity · Gemini 7d"]) {
     assert.ok(model.includes(`"${label}"`), `UsageLimits.swift missing ${label}`);
+  }
+  for (const label of ["Antigravity · Claude 5h", "Antigravity · Claude 7d"]) {
+    assert.ok(!model.includes(`"${label}"`), `UsageLimits.swift must not emit ${label}`);
   }
   for (const localized of [
     String.raw`\(source) · Claude 5小时`,

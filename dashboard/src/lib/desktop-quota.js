@@ -32,8 +32,17 @@ export function quotaRunout(row, now) {
   return pace.paceOver ? pace.runsOutEta : null;
 }
 
+// Personal fork: Antigravity's Claude/GPT ("3p") rows were retired in favour of
+// the Gemini ones. A pin saved for a Claude window keeps following the
+// Antigravity quota of the same period instead of selecting nothing.
+const RETIRED_QUOTA_ROW_IDS = Object.freeze({
+  "antigravity:claude-weekly": "antigravity:gemini-weekly",
+  "antigravity:claude-5h": "antigravity:gemini-5h",
+});
+
 export function selectQuotaRows(rows, selected, now = Date.now(), snapshotStale = false) {
-  const pinned = selected.map(id => rows.find(row => row.id === id)).filter(Boolean);
+  const pinnedIds = [...new Set(selected.map(id => RETIRED_QUOTA_ROW_IDS[id] ?? id))];
+  const pinned = pinnedIds.map(id => rows.find(row => row.id === id)).filter(Boolean);
   if (selected.length) return pinned;
   const priority = (row) => {
     if (snapshotStale || row.stale || row.resetMs <= now) return 0;

@@ -146,12 +146,18 @@ describe("WidgetsPage menu bar configurator", () => {
     expect(secondary).toHaveTextContent(copy("menubar.metric.codex_spark_7d"));
   });
 
+  // Personal fork: Antigravity shows only the Gemini limits. The retired Claude
+  // limits are neither offered nor labelled; a slot saved for one moves to the
+  // Gemini limit of the same period.
+  const antigravityGeminiItems = [
+    { id: "antigravityGeminiWeekly", label: "Antigravity Gemini 7d Limit", category: "limits" },
+    { id: "antigravityGemini5h", label: "Antigravity Gemini 5h Limit", category: "limits" },
+  ];
+
   it.each([
-    ["antigravityClaudeWeekly", "Antigravity Claude 7 天限额"],
-    ["antigravityClaude5h", "Antigravity Claude 5 小时限额"],
     ["antigravityGeminiWeekly", "Antigravity Gemini 7 天限额"],
     ["antigravityGemini5h", "Antigravity Gemini 5 小时限额"],
-  ])("localizes the Antigravity metric %s in Chinese", async (id, expectedLabel) => {
+  ])("localizes the Antigravity metric %s in Chinese and offers no Claude limit", async (id, expectedLabel) => {
     setCopyLocale(ZH_CN_LOCALE);
     const user = userEvent.setup();
     const bridge = installNativeBridge({
@@ -160,10 +166,7 @@ describe("WidgetsPage menu bar configurator", () => {
       menuBarMaxItems: 2,
       menuBarAvailableItems: [
         { id: "todayTokens", label: "Today Tokens", category: "tokens" },
-        { id: "antigravityClaudeWeekly", label: "Antigravity Claude 7d Limit", category: "limits" },
-        { id: "antigravityClaude5h", label: "Antigravity Claude 5h Limit", category: "limits" },
-        { id: "antigravityGeminiWeekly", label: "Antigravity Gemini 7d Limit", category: "limits" },
-        { id: "antigravityGemini5h", label: "Antigravity Gemini 5h Limit", category: "limits" },
+        ...antigravityGeminiItems,
       ],
     });
 
@@ -175,14 +178,32 @@ describe("WidgetsPage menu bar configurator", () => {
     expect(primary).toHaveTextContent(expectedLabel);
     await act(async () => { await user.click(primary); });
     const listbox = await screen.findByRole("listbox", { name: primaryLabel });
-    for (const label of [
-      "Antigravity Claude 7 天限额",
-      "Antigravity Claude 5 小时限额",
-      "Antigravity Gemini 7 天限额",
-      "Antigravity Gemini 5 小时限额",
-    ]) {
+    for (const label of ["Antigravity Gemini 7 天限额", "Antigravity Gemini 5 小时限额"]) {
       expect(within(listbox).getByRole("option", { name: label })).toBeInTheDocument();
     }
+    expect(within(listbox).queryByRole("option", { name: /Claude/ })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["antigravityClaudeWeekly", "Antigravity Gemini 7 天限额"],
+    ["antigravityClaude5h", "Antigravity Gemini 5 小时限额"],
+  ])("moves a slot saved for the retired Antigravity metric %s to the Gemini limit of the same period", async (id, expectedLabel) => {
+    setCopyLocale(ZH_CN_LOCALE);
+    const bridge = installNativeBridge({
+      showStats: true,
+      menuBarItems: [id, "todayTokens"],
+      menuBarMaxItems: 2,
+      menuBarAvailableItems: [
+        { id: "todayTokens", label: "Today Tokens", category: "tokens" },
+        ...antigravityGeminiItems,
+      ],
+    });
+
+    render(<WidgetsPage />);
+    act(() => bridge.pushSettings());
+
+    const primary = await screen.findByRole("combobox", { name: copy("menubar.slot.primary") });
+    expect(primary).toHaveTextContent(expectedLabel);
   });
 
   it("configures limit-reset toast and confetti independently", async () => {

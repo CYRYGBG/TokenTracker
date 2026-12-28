@@ -136,17 +136,23 @@ export const PROVIDER_LIMIT_SPECS = {
     },
   },
   antigravity: {
-    // Unpinned desktop quota shows this window, not the first listed one, so
-    // listing 5h first does not swap the default away from the weekly cap.
-    defaultQuotaKey: "claude-weekly",
+    // Personal fork: Antigravity shows only the Gemini quota — the plan's
+    // add-on Claude/GPT ("3p") windows are never listed
+    // (src/lib/fork-antigravity-quota.js). The personal server marks its rows
+    // with quota_scope "gemini" and puts the Gemini windows in primary/secondary;
+    // an unmarked row still has upstream's layout, where they sit in
+    // tertiary/quaternary. Reading by marker keeps a Claude percentage from
+    // either layout off a Gemini label.
+    // Unpinned desktop quota shows the weekly window, not the first listed one,
+    // so listing 5h first does not swap the default away from the weekly cap.
+    defaultQuotaKey: "gemini-weekly",
     windows(data) {
+      const forkLayout = data.quota_scope === "gemini";
+      const weekly = forkLayout ? data.primary_window : data.tertiary_window;
+      const fiveHour = forkLayout ? data.secondary_window : data.quaternary_window;
       return [
-        // 5h above 7d within each model group, matching Claude/Codex. The
-        // slot mapping (3p-weekly → primary, …) is unchanged; only display order.
-        { key: "claude-5h", labelKey: "limits.label.antigravity_claude_5h", window: data.secondary_window, windowSecondsField: "limit_window_seconds" },
-        { key: "claude-weekly", labelKey: "limits.label.antigravity_claude_weekly", window: data.primary_window, windowSecondsField: "limit_window_seconds" },
-        { key: "gemini-5h", labelKey: "limits.label.antigravity_gemini_5h", window: data.quaternary_window, windowSecondsField: "limit_window_seconds" },
-        { key: "gemini-weekly", labelKey: "limits.label.antigravity_gemini_weekly", window: data.tertiary_window, windowSecondsField: "limit_window_seconds" },
+        { key: "gemini-5h", labelKey: "limits.label.antigravity_gemini_5h", window: fiveHour, windowSecondsField: "limit_window_seconds" },
+        { key: "gemini-weekly", labelKey: "limits.label.antigravity_gemini_weekly", window: weekly, windowSecondsField: "limit_window_seconds" },
       ];
     },
   },
@@ -417,8 +423,6 @@ export function usageLimitsLabelCopyAnchor() {
     copy("limits.label.grok_imagine"),
     copy("limits.label.grok_voice"),
     copy("limits.label.grok_cursor"),
-    copy("limits.label.antigravity_claude_weekly"),
-    copy("limits.label.antigravity_claude_5h"),
     copy("limits.label.antigravity_gemini_weekly"),
     copy("limits.label.antigravity_gemini_5h"),
     copy("limits.label.copilot_premium"),

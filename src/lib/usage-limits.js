@@ -4,6 +4,11 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+// requestLocalJson still issues the local IDE RPCs itself: the fork kept the
+// local-IDE-first Antigravity path, so it needs both clients (346714f1 dropped
+// them with upstream's header while this code stayed).
+const http = require("node:http");
+const https = require("node:https");
 const { performance } = require("node:perf_hooks");
 const { promisify } = require("node:util");
 
@@ -58,6 +63,7 @@ const {
 } = require("./command-runner");
 const { trackerRootDirName } = require("./tracker-paths");
 const { keychainReadRefused, noteExplicitRefresh, noteKeychainRead } = require("./fork-keychain-refusal");
+const { presentAntigravityQuota } = require("./fork-antigravity-quota");
 
 const execFileAsync = promisify(cp.execFile);
 
@@ -4452,8 +4458,9 @@ function parseAntigravityModelConfigs(configs) {
 function antigravityFamily(model) {
   const text = `${model?.label || ""} ${model?.model_id || ""}`.toLowerCase();
   if (text.includes("claude")) return "claude";
-  if (text.includes("gemini") && text.includes("pro")) return "gemini_pro";
-  if (text.includes("gemini") && text.includes("flash")) return "gemini_flash";
+  // Personal fork: Antigravity 2.x names its Gemini generations after elements
+  // ("Gemini Neon (High)"), not Pro/Flash, so any Gemini label is a Gemini model.
+  if (text.includes("gemini")) return text.includes("flash") ? "gemini_flash" : "gemini_pro";
   return "unknown";
 }
 
@@ -4521,7 +4528,9 @@ function normalizeAntigravityResponse(body, { fallbackToConfigs = false } = {}) 
       || null,
     primary_window: makeWindow(claudeModels.length ? pickMin(claudeModels) : pickMin(models)),
     secondary_window: makeWindow(claudeModels.length ? pickMax(claudeModels) : null),
-    tertiary_window: makeWindow(geminiModels.length ? pickMin(geminiModels) : pickMin(models)),
+    // Personal fork: the Gemini slots never borrow another family's model — the
+    // fork publishes them as *the* Antigravity quota (fork-antigravity-quota.js).
+    tertiary_window: makeWindow(geminiModels.length ? pickMin(geminiModels) : null),
     quaternary_window: makeWindow(geminiModels.length ? pickMax(geminiModels) : null),
   };
 }
@@ -7295,7 +7304,8 @@ async function fetchUsageLimitsUncached({
     kimi: withPlanLabel(kimiWithCache, null, "Kimi"),
     gemini: withPlanLabel(geminiWithCache, geminiWithCache.account_plan, "Gemini"),
     kiro: withPlanLabel(kiroWithCache, kiroWithCache.plan_name, "Kiro"),
-    antigravity,
+    // Personal fork: only the Gemini quota is published for Antigravity.
+    antigravity: presentAntigravityQuota(antigravity),
     copilot: withPlanLabel(copilotWithCache, copilotWithCache.plan_name, "Copilot"),
     // grok-limits already maps subscriptionTier to xAI's own product names
     // ("SuperGrok Heavy", "X Premium+", "API Key"). The shared normalization

@@ -3,6 +3,7 @@ import {
   DEFAULT_MENU_BAR_ITEMS,
   FALLBACK_MENU_BAR_ITEMS,
   MENU_BAR_NONE_ID,
+  RETIRED_MENU_BAR_ITEM_IDS,
   normalizeMenuBarItems,
 } from "./menu-bar-display.js";
 
@@ -40,5 +41,26 @@ describe("normalizeMenuBarItems", () => {
       MENU_BAR_NONE_ID,
       MENU_BAR_NONE_ID,
     ]);
+  });
+
+  // Personal fork: Antigravity shows only the Gemini limits.
+  it("no longer offers the retired Antigravity Claude limits", () => {
+    const offered = FALLBACK_MENU_BAR_ITEMS.map((item) => item.id);
+    for (const retired of Object.keys(RETIRED_MENU_BAR_ITEM_IDS)) expect(offered).not.toContain(retired);
+    expect(offered).toEqual(expect.arrayContaining(["antigravityGeminiWeekly", "antigravityGemini5h"]));
+  });
+
+  it("keeps a slot saved for a retired Antigravity Claude limit on the Gemini limit of the same period", () => {
+    expect(normalizeMenuBarItems(["antigravityClaudeWeekly", "antigravityClaude5h"])).toEqual([
+      "antigravityGeminiWeekly",
+      "antigravityGemini5h",
+    ]);
+    // The same period saved in both slots collapses to one.
+    expect(normalizeMenuBarItems(["antigravityClaudeWeekly", "antigravityGeminiWeekly"])).toEqual([
+      "antigravityGeminiWeekly",
+    ]);
+    // Only a limit the native side actually offers survives the mapping.
+    const offered = FALLBACK_MENU_BAR_ITEMS.filter((item) => item.id !== "antigravityGemini5h");
+    expect(normalizeMenuBarItems(["antigravityClaude5h", "todayCost"], offered)).toEqual(["todayCost"]);
   });
 });

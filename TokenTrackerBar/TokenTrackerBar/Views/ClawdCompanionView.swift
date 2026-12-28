@@ -1618,9 +1618,9 @@ struct ClawdCompanionView: View {
                 ("Premium", copilot.primaryWindow), ("Chat", copilot.secondaryWindow)
             ])
         }
+        // Personal fork: Antigravity shows only the Gemini quota.
         generic("antigravity", configured: limits.antigravity.configured, error: limits.antigravity.error, windows: [
-            ("Claude weekly", limits.antigravity.primaryWindow), ("Claude 5h", limits.antigravity.secondaryWindow),
-            ("Gemini weekly", limits.antigravity.tertiaryWindow), ("Gemini 5h", limits.antigravity.quaternaryWindow)
+            ("Gemini weekly", limits.antigravity.geminiWeeklyWindow), ("Gemini 5h", limits.antigravity.geminiFiveHourWindow)
         ])
         if let zcode = limits.zcode {
             generic("zcode", configured: zcode.configured, error: zcode.error, windows: [

@@ -433,8 +433,8 @@ enum WidgetSnapshotWriter {
             }
         }
 
-        // Antigravity — emit 5h + 7d rows per active model family (Claude / Gemini)
-        // instead of only primaryWindow (Claude 7d) under a bare "Antigravity" label.
+        // Antigravity — the Gemini 5h + 7d rows (personal fork: the Gemini quota
+        // is the only Antigravity quota shown).
         out.append(contentsOf: limits.antigravity.widgetLimitProviders(parseReset: parseISO))
 
         // OpenCode Go

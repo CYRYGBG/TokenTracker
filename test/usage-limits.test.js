@@ -130,10 +130,13 @@ describe("getUsageLimits antigravity cache", () => {
       assert.equal(result.antigravity.configured, true);
       assert.equal(result.antigravity.error, null);
       assert.equal(result.antigravity.cached, undefined);
-      assert.equal(result.antigravity.primary_window.used_percent, 42);
-      assert.equal(result.antigravity.secondary_window.used_percent, 18);
-      assert.equal(result.antigravity.tertiary_window.used_percent, 60);
-      assert.equal(result.antigravity.quaternary_window.used_percent, 10);
+      // Personal fork: only the Gemini quota is published for Antigravity —
+      // gemini-weekly/gemini-5h take the primary/secondary slots and the 3p
+      // (Claude/GPT) windows are not published (fork-antigravity-quota.js).
+      assert.equal(result.antigravity.primary_window.used_percent, 60);
+      assert.equal(result.antigravity.secondary_window.used_percent, 10);
+      assert.equal("tertiary_window" in result.antigravity, false);
+      assert.equal("quaternary_window" in result.antigravity, false);
       assert.ok(fetchCalls.some((url) => urlHostMatches(url, "daily-cloudcode-pa.googleapis.com")));
     } finally {
       resetUsageLimitsCache();
@@ -174,7 +177,9 @@ describe("getUsageLimits antigravity cache", () => {
         path.join(trackerDir, "usage-limits-cache.json"),
         JSON.stringify({
           antigravity: {
-            primary_window: { used_percent: 42, reset_at: "2099-05-22T00:00:00.000Z" },
+            // The engine's cache keeps upstream's layout: a Gemini weekly
+            // window sits in tertiary_window and is published as primary.
+            tertiary_window: { used_percent: 42, reset_at: "2099-05-22T00:00:00.000Z" },
             cached_at: new Date(Date.now() - 60_000).toISOString(),
           },
         }),

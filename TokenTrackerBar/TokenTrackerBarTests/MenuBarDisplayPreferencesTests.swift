@@ -233,6 +233,84 @@ final class MenuBarDisplayPreferencesTests: XCTestCase {
         )
     }
 
+    // MARK: - Antigravity (personal fork: Gemini quota only)
+
+    func testRetiredAntigravityClaudeLimitsAreGoneFromTheEnum() {
+        XCTAssertNil(MenuBarDisplayMetric(rawValue: "antigravityClaudeWeekly"))
+        XCTAssertNil(MenuBarDisplayMetric(rawValue: "antigravityClaude5h"))
+        XCTAssertEqual(
+            MenuBarDisplayMetric.allCases.filter { $0.providerKey == "antigravity" }.map(\.rawValue),
+            ["antigravityGeminiWeekly", "antigravityGemini5h"]
+        )
+    }
+
+    func testSlotsSavedForRetiredAntigravityClaudeLimitsMoveToTheGeminiLimitOfTheSamePeriod() {
+        XCTAssertEqual(
+            MenuBarDisplayPreferences.normalize(["antigravityClaudeWeekly", "antigravityClaude5h"]),
+            ["antigravityGeminiWeekly", "antigravityGemini5h"]
+        )
+        XCTAssertEqual(
+            MenuBarDisplayPreferences.normalize(["todayCost", "antigravityClaude5h"]),
+            ["todayCost", "antigravityGemini5h"]
+        )
+        // The same period in both slots collapses; the freed slot takes a default.
+        XCTAssertEqual(
+            MenuBarDisplayPreferences.normalize(["antigravityClaudeWeekly", "antigravityGeminiWeekly"]),
+            ["antigravityGeminiWeekly", "todayTokens"]
+        )
+    }
+
+    func testAntigravityGeminiLimitsReadTheirWindowByQuotaMarker() throws {
+        // The personal server's row: Gemini weekly/5h in primary/secondary.
+        let personal = try decodeResponse(overrides: [
+            "antigravity": [
+                "configured": true,
+                "quota_scope": "gemini",
+                "primary_window": ["used_percent": 19, "reset_at": "2027-01-03T02:14:27.000Z"],
+                "secondary_window": ["used_percent": 42, "reset_at": "2026-12-27T16:19:56.000Z"],
+                "tertiary_window": ["used_percent": 90],
+                "quaternary_window": ["used_percent": 95],
+            ] as [String: Any],
+        ])
+        XCTAssertEqual(personal.utilizationPercent(for: .antigravityGeminiWeekly), 19)
+        XCTAssertEqual(personal.utilizationPercent(for: .antigravityGemini5h), 42)
+        XCTAssertEqual(
+            MenuBarDisplayPreferences.availableItemIDs(for: personal).filter { $0.hasPrefix("antigravity") },
+            ["antigravityGeminiWeekly", "antigravityGemini5h"]
+        )
+
+        // Upstream's unmarked layout: the Claude/GPT pool leads, the Gemini
+        // windows sit in tertiary/quaternary.
+        let upstreamLayout = try decodeResponse(overrides: [
+            "antigravity": [
+                "configured": true,
+                "primary_window": ["used_percent": 42],
+                "secondary_window": ["used_percent": 18],
+                "tertiary_window": ["used_percent": 60],
+                "quaternary_window": ["used_percent": 10],
+            ] as [String: Any],
+        ])
+        XCTAssertEqual(upstreamLayout.utilizationPercent(for: .antigravityGeminiWeekly), 60)
+        XCTAssertEqual(upstreamLayout.utilizationPercent(for: .antigravityGemini5h), 10)
+    }
+
+    func testAntigravityGeminiLimitsAreOfferedOnlyWhileAGeminiWindowIsReported() throws {
+        // The row the server sends while the IDE is closed and no Gemini quota was reported.
+        let unavailable = try decodeResponse(overrides: [
+            "antigravity": [
+                "configured": true,
+                "quota_scope": "gemini",
+                "error": "Antigravity did not report Gemini quota. If the IDE is closed, launch it and refresh.",
+            ] as [String: Any],
+        ])
+        XCTAssertNil(unavailable.utilizationPercent(for: .antigravityGeminiWeekly))
+        XCTAssertNil(unavailable.utilizationPercent(for: .antigravityGemini5h))
+        XCTAssertEqual(
+            MenuBarDisplayPreferences.availableItemIDs(for: unavailable).filter { $0.hasPrefix("antigravity") },
+            []
+        )
+    }
+
     private func decodeResponse(overrides: [String: Any] = [:]) throws -> UsageLimitsResponse {
         var payload: [String: Any] = [
             "fetched_at": "2026-07-01T00:00:00Z",

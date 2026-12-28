@@ -146,6 +146,84 @@ final class WeeklyLimitResetDetectorTests: XCTestCase {
         XCTAssertEqual(readings.first?.resetAt, 1000)
     }
 
+    // MARK: - Antigravity (personal fork: Gemini quota only)
+
+    func testAntigravityReadingsAreTheGeminiWindowsUnderTheirOwnKeys() throws {
+        // The personal server marks the row with quota_scope "gemini": the Gemini
+        // weekly/5h windows sit in primary/secondary. Leftovers of the Claude/GPT
+        // add-on pool in the other slots are not read.
+        let json = """
+        {
+          "fetched_at": "2026-12-27T12:00:00Z",
+          "claude": { "configured": false },
+          "codex": { "configured": false },
+          "cursor": { "configured": false },
+          "gemini": { "configured": false },
+          "kiro": { "configured": false },
+          "antigravity": {
+            "configured": true,
+            "error": null,
+            "quota_scope": "gemini",
+            "primary_window": { "used_percent": 19, "reset_at": "2027-01-03T02:14:27Z" },
+            "secondary_window": { "used_percent": 42, "reset_at": "2026-12-27T16:19:56Z" },
+            "tertiary_window": { "used_percent": 90 },
+            "quaternary_window": { "used_percent": 95 }
+          }
+        }
+        """
+        let response = try JSONDecoder().decode(UsageLimitsResponse.self, from: Data(json.utf8))
+        let readings = response.limitWindowReadings().filter { $0.provider == "antigravity" }
+        XCTAssertEqual(readings.map(\.windowKey), ["antigravity.geminiWeekly", "antigravity.geminiFiveHour"])
+        XCTAssertEqual(readings.map(\.windowLabel), ["Gemini 7d", "Gemini 5h"])
+        XCTAssertEqual(readings.map(\.usedPercent), [19, 42])
+    }
+
+    func testAntigravityReadingsFollowTheGeminiSlotsOfAnUnmarkedUpstreamRow() throws {
+        // Upstream's layout: the Claude/GPT pool in primary/secondary, the Gemini
+        // windows in tertiary/quaternary.
+        let json = """
+        {
+          "fetched_at": "2026-12-27T12:00:00Z",
+          "claude": { "configured": false },
+          "codex": { "configured": false },
+          "cursor": { "configured": false },
+          "gemini": { "configured": false },
+          "kiro": { "configured": false },
+          "antigravity": {
+            "configured": true,
+            "error": null,
+            "primary_window": { "used_percent": 42 },
+            "secondary_window": { "used_percent": 18 },
+            "tertiary_window": { "used_percent": 60 },
+            "quaternary_window": { "used_percent": 10 }
+          }
+        }
+        """
+        let response = try JSONDecoder().decode(UsageLimitsResponse.self, from: Data(json.utf8))
+        let readings = response.limitWindowReadings().filter { $0.provider == "antigravity" }
+        XCTAssertEqual(readings.map(\.windowKey), ["antigravity.geminiWeekly", "antigravity.geminiFiveHour"])
+        XCTAssertEqual(readings.map(\.usedPercent), [60, 10])
+    }
+
+    func testAntigravityHistorySavedForTheRetiredClaudeLimitsNeverCelebrates() {
+        // Personal fork: Antigravity's Claude/GPT limits were retired. A reading
+        // saved for one under "antigravity.primary" (80% used) must not be
+        // compared with the Gemini weekly limit that now leads the panel.
+        var legacy = WeeklyLimitResetDetector.Snapshot()
+        legacy.lastPercent["antigravity.primary"] = 80
+        legacy.lastPercent["antigravity.secondary"] = 60
+
+        let readings: [(provider: String, windowKey: String, windowLabel: String, usedPercent: Double, resetAt: Double?)] = [
+            ("antigravity", "antigravity.geminiWeekly", "Gemini 7d", 19, 5000),
+            ("antigravity", "antigravity.geminiFiveHour", "Gemini 5h", 42, 4000),
+        ]
+        let (events, snapshot) = detector.evaluate(readings: readings, snapshot: legacy, now: 1000)
+
+        XCTAssertTrue(events.isEmpty, "a Gemini reading has no Claude baseline to drop from")
+        XCTAssertEqual(snapshot.lastPercent["antigravity.geminiWeekly"], 19)
+        XCTAssertEqual(snapshot.lastPercent["antigravity.geminiFiveHour"], 42)
+    }
+
     func testReadingsIncludeZCodeAndOpenCodeGoWindows() throws {
         let json = """
         {

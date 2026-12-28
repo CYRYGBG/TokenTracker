@@ -31,21 +31,38 @@ describe("desktop quota snapshots", () => {
     expect(selectQuotaRows(rows, ["codex:5h", "claude:7d"]).map(row => row.id)).toEqual(["codex:5h", "claude:7d"]);
   });
 
-  it("keeps Antigravity's unpinned default on the Claude weekly window although 5h is listed first", () => {
-    const rows = desktopQuotaRows({
-      antigravity: {
-        configured: true,
-        primary_window: { used_percent: 89 },
-        secondary_window: { used_percent: 0 },
-        tertiary_window: { used_percent: 26 },
-        quaternary_window: { used_percent: 100 },
-      },
-    });
-    expect(rows[0].id).toBe("antigravity:claude-5h");
-    expect(selectQuotaRows(rows, [])).toEqual([expect.objectContaining({ id: "antigravity:claude-weekly", remaining: 11 })]);
-    expect(selectQuotaRows(rows, ["antigravity:claude-5h"]).map(row => row.id)).toEqual(["antigravity:claude-5h"]);
-    const withoutWeekly = rows.filter(row => row.id !== "antigravity:claude-weekly");
-    expect(selectQuotaRows(withoutWeekly, []).map(row => row.id)).toEqual(["antigravity:claude-5h"]);
+  // Personal fork: Antigravity shows only the Gemini quota — primary is the
+  // weekly window and secondary the 5h one on the personal server's rows.
+  const geminiQuota = {
+    antigravity: {
+      configured: true,
+      quota_scope: "gemini",
+      primary_window: { used_percent: 74 },
+      secondary_window: { used_percent: 100 },
+    },
+  };
+
+  it("keeps Antigravity's unpinned default on the Gemini weekly window although 5h is listed first", () => {
+    const rows = desktopQuotaRows(geminiQuota);
+    expect(rows.map(row => row.id)).toEqual(["antigravity:gemini-5h", "antigravity:gemini-weekly"]);
+    expect(selectQuotaRows(rows, [])).toEqual([expect.objectContaining({ id: "antigravity:gemini-weekly", remaining: 26 })]);
+    expect(selectQuotaRows(rows, ["antigravity:gemini-5h"]).map(row => row.id)).toEqual(["antigravity:gemini-5h"]);
+    const withoutWeekly = rows.filter(row => row.id !== "antigravity:gemini-weekly");
+    expect(selectQuotaRows(withoutWeekly, []).map(row => row.id)).toEqual(["antigravity:gemini-5h"]);
+  });
+
+  it("follows a pin saved for a retired Antigravity Claude window with the Gemini window of the same period", () => {
+    const rows = desktopQuotaRows(geminiQuota);
+    expect(selectQuotaRows(rows, ["antigravity:claude-weekly"]).map(row => row.id)).toEqual(["antigravity:gemini-weekly"]);
+    expect(selectQuotaRows(rows, ["antigravity:claude-5h", "codex:5h"]).map(row => row.id)).toEqual(["antigravity:gemini-5h"]);
+  });
+
+  it("never turns an Antigravity row without a Gemini window into a quota row", () => {
+    // The remote summary while the IDE is closed carries only the Claude/GPT group.
+    expect(desktopQuotaRows({ antigravity: { configured: true, primary_window: { used_percent: 42 }, secondary_window: { used_percent: 18 } } }))
+      .toEqual([]);
+    expect(desktopQuotaRows({ antigravity: { configured: true, quota_scope: "gemini", error: "Antigravity did not report Gemini quota." } }))
+      .toEqual([]);
   });
 
   it("prioritizes fresh projected exhaustion and keeps pinned or stale selections predictable", () => {

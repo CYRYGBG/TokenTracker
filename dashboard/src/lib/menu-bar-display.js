@@ -30,17 +30,25 @@ export const FALLBACK_MENU_BAR_ITEMS = [
   { id: "kiroBonus", label: "Kiro Bonus Limit", shortLabel: "Kr Bn", category: "limits" },
   { id: "copilotPremium", label: "Copilot Premium Limit", shortLabel: "Co Prem", category: "limits" },
   { id: "copilotChat", label: "Copilot Chat Limit", shortLabel: "Co Chat", category: "limits" },
-  { id: "antigravityClaudeWeekly", label: "Antigravity Claude 7d Limit", shortLabel: "Ag Cl 7d", category: "limits" },
-  { id: "antigravityClaude5h", label: "Antigravity Claude 5h Limit", shortLabel: "Ag Cl 5h", category: "limits" },
   { id: "antigravityGeminiWeekly", label: "Antigravity Gemini 7d Limit", shortLabel: "Ag Gm 7d", category: "limits" },
   { id: "antigravityGemini5h", label: "Antigravity Gemini 5h Limit", shortLabel: "Ag Gm 5h", category: "limits" },
 ];
+
+// Personal fork: Antigravity's Claude/GPT ("3p") limits were retired in favour
+// of the Gemini ones. A slot saved for a Claude limit keeps showing the
+// Antigravity limit of the same period instead of silently falling back to a
+// default.
+export const RETIRED_MENU_BAR_ITEM_IDS = Object.freeze({
+  antigravityClaudeWeekly: "antigravityGeminiWeekly",
+  antigravityClaude5h: "antigravityGemini5h",
+});
 
 export function normalizeMenuBarItems(ids, availableItems = FALLBACK_MENU_BAR_ITEMS, maxItems = 2) {
   const allowed = new Set(availableItems.map((item) => item.id));
   const seen = new Set();
   const normalized = Array.isArray(ids)
-    ? ids.filter((id) => {
+    ? ids.map((id) => RETIRED_MENU_BAR_ITEM_IDS[id] ?? id)
+      .filter((id) => {
         if (id === MENU_BAR_NONE_ID) return true;
         if (!allowed.has(id) || seen.has(id)) return false;
         seen.add(id);

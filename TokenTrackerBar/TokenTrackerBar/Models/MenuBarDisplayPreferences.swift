@@ -28,8 +28,9 @@ enum MenuBarDisplayMetric: String, CaseIterable {
     case grokOndemand
     case copilotPremium
     case copilotChat
-    case antigravityClaudeWeekly
-    case antigravityClaude5h
+    // Personal fork: Antigravity's Claude/GPT limits (`antigravityClaudeWeekly`,
+    // `antigravityClaude5h`) are no longer published — only the Gemini quota is.
+    // Saved ids for them are migrated in `normalize` (fork-antigravity-quota.js).
     case antigravityGeminiWeekly
     case antigravityGemini5h
     case zcodeGlm52
@@ -75,8 +76,6 @@ enum MenuBarDisplayMetric: String, CaseIterable {
         case .grokOndemand: return "Gk OD"
         case .copilotPremium: return "Co Prem"
         case .copilotChat: return "Co Chat"
-        case .antigravityClaudeWeekly: return "Ag Cl 7d"
-        case .antigravityClaude5h: return "Ag Cl 5h"
         case .antigravityGeminiWeekly: return "Ag Gm 7d"
         case .antigravityGemini5h: return "Ag Gm 5h"
         case .zcodeGlm52: return "ZC Pri"
@@ -122,8 +121,6 @@ enum MenuBarDisplayMetric: String, CaseIterable {
         case .grokOndemand: return "Grok Build On-demand Limit"
         case .copilotPremium: return "Copilot Premium Limit"
         case .copilotChat: return "Copilot Chat Limit"
-        case .antigravityClaudeWeekly: return "Antigravity Claude 7d Limit"
-        case .antigravityClaude5h: return "Antigravity Claude 5h Limit"
         case .antigravityGeminiWeekly: return "Antigravity Gemini 7d Limit"
         case .antigravityGemini5h: return "Antigravity Gemini 5h Limit"
         case .zcodeGlm52: return "ZCode Primary Limit"
@@ -153,7 +150,7 @@ enum MenuBarDisplayMetric: String, CaseIterable {
              .kiroMonth, .kiroBonus,
              .grokMonth, .grokOndemand,
              .copilotPremium, .copilotChat,
-             .antigravityClaudeWeekly, .antigravityClaude5h, .antigravityGeminiWeekly, .antigravityGemini5h,
+             .antigravityGeminiWeekly, .antigravityGemini5h,
              .zcodeGlm52, .zcodeGlm5Turbo,
              .opencodeGo5h, .opencodeGoWeekly, .opencodeGoMonthly,
              .commandCode5h, .commandCodeWeekly,
@@ -178,7 +175,7 @@ enum MenuBarDisplayMetric: String, CaseIterable {
         case .kiroMonth, .kiroBonus: return "kiro"
         case .grokMonth, .grokOndemand: return "grok"
         case .copilotPremium, .copilotChat: return "copilot"
-        case .antigravityClaudeWeekly, .antigravityClaude5h, .antigravityGeminiWeekly, .antigravityGemini5h: return "antigravity"
+        case .antigravityGeminiWeekly, .antigravityGemini5h: return "antigravity"
         case .zcodeGlm52, .zcodeGlm5Turbo: return "zcode"
         case .opencodeGo5h, .opencodeGoWeekly, .opencodeGoMonthly: return "opencodeGo"
         case .commandCode5h, .commandCodeWeekly: return "commandCode"
@@ -246,10 +243,8 @@ private extension UsageLimitsResponse {
         case .grokOndemand: return grok?.secondaryWindow != nil
         case .copilotPremium: return copilot?.primaryWindow != nil
         case .copilotChat: return copilot?.secondaryWindow != nil
-        case .antigravityClaudeWeekly: return antigravity.primaryWindow != nil
-        case .antigravityClaude5h: return antigravity.secondaryWindow != nil
-        case .antigravityGeminiWeekly: return antigravity.tertiaryWindow != nil
-        case .antigravityGemini5h: return antigravity.quaternaryWindow != nil
+        case .antigravityGeminiWeekly: return antigravity.geminiWeeklyWindow != nil
+        case .antigravityGemini5h: return antigravity.geminiFiveHourWindow != nil
         case .zcodeGlm52: return zcode?.primaryWindow != nil
         case .zcodeGlm5Turbo: return zcode?.secondaryWindow != nil
         case .opencodeGo5h: return opencodeGo?.primaryWindow != nil
@@ -376,7 +371,6 @@ enum MenuBarDisplayPreferences {
                  .kiroMonth, .kiroBonus,
                  .grokMonth, .grokOndemand,
                  .copilotPremium, .copilotChat,
-                 .antigravityClaudeWeekly, .antigravityClaude5h,
                  .antigravityGeminiWeekly, .antigravityGemini5h,
                  .zcodeGlm52, .zcodeGlm5Turbo,
                  .opencodeGo5h, .opencodeGoWeekly, .opencodeGoMonthly,
@@ -388,13 +382,22 @@ enum MenuBarDisplayPreferences {
         }
     }
 
+    /// Personal fork: Antigravity's Claude/GPT limits were retired in favour of
+    /// the Gemini ones. A slot saved for a Claude limit keeps showing the
+    /// Antigravity limit of the same period instead of silently falling back to
+    /// a default metric. Mirrors RETIRED_MENU_BAR_ITEM_IDS in the dashboard.
+    private static let retiredMetricIDs: [String: String] = [
+        "antigravityClaudeWeekly": MenuBarDisplayMetric.antigravityGeminiWeekly.rawValue,
+        "antigravityClaude5h": MenuBarDisplayMetric.antigravityGemini5h.rawValue,
+    ]
+
     static func normalize(_ ids: [String]) -> [String] {
         normalize(ids, allowedIDs: Set(MenuBarDisplayMetric.allCases.map(\.rawValue)))
     }
 
     static func normalize(_ ids: [String], allowedIDs: Set<String>) -> [String] {
         var seen = Set<String>()
-        var normalized = ids.compactMap { raw -> String? in
+        var normalized = ids.map { retiredMetricIDs[$0] ?? $0 }.compactMap { raw -> String? in
             // "none" is always a legal slot value and may appear in BOTH
             // slots (a user hiding everything), so it is exempt from the
             // allowed-set filter and from de-duplication.

@@ -47,24 +47,33 @@ final class WidgetSnapshotTests: XCTestCase {
     }
 
     // MARK: - Antigravity widget limit projection
+    //
+    // Personal fork: Antigravity shows only the Gemini quota. The personal
+    // server marks its row with quota_scope "gemini" and carries the Gemini
+    // windows in primary (weekly) / secondary (5h); an unmarked row still has
+    // upstream's layout, where they sit in tertiary / quaternary beside the
+    // plan's Claude/GPT add-on pool.
 
     func testAntigravityWidgetEmitsNothingWhenUnconfigured() {
         let limits = makeAntigravityLimits(
             configured: false,
-            quaternary: GenericLimitWindow(usedPercent: 45, resetAt: "2026-11-27T17:00:00Z")
+            quotaScope: "gemini",
+            secondary: GenericLimitWindow(usedPercent: 45, resetAt: "2026-11-27T17:00:00Z")
         )
-        XCTAssertEqual(limits.widgetLimitProviders(now: fixedNow, parseReset: parseISO), [])
+        XCTAssertEqual(limits.widgetLimitProviders(parseReset: parseISO), [])
     }
 
-    func testAntigravityWidgetShowsOnlyGemini5hAnd7dWhenClaudeIsIdle() {
+    func testAntigravityWidgetEmitsGemini5hAbove7dFromThePersonalServerRow() {
         let limits = makeAntigravityLimits(
-            primary: GenericLimitWindow(usedPercent: 0),
-            secondary: GenericLimitWindow(usedPercent: 0),
-            tertiary: GenericLimitWindow(usedPercent: 16, resetAt: "2026-12-03T23:49:38Z"),
-            quaternary: GenericLimitWindow(usedPercent: 45, resetAt: "2026-11-27T16:41:32Z")
+            quotaScope: "gemini",
+            primary: GenericLimitWindow(usedPercent: 16, resetAt: "2026-12-03T23:49:38Z"),
+            secondary: GenericLimitWindow(usedPercent: 45, resetAt: "2026-11-27T16:41:32Z"),
+            // Leftovers of the add-on pool must not be read on a marked row.
+            tertiary: GenericLimitWindow(usedPercent: 90),
+            quaternary: GenericLimitWindow(usedPercent: 95)
         )
 
-        let rows = limits.widgetLimitProviders(now: fixedNow, parseReset: parseISO)
+        let rows = limits.widgetLimitProviders(parseReset: parseISO)
 
         XCTAssertEqual(rows.map(\.label), [
             "Antigravity · Gemini 5h",
@@ -77,122 +86,71 @@ final class WidgetSnapshotTests: XCTestCase {
         XCTAssertEqual(rows[1].resetsAt, parseISO("2026-12-03T23:49:38Z"))
     }
 
-    func testAntigravityWidgetPrefersUsedGeminiOverZeroClaudeEvenWithFallbackResetTime() {
+    func testAntigravityWidgetReadsAnUnmarkedUpstreamRowFromItsGeminiSlotsOnly() {
         let limits = makeAntigravityLimits(
-            primary: GenericLimitWindow(usedPercent: 0, resetAt: "2026-12-03T00:00:00Z"),
-            secondary: GenericLimitWindow(usedPercent: 0, resetAt: "2026-11-27T20:00:00Z"),
-            tertiary: GenericLimitWindow(usedPercent: 20, resetAt: "2026-12-03T00:00:00Z"),
-            quaternary: GenericLimitWindow(usedPercent: 0, resetAt: "2026-11-27T20:00:00Z")
-        )
-
-        let rows = limits.widgetLimitProviders(now: fixedNow, parseReset: parseISO)
-
-        XCTAssertEqual(rows.map(\.label), [
-            "Antigravity · Gemini 5h",
-            "Antigravity · Gemini 7d",
-        ])
-        XCTAssertEqual(rows[0].fraction, 0.0, accuracy: 0.0001)
-        XCTAssertEqual(rows[1].fraction, 0.20, accuracy: 0.0001)
-    }
-
-    func testAntigravityWidgetShowsOnlyClaude5hAnd7dWhenGeminiIsIdle() {
-        let limits = makeAntigravityLimits(
+            // The Claude/GPT pool in upstream's primary/secondary slots.
             primary: GenericLimitWindow(usedPercent: 32, resetAt: "2026-12-03T00:00:00Z"),
             secondary: GenericLimitWindow(usedPercent: 55, resetAt: "2026-11-27T19:00:00Z"),
-            tertiary: GenericLimitWindow(usedPercent: 0),
-            quaternary: GenericLimitWindow(usedPercent: 0)
-        )
-
-        let rows = limits.widgetLimitProviders(now: fixedNow, parseReset: parseISO)
-
-        XCTAssertEqual(rows.map(\.label), [
-            "Antigravity · Claude 5h",
-            "Antigravity · Claude 7d",
-        ])
-        XCTAssertEqual(rows[0].fraction, 0.55, accuracy: 0.0001)
-        XCTAssertEqual(rows[1].fraction, 0.32, accuracy: 0.0001)
-    }
-
-    func testAntigravityWidgetOrdersHotterFamilyFirstWhenBothFamiliesAreUsed() {
-        let geminiHotter = makeAntigravityLimits(
-            primary: GenericLimitWindow(usedPercent: 25),
-            secondary: GenericLimitWindow(usedPercent: 10),
-            tertiary: GenericLimitWindow(usedPercent: 40),
-            quaternary: GenericLimitWindow(usedPercent: 75)
-        )
-        XCTAssertEqual(
-            geminiHotter.widgetLimitProviders(now: fixedNow, parseReset: parseISO).map(\.label),
-            [
-                "Antigravity · Gemini 5h",
-                "Antigravity · Gemini 7d",
-                "Antigravity · Claude 5h",
-                "Antigravity · Claude 7d",
-            ]
-        )
-
-        let claudeHotterOrTied = makeAntigravityLimits(
-            primary: GenericLimitWindow(usedPercent: 40),
-            secondary: GenericLimitWindow(usedPercent: 10),
-            tertiary: GenericLimitWindow(usedPercent: 40),
-            quaternary: GenericLimitWindow(usedPercent: 20)
-        )
-        XCTAssertEqual(
-            claudeHotterOrTied.widgetLimitProviders(now: fixedNow, parseReset: parseISO).map(\.label),
-            [
-                "Antigravity · Claude 5h",
-                "Antigravity · Claude 7d",
-                "Antigravity · Gemini 5h",
-                "Antigravity · Gemini 7d",
-            ]
-        )
-    }
-
-    func testAntigravityWidgetUsesActiveFutureResetTieBreakerWhenBothFamiliesAreAtZero() {
-        let limits = makeAntigravityLimits(
-            primary: GenericLimitWindow(usedPercent: 0),
-            secondary: GenericLimitWindow(usedPercent: 0),
-            tertiary: GenericLimitWindow(usedPercent: 0, resetAt: "2026-12-03T23:49:38Z"),
-            quaternary: GenericLimitWindow(usedPercent: 0, resetAt: "2026-11-27T17:00:00Z")
-        )
-
-        let rows = limits.widgetLimitProviders(now: fixedNow, parseReset: parseISO)
-
-        XCTAssertEqual(rows.map(\.label), [
-            "Antigravity · Gemini 5h",
-            "Antigravity · Gemini 7d",
-        ])
-    }
-
-    func testAntigravityWidgetFallsBackToAllWindowsWhenBothFamiliesAreIdle() {
-        let limits = makeAntigravityLimits(
-            primary: GenericLimitWindow(usedPercent: 0),
-            secondary: GenericLimitWindow(usedPercent: 0),
-            tertiary: GenericLimitWindow(usedPercent: 0, resetAt: "2026-11-20T00:00:00Z"), // expired
-            quaternary: GenericLimitWindow(usedPercent: 0)
-        )
-
-        let rows = limits.widgetLimitProviders(now: fixedNow, parseReset: parseISO)
-
-        XCTAssertEqual(rows.map(\.label), [
-            "Antigravity · Claude 5h",
-            "Antigravity · Claude 7d",
-            "Antigravity · Gemini 5h",
-            "Antigravity · Gemini 7d",
-        ])
-    }
-
-    func testAntigravityWidgetHandlesSingleFamilyPayload() {
-        let geminiOnlyPayload = makeAntigravityLimits(
             tertiary: GenericLimitWindow(usedPercent: 12),
             quaternary: GenericLimitWindow(usedPercent: 34)
         )
-        XCTAssertEqual(
-            geminiOnlyPayload.widgetLimitProviders(now: fixedNow, parseReset: parseISO).map(\.label),
-            [
-                "Antigravity · Gemini 5h",
-                "Antigravity · Gemini 7d",
-            ]
+
+        let rows = limits.widgetLimitProviders(parseReset: parseISO)
+
+        XCTAssertEqual(rows.map(\.label), [
+            "Antigravity · Gemini 5h",
+            "Antigravity · Gemini 7d",
+        ])
+        XCTAssertEqual(rows[0].fraction, 0.34, accuracy: 0.0001)
+        XCTAssertEqual(rows[1].fraction, 0.12, accuracy: 0.0001)
+    }
+
+    func testAntigravityWidgetOmitsAMissingGeminiWindow() {
+        let weeklyOnly = makeAntigravityLimits(
+            quotaScope: "gemini",
+            primary: GenericLimitWindow(usedPercent: 20)
         )
+        XCTAssertEqual(weeklyOnly.widgetLimitProviders(parseReset: parseISO).map(\.label), ["Antigravity · Gemini 7d"])
+
+        // The row the server sends while the IDE is closed and no Gemini quota was reported.
+        let unavailable = makeAntigravityLimits(quotaScope: "gemini", error: "Antigravity did not report Gemini quota.")
+        XCTAssertEqual(unavailable.widgetLimitProviders(parseReset: parseISO), [])
+    }
+
+    func testAntigravityLimitsDecodeTheQuotaScopeMarkerAndBothWindowLayouts() throws {
+        let decoder = JSONDecoder()
+
+        let personal = try decoder.decode(AntigravityLimits.self, from: Data("""
+        {
+          "configured": true,
+          "error": null,
+          "account_plan": "Pro",
+          "quota_scope": "gemini",
+          "primary_window": { "used_percent": 19, "reset_at": "2027-01-03T02:14:27.000Z" },
+          "secondary_window": { "used_percent": 42, "reset_at": "2026-12-27T16:19:56.000Z" }
+        }
+        """.utf8))
+        XCTAssertEqual(personal.quotaScope, "gemini")
+        XCTAssertEqual(personal.geminiWeeklyWindow?.usedPercent, 19)
+        XCTAssertEqual(personal.geminiFiveHourWindow?.usedPercent, 42)
+
+        let upstream = try decoder.decode(AntigravityLimits.self, from: Data("""
+        {
+          "configured": true,
+          "error": null,
+          "primary_window": { "used_percent": 42, "reset_at": null },
+          "secondary_window": { "used_percent": 18, "reset_at": null },
+          "tertiary_window": { "used_percent": 60, "reset_at": "2027-01-03T02:14:27.000Z" },
+          "quaternary_window": { "used_percent": 10, "reset_at": "2026-12-27T16:19:56.000Z" }
+        }
+        """.utf8))
+        XCTAssertNil(upstream.quotaScope)
+        XCTAssertEqual(upstream.geminiWeeklyWindow?.usedPercent, 60)
+        XCTAssertEqual(upstream.geminiFiveHourWindow?.usedPercent, 10)
+
+        let hidden = try decoder.decode(AntigravityLimits.self, from: Data(#"{"configured": false}"#.utf8))
+        XCTAssertFalse(hidden.configured)
+        XCTAssertNil(hidden.geminiWeeklyWindow)
     }
 
     // MARK: - Limits display mode (used vs remaining)
@@ -416,8 +374,12 @@ final class WidgetSnapshotTests: XCTestCase {
         return formatter.date(from: raw)
     }
 
+    /// `quotaScope` defaults to nil, i.e. upstream's unmarked layout; pass
+    /// "gemini" for a row published by the personal server.
     private func makeAntigravityLimits(
         configured: Bool = true,
+        quotaScope: String? = nil,
+        error: String? = nil,
         primary: GenericLimitWindow? = nil,
         secondary: GenericLimitWindow? = nil,
         tertiary: GenericLimitWindow? = nil,
@@ -425,14 +387,15 @@ final class WidgetSnapshotTests: XCTestCase {
     ) -> AntigravityLimits {
         AntigravityLimits(
             configured: configured,
-            error: nil,
+            error: error,
             planLabel: "Google AI Pro",
             accountEmail: nil,
             accountPlan: "Google AI Pro",
             primaryWindow: primary,
             secondaryWindow: secondary,
             tertiaryWindow: tertiary,
-            quaternaryWindow: quaternary
+            quaternaryWindow: quaternary,
+            quotaScope: quotaScope
         )
     }
 

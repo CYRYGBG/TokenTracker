@@ -515,12 +515,14 @@ function collectPetLimitRows(limits) {
     }
   }
   addGeneric("copilot", limits.copilot, [["Premium", limits.copilot?.primary_window], ["Chat", limits.copilot?.secondary_window]]);
-  addGeneric("antigravity", limits.antigravity, [
-    ["Claude weekly", limits.antigravity?.primary_window],
-    ["Claude 5h", limits.antigravity?.secondary_window],
-    ["Gemini weekly", limits.antigravity?.tertiary_window],
-    ["Gemini 5h", limits.antigravity?.quaternary_window],
-  ]);
+  // Personal fork: Antigravity shows only the Gemini quota. The personal server
+  // marks its rows with quota_scope "gemini" (Gemini in primary/secondary); an
+  // unmarked row still has upstream's layout (Gemini in tertiary/quaternary).
+  const antigravity = limits.antigravity;
+  const antigravityGemini = antigravity?.quota_scope === "gemini"
+    ? [["Gemini weekly", antigravity?.primary_window], ["Gemini 5h", antigravity?.secondary_window]]
+    : [["Gemini weekly", antigravity?.tertiary_window], ["Gemini 5h", antigravity?.quaternary_window]];
+  addGeneric("antigravity", antigravity, antigravityGemini);
   addGeneric("zcode", limits.zcode, zcodeQuipWindows(limits.zcode));
   addGeneric("opencodeGo", limits.opencodeGo, [["5h", limits.opencodeGo?.primary_window], ["Weekly", limits.opencodeGo?.secondary_window], ["Month", limits.opencodeGo?.tertiary_window]]);
   addGeneric("qoder", limits.qoder, [["Credits", limits.qoder?.primary_window], ["Ultimate Free Calls", limits.qoder?.secondary_window]]);

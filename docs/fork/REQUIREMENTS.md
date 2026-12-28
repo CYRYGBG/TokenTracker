@@ -164,3 +164,11 @@
 - 【默认】手动 Key 是独占通道：保存后只用手动 Key 读额度，不再使用 ZCode 自存 Key；Key 无效时给出可操作的报错，不静默回退到别的凭证。
 - 【待核实】ZCode 3.x 遗留在 `config.json` 里的明文 Key 何时失效没有保证；失效前卡片显示正常，失效后卡片进入报错态并直接显示 Key 输入框。
 
+## 15. Antigravity 额度只显示 Gemini（2026-12-27 用户确认）
+
+- 【已确认，2026-12-27】Antigravity 的额度在所有界面（macOS 原生面板、菜单栏指标、灵动岛、网页仪表盘与 Windows 应用、桌面额度小组件）**只显示 Gemini 模型的额度**（5 小时与 7 天两个窗口）。套餐附带、不常用的 Claude/GPT（"3p"）额度不显示，任何界面都不得把它当作 Antigravity 额度展示。
+- 【默认】读取路径不变（仍待决定的"Antigravity 额度读取路径"见 STATUS 2026-12-06 条目）：IDE 在运行时优先读 IDE 自己的本机服务，远端 OAuth 摘要只作回退。引擎内部与磁盘缓存沿用上游的槽位布局（3p 在前两槽、Gemini 在后两槽），只在 `getUsageLimits` 汇总处转换一次（`src/lib/fork-antigravity-quota.js`）：Gemini 周/5 小时窗口进 `primary_window` / `secondary_window`，并给发布的行打上 `quota_scope: "gemini"`。客户端按这个标记读窗口；没有标记的行按上游布局读后两槽，所以哪一代服务端的应答都不会把 Claude 的百分比贴到 Gemini 标签上。
+- 【默认】没有 Gemini 窗口时不画任何条形。IDE 未运行时远端摘要只带回 Claude/GPT 组，此时网页端显示"Antigravity did not report Gemini quota…"，macOS 原生面板不显示 Antigravity 段（与其它报错厂商的处理一致）；磁盘缓存里 1.5.20–1.5.23 留下的 Claude-only 记录同样不显示。
+- 【默认】菜单栏指标与桌面额度小组件里，原先选了 Antigravity Claude 7d / 5h 的位置改为同时段的 Gemini 指标；这两个指标不再提供。
+- 【承重】IDE 本机读取必须在**不注入替代请求函数**的条件下工作。2026-12-18 的上游对齐（`346714f1`）带走了 `node:http` / `node:https` 的导入而保留了使用它们的代码，此后既有用例全部注入 `requestFn`，所以 1.5.20–1.5.23 每次刷新都退到远端摘要而测试全绿。回归用例对着真实回环 HTTP 服务跑，不注入 `requestFn`。
+
