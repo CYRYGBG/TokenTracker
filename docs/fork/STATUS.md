@@ -3,7 +3,7 @@
 > 每次任务结束时更新。区分"设计完成 / 代码完成 / 测试通过 / 平台构建通过 / 真实网盘与双机实测通过"。
 
 **更新时间**：2026-12-28（personal-v1.5.24 已发布：Antigravity 额度只显示 Gemini，见下一条目）
-**当前阶段**：**personal-v1.5.24 已发布**（latest，tag/源码 `a11f377c`）。出货线 = `codex/personal-release-20261027`，标签之后只有文档、证据与构建辅助脚本提交。本机 Mac 仍是 1.5.22（2026-12-27 19:09 以干净环境重启，采集与 WebDAV 已恢复），等用户在应用内更新；Windows 同样由用户在应用内更新。1.5.20 / 1.4.17 的草稿 release 与标签保持原样。
+**当前阶段**：**personal-v1.5.24 已发布**（latest，tag/源码 `a11f377c`）。出货线 = `codex/personal-release-20261027`，标签之后只有文档、证据与构建辅助脚本提交。本机 Mac 已于 2026-12-28 12:46 经用户明确授权覆盖安装为 1.5.24（正常退出 → 先删旧包再干净替换 → 干净环境启动；采集与队列节奏立即恢复，WebDAV 无失败记录）；Windows 由用户在应用内更新。1.5.20 / 1.4.17 的草稿 release 与标签保持原样。
 
 ## 本轮：personal-v1.5.24 — Antigravity 额度只显示 Gemini + 修复本地读取失效（2026-12-28，Mac 侧）
 
@@ -27,6 +27,7 @@
   - **Windows 打包（Wine，打包内 `node.exe`）**：fork 用例 8 文件全过，新增 `fork-antigravity-quota` 20/20；打包内服务（隔离 HOME/USERPROFILE、:17898，serverVersion 1.5.24）同步失败重演通过。`verify-windows-package` 393 输入一致、2970 文件、sourceSha = 发布提交。**Windows 实机仍未验收。**
   - DMG `hdiutil verify` VALID、`codesign --verify --deep --strict` 0、包内 `src` 188 个 `.js`（新增 fork-antigravity-quota.js）与工作区逐字节一致、`fork-artifacts.cjs` version 1.5.24 mac/win 双 true。
 - **构建环境**：`npm ci`（Windows EmbeddedServer）与 nuget restore 的代理路径先后失稳；nuget 对 api.nuget.org **直连可用**，publish 在去掉代理变量后一次通过。其余沿用 1.5.23 的交叉构建步骤（官方 SDK `~/dotnet-official-8/dotnet`、ISCC via CrossOver `tt-inno10`、烟测瓶 `tt-smoke64`）。
+- **本机覆盖安装（2026-12-28 用户明确授权）**：正常退出 1.5.22（AppleScript quit，两进程退出、端口释放）→ 从逐字节核验过的 DMG 安装。第一遍用 `ditto` 直接覆盖 **坏了签名封条**（旧版残留的 dashboard 资源文件留在包里，codesign 报 "file added / sealed resource is missing or invalid"）——改为先删旧包再干净替换，签名验证通过。以干净环境（`open`，launchd 环境）启动：serverVersion 1.5.24、服务进程无 NODE_OPTIONS（12-27 停摆的成因在结构上排除）。采集立即恢复：queue.jsonl 12:44 → 12:47 → 12:52 → 12:58 按应用自己的 5 分钟节奏推进；WebDAV 无失败记录（最后一次导出 12:42，本地）。Antigravity 卡片在更新后显示"未报告 Gemini 额度"提示而非 Claude 条——这是正确行为：IDE 当天重启过（新 pid 43447、新端口 51428），且本机此刻对所有 Google 端点（oauth2 / cloudcode-pa）都连不通（代理与直连皆 000），IDE 自己报 HTTP 500 "failed to get load code assist response"。网络恢复后应用下一轮轮询即显示 Gemini 条。钥匙串拒绝标记只含 "Doubao Safe Storage"，与本轮无关。
 - **未验证 / 已知残留**：Windows 实机（安装、托盘、应用内更新、桌面额度小组件里旧 Claude 选位的迁移到真机第一次轮询）；菜单栏/灵动岛的像素外观（离屏渲染覆盖面板本体；状态栏文字渲染代码路径未变）；退役的 `antigravity_claude_*` copy 键与 `Cl 5h/Cl 7d` 的 WidgetStrings 本地化词条仍留在 copy.csv / WidgetStrings.swift 里（未引用；删除会牵动 6 个 locale 文件与 `3a7e8fd3` 的上游历史，收益为零，保留）。
 ## 本轮：personal-v1.5.23 — 同步子进程整轮失败可见 + 双平台发布（2026-12-27，Mac 侧）
 
