@@ -24,6 +24,39 @@ final class DashboardWindowController: NSObject, NSWindowDelegate, WKNavigationD
     /// theme before the page has loaded and can report it.
     private static let chromeThemeKey = "DashboardChromeTheme"
 
+    /// Posted by `contentReadyScript` once React has painted into `#root`.
+    private static let contentReadyMessage = "dashboardContentReady"
+
+    /// `didFinish` waits for the load event, which any slow remote image (an
+    /// avatar, a badge) can hold back long after the dashboard is usable.
+    private static let contentReadyScript = """
+    (function(){
+      var root = document.getElementById('root');
+      if (!root) return;
+      function report() {
+        if (!root.textContent.trim() || !root.getBoundingClientRect().height) return false;
+        window.webkit.messageHandlers.\(contentReadyMessage).postMessage(true);
+        return true;
+      }
+      if (report()) return;
+      var observer = new MutationObserver(function(){ if (report()) observer.disconnect(); });
+      observer.observe(root, { childList: true, subtree: true, characterData: true });
+    })();
+    """
+
+    /// Disable text selection and leave top spacing for the transparent titlebar.
+    private static let nativeChromeStyleScript = """
+    (function(){
+      document.documentElement.classList.add('native-app');
+      var s = document.createElement('style');
+      s.textContent = '* { -webkit-user-select: none !important; } ' +
+        'input, textarea { -webkit-user-select: text !important; } ' +
+        '.native-app header { padding-top: 36px !important; } ' +
+        '::-webkit-scrollbar { display: none !important; }';
+      document.head.appendChild(s);
+    })();
+    """
+
     private var window: NSWindow?
     /// True when `theme === "system"`: leave the window `appearance` nil to follow the system; otherwise pin light/dark.
     private var chromeFollowsSystem = false
@@ -108,6 +141,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate, WKNavigationD
         }
 
         contentController.add(self, name: "nativeBridge")
+        contentController.add(self, name: Self.contentReadyMessage)
         // Earliest paint: transparent root so NSVisualEffectView is visible (index.html also sets native-app via nativeBridge).
         let transparencyBootstrap = """
         (function(){
@@ -126,6 +160,13 @@ final class DashboardWindowController: NSObject, NSWindowDelegate, WKNavigationD
             forMainFrameOnly: true
         )
         contentController.addUserScript(bootstrapScript)
+        // Applied when the DOM is ready rather than from `didFinish`: the page
+        // is now revealed as soon as React paints, which can precede the load event.
+        for source in [Self.nativeChromeStyleScript, Self.contentReadyScript] {
+            contentController.addUserScript(
+                WKUserScript(source: source, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+            )
+        }
         let webConfig = WKWebViewConfiguration()
         webConfig.userContentController = contentController
         webConfig.processPool = Self.sharedProcessPool
@@ -541,6 +582,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate, WKNavigationD
             webView.uiDelegate = nil
             webView.configuration.userContentController.removeScriptMessageHandler(forName: "nativeOAuth")
             webView.configuration.userContentController.removeScriptMessageHandler(forName: "nativeBridge")
+            webView.configuration.userContentController.removeScriptMessageHandler(forName: Self.contentReadyMessage)
             webView.removeFromSuperview()
         }
         if NativeQAProfile.current == nil { NativeBridge.shared.webView = nil }
@@ -607,6 +649,13 @@ final class DashboardWindowController: NSObject, NSWindowDelegate, WKNavigationD
     }
 
     private func handleScriptMessage(name: String, body: Any, sourceURL: URL?, mainFrame: Bool, sender: WKWebView?) {
+        if name == Self.contentReadyMessage {
+            // Only the local dashboard's main frame in our own WebView may
+            // dismiss the loading overlay, and all this message can do is that.
+            guard mainFrame, let sourceURL, isLocalDashboardURL(sourceURL), let sender, sender === webView else { return }
+            revealDashboard(sender)
+            return
+        }
         if name == "nativeBridge", let message = body as? [String: Any],
            ["saveLocalUsageExport"].contains(message["type"] as? String ?? ""), let sender {
             let expected = NativeQAProfile.current?.baseURL ?? URL(string: Constants.serverBaseURL)!
@@ -787,20 +836,15 @@ final class DashboardWindowController: NSObject, NSWindowDelegate, WKNavigationD
         if oauthInFlight && completedNativeOAuth {
             completeNativeOAuth()
         }
-        // Disable text selection and leave top spacing for the transparent titlebar.
-        let css = """
-            * { -webkit-user-select: none !important; } \
-            input, textarea { -webkit-user-select: text !important; } \
-            .native-app header { padding-top: 36px !important; } \
-            ::-webkit-scrollbar { display: none !important; }
-            """
-        let escapedCSS = css
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "'", with: "\\'")
-            .replacingOccurrences(of: "\n", with: " ")
-        let js = "document.documentElement.classList.add('native-app');var s=document.createElement('style');s.textContent='\(escapedCSS)';document.head.appendChild(s);"
-        webView.evaluateJavaScript(js)
+        // The load event can fire before React paints, so `contentReadyMessage`
+        // normally reveals the page. This only covers one that never reports.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self, weak webView] in
+            guard let self, let webView, webView === self.webView, self.loadingOverlay != nil else { return }
+            self.revealDashboard(webView)
+        }
+    }
 
+    private func revealDashboard(_ webView: WKWebView) {
         // Wait for next animation frame so the page has actually painted before dismissing overlay.
         // The rAF promise alone can hang forever when the window is occluded
         // (fullscreen app on another Space, minimization): macOS throttles
