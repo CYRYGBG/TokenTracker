@@ -130,7 +130,10 @@ const CLAUDE_DEDUP_VERSION = 1;
 // #1014: unchanged ZCode databases need one rescan for providerId legacy rows.
 const ZCODE_USAGE_VERSION = 1;
 // Refresh Antigravity without invalidating unrelated session rows.
-const ANTIGRAVITY_SESSION_VERSION = 2;
+// Version 3 pairs with rollout's Antigravity extractor revision 4: generations a
+// fork or /btw side question inherited from its parent are no longer billed to
+// the child, so existing Antigravity session rows need one rescan to retract it.
+const ANTIGRAVITY_SESSION_VERSION = 3;
 const TIMED_SOURCES = new Set(["codex", "claude", "zcode", "dsh"]);
 const EDIT_TOOLS = new Set([
   "apply_patch",
