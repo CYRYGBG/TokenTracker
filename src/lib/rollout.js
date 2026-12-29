@@ -24440,7 +24440,8 @@ async function parseAntigravityFile({
     };
   }
   const sqliteCursor = initialUsageSource === "sqlite";
-  const hasSqliteMetadata = Boolean(stepMap?.size || database?.generations.size) || hasNativeSteps;
+  const hasSqliteMetadata =
+    Boolean(stepMap?.size || database?.generations.size || database?.inheritedSteps?.size) || hasNativeSteps;
   const resumed =
     canResume &&
     (cachedTokens > 0 || cachedModel !== null) &&
