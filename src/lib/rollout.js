@@ -10962,14 +10962,12 @@ async function parseKimiIncremental({ wireFiles, cursors, queuePath, onProgress,
     const startOffset = stat.size < prevSize || inodeChanged ? 0 : prevSize;
     if (stat.size <= startOffset) continue;
 
-    let stream;
-    try {
-      stream = fssync.createReadStream(filePath, { encoding: "utf8", start: startOffset });
-    } catch { continue; }
-    const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
-
-    for await (const line of rl) {
-      if (!line || !line.trim()) continue;
+    // Resume after what was actually consumed: claudeLines leaves a half-written
+    // last record for the next sync.
+    let offset = startOffset;
+    for await (const { line, end } of claudeLines(filePath, startOffset, stat.size)) {
+      offset = end;
+      if (!line.trim()) continue;
       let entry;
       try { entry = JSON.parse(line); } catch { continue; }
 
@@ -11026,9 +11024,7 @@ async function parseKimiIncremental({ wireFiles, cursors, queuePath, onProgress,
       }
     }
 
-    let postStat = stat;
-    try { postStat = fssync.statSync(filePath); } catch {}
-    fileOffsets[filePath] = { size: postStat.size, mtimeMs: postStat.mtimeMs, ino: postStat.ino };
+    fileOffsets[filePath] = { size: offset, mtimeMs: stat.mtimeMs, ino: stat.ino };
   }
 
   // Cap seenIds to last 10k to bound cursor state size
@@ -11156,14 +11152,12 @@ async function parseKimiCodeIncremental({ wireFiles, cursors, queuePath, onProgr
     let fileModel = (typeof prevEntry.model === "string" && prevEntry.model) || fallbackModel;
     if (stat.size <= startOffset) continue;
 
-    let stream;
-    try {
-      stream = fssync.createReadStream(filePath, { encoding: "utf8", start: startOffset });
-    } catch { continue; }
-    const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
-
-    for await (const line of rl) {
-      if (!line || !line.trim()) continue;
+    // Resume after what was actually consumed: claudeLines leaves a half-written
+    // last record for the next sync.
+    let offset = startOffset;
+    for await (const { line, end } of claudeLines(filePath, startOffset, stat.size)) {
+      offset = end;
+      if (!line.trim()) continue;
       let entry;
       try { entry = JSON.parse(line); } catch { continue; }
 
@@ -11261,9 +11255,7 @@ async function parseKimiCodeIncremental({ wireFiles, cursors, queuePath, onProgr
       }
     }
 
-    let postStat = stat;
-    try { postStat = fssync.statSync(filePath); } catch {}
-    fileOffsets[filePath] = { size: postStat.size, mtimeMs: postStat.mtimeMs, ino: postStat.ino, model: fileModel };
+    fileOffsets[filePath] = { size: offset, mtimeMs: stat.mtimeMs, ino: stat.ino, model: fileModel };
   }
 
   const seenArr = Array.from(seenIds);
