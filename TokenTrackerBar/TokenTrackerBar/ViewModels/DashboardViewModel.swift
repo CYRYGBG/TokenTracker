@@ -218,13 +218,18 @@ class DashboardViewModel: ObservableObject {
         pendingUsagePublications.removeAll()
 
         serverOnline = await APIClient.shared.checkServerHealth()
-        guard serverOnline else {
+        guard serverOnline, !isUiRefreshPaused else {
             pendingUsagePublications.enqueue(
                 pendingAtLoadStart.sources,
                 summaries: pendingAtLoadStart.summaries
             )
+            if isUiRefreshPaused {
+                needsFullRefreshOnPopoverOpen = true
+            }
             isLoading = false
-            await finishDataLoad()
+            if !isUiRefreshPaused {
+                await finishDataLoad()
+            }
             return
         }
 
@@ -929,14 +934,21 @@ class DashboardViewModel: ObservableObject {
         hiddenRefreshInFlight = false
         guard pendingFullRefreshAfterHiddenRefresh else { return }
         pendingFullRefreshAfterHiddenRefresh = false
-        guard isPopoverVisible else { return }
+        guard isPopoverVisible, !isUiRefreshPaused else {
+            if isUiRefreshPaused { needsFullRefreshOnPopoverOpen = true }
+            return
+        }
         await loadAll()
     }
 
-    func catchUpAfterWakeOrSessionActive(now: Date = Date()) async {
+    /// Returns false when a sync-only pass is in flight and the catch-up was
+    /// deferred to run (if the Mac is still active) once that pass finishes —
+    /// the caller must not count a deferred request as a completed attempt.
+    @discardableResult
+    func catchUpAfterWakeOrSessionActive(now: Date = Date()) async -> Bool {
         if syncOnlyInFlight {
             pendingActiveCatchUpAfterSyncOnly = true
-            return
+            return false
         }
         let shouldSync = BackgroundRefreshPolicy.shouldRunCatchUpSync(
             now: now,
@@ -956,6 +968,7 @@ class DashboardViewModel: ObservableObject {
         } else {
             await refreshHiddenData(menuBarSummaries: summaries)
         }
+        return true
     }
 
     func refreshForPopoverOpen(

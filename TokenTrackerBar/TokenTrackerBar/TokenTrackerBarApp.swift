@@ -455,8 +455,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             defer { if !Task.isCancelled { self.wakeCatchUpTask = nil } }
             await self.serverManager.ensureServerRunning()
             guard !Task.isCancelled, self.backgroundRefreshSuspension.mode == .active else { return }
-            await self.viewModel.catchUpAfterWakeOrSessionActive(now: now)
-            if !Task.isCancelled { self.lastWakeCatchUpAttemptAt = now }
+            let ranCatchUp = await self.viewModel.catchUpAfterWakeOrSessionActive(now: now)
+            if ranCatchUp, !Task.isCancelled { self.lastWakeCatchUpAttemptAt = now }
         }
     }
 
