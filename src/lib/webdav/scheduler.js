@@ -532,6 +532,24 @@ function createWebdavScheduler({ trackerDir, loadPassword, getConfig, machineIdP
       // to every automatic trigger.
       state.last_attempt_at = new Date().toISOString();
       await persistState(state);
+      // This cycle's requests leave through the process-global dispatcher. Keep
+      // it on the proxy the system advertises now: serve decides its proxy once
+      // at start, and a process that began before the proxy existed otherwise
+      // stayed direct for its whole lifetime (see syncProxyDispatcher). A test
+      // that injects fetchImpl does not use that dispatcher, so it is left alone.
+      if (!fetchImpl) {
+        try {
+          const proxyEnv = require("../proxy-env");
+          // A process that never decided on a proxy at start (tests, library
+          // use) has nothing to keep in sync: no file read, no `scutil` child.
+          if (proxyEnv.isProxyDispatcherOwned()) {
+            await proxyEnv.syncProxyDispatcher({
+              env: process.env,
+              proxyConfig: proxyEnv.readPersistedProxyConfig({ configPath: path.join(trackerDir, "config.json") }),
+            });
+          }
+        } catch { /* proxy bookkeeping must never fail a sync */ }
+      }
       const machineId = await machineIdProvider();
       const password = await loadPassword({ username: normalized.username, trackerDir, url:normalized.url });
       const result = await runSyncCycle({

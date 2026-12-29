@@ -196,9 +196,13 @@ function PaceMarker({ paceX, paceOver }) {
   );
 }
 
-function LimitBar({ label, pct, reset, mode = LIMIT_DISPLAY_MODES.USED, pacePercent = null, paceOver = false, title = null, segments = null }) {
-  const rawUsed = Math.max(0, Math.min(100, Number(pct) || 0));
-  const displayPct = mode === LIMIT_DISPLAY_MODES.REMAINING ? 100 - rawUsed : rawUsed;
+function LimitBar({ label, pct, reset, mode = LIMIT_DISPLAY_MODES.USED, pacePercent = null, paceOver = false, title = null, segments = null, unavailable = false }) {
+  // No reading available for a window the account has (its last one expired
+  // while live reads fail): an empty track and a dash in both display modes —
+  // the same convention as the menu bar — never a bare "0%" or a full-looking
+  // "100% remaining", which would each be a fabricated measurement.
+  const rawUsed = unavailable ? 0 : Math.max(0, Math.min(100, Number(pct) || 0));
+  const displayPct = unavailable ? 0 : (mode === LIMIT_DISPLAY_MODES.REMAINING ? 100 - rawUsed : rawUsed);
   const fillColor = barColor(displayPct, mode);
   const rounded = Math.round(displayPct);
   // Sub-1% still matters (e.g. team pool); keep bar/text from collapsing to 0%.
@@ -222,7 +226,7 @@ function LimitBar({ label, pct, reset, mode = LIMIT_DISPLAY_MODES.USED, pacePerc
       >
         {label}
       </span>
-      {segments ? (
+      {segments && !unavailable ? (
         <div data-limit-segments="" className="relative flex min-w-0 flex-1 h-1.5 overflow-hidden" style={{ gap: "min(2px, 1%)" }}>
           {segments.map((segment, index) => (
             <div
@@ -248,10 +252,13 @@ function LimitBar({ label, pct, reset, mode = LIMIT_DISPLAY_MODES.USED, pacePerc
           {paceX != null && <PaceMarker paceX={paceX} paceOver={paceOver} />}
         </div>
       )}
-      <span className="text-xs sm:text-sm tabular-nums text-oai-gray-600 dark:text-oai-gray-300 w-11 text-right shrink-0 whitespace-nowrap">
-        {labelPct}%
+      <span
+        data-limit-unavailable={unavailable ? "" : undefined}
+        className="text-xs sm:text-sm tabular-nums text-oai-gray-600 dark:text-oai-gray-300 w-11 text-right shrink-0 whitespace-nowrap"
+      >
+        {unavailable ? "—" : `${labelPct}%`}
       </span>
-      {reset && (
+      {reset && !unavailable && (
         <span className="text-xs tabular-nums text-oai-gray-400 dark:text-oai-gray-500 w-8 text-right shrink-0">{reset}</span>
       )}
     </div>
@@ -326,6 +333,13 @@ function LimitDetail({ rows, mode, now = Date.now() }) {
   return (
     <div className="mt-1 flex flex-col gap-1">
       {rows.map(({ spec, pace, mode: rowMode = mode }) => {
+        if (spec.unavailable) {
+          return (
+            <div key={spec.key} className="text-[11px] leading-snug text-oai-gray-600 dark:text-oai-gray-300">
+              {spec.label ?? copy(spec.labelKey)}: — · {copy("limits.provenance.stale")}
+            </div>
+          );
+        }
         const exact = formatExactReset(resetToMs(readWindowReset(spec.window, spec.resetField)));
         return (
           <div key={spec.key} className="text-[11px] leading-snug text-oai-gray-600 dark:text-oai-gray-300">
@@ -607,7 +621,7 @@ function LimitWindowSection({ rows, mode, extra = null, expanded = false }) {
         // in remaining mode the fill is what's left, and the shares stay in
         // the legend because they are points of the amount used.
         const hasShareSegments = expanded && spec.productPool && Array.isArray(spec.segments) && spec.segments.length !== 0;
-        const shareSegments = hasShareSegments ? spec.segments : null;
+        const shareSegments = hasShareSegments && !spec.unavailable ? spec.segments : null;
         const barSegments = shareSegments && rowMode !== LIMIT_DISPLAY_MODES.REMAINING ? shareSegments : null;
         return (
           <React.Fragment key={spec.key}>
@@ -617,9 +631,10 @@ function LimitWindowSection({ rows, mode, extra = null, expanded = false }) {
               reset={formatReset(readWindowReset(spec.window, spec.resetField))}
               mode={rowMode}
               segments={barSegments}
-              pacePercent={pace.pacePercent}
-              paceOver={pace.paceOver}
-              title={buildWindowHoverDetail(spec, pace, rowMode)}
+              pacePercent={spec.unavailable ? null : pace.pacePercent}
+              paceOver={spec.unavailable ? false : pace.paceOver}
+              unavailable={Boolean(spec.unavailable)}
+              title={spec.unavailable ? copy("limits.provenance.stale") : buildWindowHoverDetail(spec, pace, rowMode)}
             />
             {shareSegments ? (
               <>
@@ -1018,12 +1033,13 @@ export function LimitProfileWindows({ provider, data, mode }) {
   const windows = provider === "trae-cn"
     ? [{ key: "credits", labelKey: "limits.label.qoder_credits", window: data.primary_window, showCreditDetail: true, creditPrecision: 2 }]
     : PROVIDER_LIMIT_SPECS[provider].windows(data);
-  const rows = windows.filter(s => s.window).map(s => ({ spec: s, mode, pace: paceForSpec(s, mode, now) }));
+  const rows = windows.filter(s => s.window || s.unavailable).map(s => ({ spec: s, mode, pace: paceForSpec(s, mode, now) }));
   return (
     <div className="flex flex-col gap-1.5">
       <LimitWindowSection rows={rows} mode={mode} />
       <div className="flex flex-wrap gap-x-5 gap-y-1 text-xs tabular-nums text-oai-gray-500 dark:text-oai-gray-400">
         {rows.map(({ spec }) => {
+          if (spec.unavailable) return null;
           const reset = formatExactReset(resetToMs(readWindowReset(spec.window, spec.resetField)));
           const quota = spec.showCreditDetail && buildQuotaDetail(spec.window, spec.creditPrecision);
           if (!reset && !quota) return null;
@@ -1042,7 +1058,7 @@ function renderConfiguredProvider(id, data, title, mode, expanded, onToggle, bad
   // Every window, including a segmented pool, follows the selected display mode.
   const rows = spec
     .windows(data)
-    .filter((s) => s.window)
+    .filter((s) => s.window || s.unavailable)
     .map((s) => ({ spec: s, mode, pace: paceForSpec(s, mode, now) }));
   const extra = renderProviderExtra(spec.extra, data);
   return (

@@ -256,6 +256,17 @@ enum Strings {
     static var limitsStaleAccessibility: String {
         t("Data is stale", "数据已过期", "資料已過期", "データが古くなっています", "데이터가 오래되었습니다", "Données obsolètes")
     }
+    /// Tooltip for a quota row held with a dash: its window rolled over after the
+    /// last successful reading, so the old percentage is gone and no live one
+    /// has arrived yet (the block also carries the stale badge).
+    static var limitWindowExpired: String {
+        t("Window reset since the last reading · waiting for a live reading",
+          "此窗口在上次读取后已重置 · 等待实时数据",
+          "此視窗在上次讀取後已重置 · 等待即時資料",
+          "前回の取得より後にリセットされました · ライブデータを待機中",
+          "마지막 조회 이후 초기화됨 · 실시간 데이터 대기 중",
+          "Fenêtre réinitialisée depuis la dernière lecture · en attente d'une lecture en direct")
+    }
     /// When a rate-limited panel will next attempt a refresh, e.g. "Retrying 7/7 11:11".
     /// Shown beneath the updated line while a 429 cool-down is pending.
     static func limitsRetryingAt(_ date: Date) -> String {

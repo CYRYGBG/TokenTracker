@@ -381,8 +381,8 @@ struct UsageLimitsView: View {
                 ForEach(specs) { spec in
                     // The per-product split is detail: it shows only while this
                     // provider is clicked open; otherwise the bar is the whole pool.
-                    let showSegments = explainingProvider == id && !spec.segments.isEmpty
-                    limitRow(label: spec.label, pct: spec.pct, reset: spec.resetText, toolName: toolName, windowSeconds: spec.windowSeconds, resetDate: spec.resetDate, segments: spec.segments, showSegments: showSegments, creditsDetail: spec.creditsDetail)
+                    let showSegments = explainingProvider == id && !spec.segments.isEmpty && !spec.unavailable
+                    limitRow(label: spec.label, pct: spec.pct, reset: spec.resetText, toolName: toolName, windowSeconds: spec.windowSeconds, resetDate: spec.resetDate, segments: spec.segments, showSegments: showSegments, creditsDetail: spec.creditsDetail, unavailable: spec.unavailable)
                     if showSegments {
                         segmentLegend(
                             spec.segments,
@@ -487,13 +487,36 @@ struct UsageLimitsView: View {
     }
 
     private func codexSpecs(_ c: CodexLimits) -> [LimitWindowSpec] {
-        var s: [LimitWindowSpec] = []
-        if let w = c.primaryWindow { s.append(makeSpec("5h", Double(w.usedPercent), windowSeconds: w.limitWindowSeconds.map(Double.init), epoch: w.resetAt)) }
-        if let w = c.secondaryWindow { s.append(makeSpec("7d", Double(w.usedPercent), windowSeconds: w.limitWindowSeconds.map(Double.init), epoch: w.resetAt)) }
-        if let w = c.creditWindow { s.append(makeSpec(Strings.codexCreditsLabel, w.usedPercent, epoch: w.resetAt)) }
-        if let w = c.sparkPrimaryWindow { s.append(makeSpec("Spark 5h", Double(w.usedPercent), windowSeconds: w.limitWindowSeconds.map(Double.init), epoch: w.resetAt)) }
-        if let w = c.sparkSecondaryWindow { s.append(makeSpec("Spark 7d", Double(w.usedPercent), windowSeconds: w.limitWindowSeconds.map(Double.init), epoch: w.resetAt)) }
-        return s
+        // One row per window this account is known to have. The 5h window
+        // outlives its own reset long before the weekly one does: while the live
+        // read keeps failing, the server serves yesterday's reading with the
+        // expired 5h window dropped, and the row used to vanish with it — which
+        // read as "the plan has no 5h quota" or "the app lost it". Hold such a
+        // row with a dash (the convention for "no reading available", as in the
+        // menu bar); the block's stale badge says why.
+        let expired = Set(c.expiredWindows ?? [])
+        func slot(_ key: String, _ label: String, _ window: CodexWindow?) -> LimitWindowSpec? {
+            if let w = window {
+                return makeSpec(label, Double(w.usedPercent), windowSeconds: w.limitWindowSeconds.map(Double.init), epoch: w.resetAt)
+            }
+            return expired.contains(key) ? unavailableSpec(label) : nil
+        }
+        var s: [LimitWindowSpec?] = []
+        s.append(slot("primary_window", "5h", c.primaryWindow))
+        s.append(slot("secondary_window", "7d", c.secondaryWindow))
+        if let w = c.creditWindow {
+            s.append(makeSpec(Strings.codexCreditsLabel, w.usedPercent, epoch: w.resetAt))
+        } else if expired.contains("credit_window") {
+            s.append(unavailableSpec(Strings.codexCreditsLabel))
+        }
+        s.append(slot("spark_primary_window", "Spark 5h", c.sparkPrimaryWindow))
+        s.append(slot("spark_secondary_window", "Spark 7d", c.sparkSecondaryWindow))
+        return s.compactMap { $0 }
+    }
+
+    /// A window the account has but that has no usable reading right now.
+    private func unavailableSpec(_ label: String) -> LimitWindowSpec {
+        LimitWindowSpec(label: label, pct: 0, windowSeconds: nil, resetDate: nil, resetText: nil, unavailable: true)
     }
 
     private func codexResetBankViewData(_ resetCredits: CodexLimits.ResetCredits?) -> (rows: [CodexResetRowSpec], statusText: String?) {
@@ -768,14 +791,17 @@ struct UsageLimitsView: View {
         resetDate: Date? = nil,
         segments: [LimitSegment] = [],
         showSegments: Bool = false,
-        creditsDetail: String? = nil
+        creditsDetail: String? = nil,
+        unavailable: Bool = false
     ) -> some View {
-        let rawClamped = min(max(pct, 0), 100)
+        let rawClamped = unavailable ? 0 : min(max(pct, 0), 100)
         let usedFraction = rawClamped / 100.0
         // The headline follows the selected mode. Product slices are points of
         // the amount used, so they stack only in used mode.
         let remainingMode = settings.displayMode == .remaining
-        let displayValue = remainingMode ? (100 - rawClamped) : rawClamped
+        // "No reading" is no reading in either mode: an empty track, never a
+        // full-looking "100% remaining".
+        let displayValue = unavailable ? 0 : (remainingMode ? (100 - rawClamped) : rawClamped)
 
         // Unified threshold fill (green → amber → red), based on actual usage so
         // the color reads the same in used and remaining modes.
@@ -786,7 +812,7 @@ struct UsageLimitsView: View {
         // trusted window length; monthly / billing-cycle windows show no mark.
         var pacePercent: Double?
         var paceOver = false
-        if let windowSeconds, windowSeconds > 0, let resetDate {
+        if !unavailable, let windowSeconds, windowSeconds > 0, let resetDate {
             let pace = LimitPace.compute(
                 usedFraction: usedFraction,
                 windowSeconds: windowSeconds,
@@ -797,13 +823,17 @@ struct UsageLimitsView: View {
             paceOver = pace.paceOver
         }
 
-        let accessibilityLabel = Strings.limitAccessibility(
-            toolName: toolName,
-            label: label,
-            percent: Int(displayValue.rounded()),
-            reset: reset,
-            modeSuffix: remainingMode ? Strings.limitSuffixRemaining : Strings.limitSuffixUsed
-        )
+        // A dash row reads "no reading" to VoiceOver too; it must not be
+        // announced as "0%".
+        let accessibilityLabel = unavailable
+            ? "\(toolName) \(label): \(Strings.limitsStaleAccessibility)"
+            : Strings.limitAccessibility(
+                toolName: toolName,
+                label: label,
+                percent: Int(displayValue.rounded()),
+                reset: reset,
+                modeSuffix: remainingMode ? Strings.limitSuffixRemaining : Strings.limitSuffixUsed
+            )
 
         return HStack(spacing: Self.rowColumnSpacing) {
             rowLabel(label)
@@ -813,17 +843,17 @@ struct UsageLimitsView: View {
                 fillColor: fillColor,
                 pacePercent: pacePercent,
                 paceOver: paceOver,
-                segments: (showSegments && !remainingMode) ? segments.map(\.pct) : []
+                segments: (showSegments && !remainingMode && !unavailable) ? segments.map(\.pct) : []
             )
             .animation(reduceMotion ? .none : .easeOut(duration: 0.5), value: displayValue)
 
-            Text(displayPercentLabel(displayValue))
+            Text(unavailable ? "—" : displayPercentLabel(displayValue))
                 .font(.system(.caption, design: .monospaced))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .frame(width: Self.percentColumnWidth, alignment: .trailing)
 
-            if let reset {
+            if !unavailable, let reset {
                 Text(reset)
                     .font(.system(.caption2, design: .default))
                     .monospacedDigit()
@@ -841,7 +871,7 @@ struct UsageLimitsView: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel([accessibilityLabel, creditsDetail].compactMap { $0 }.joined(separator: ", "))
-        .help(creditsDetail ?? "")
+        .help(unavailable ? Strings.limitWindowExpired : (creditsDetail ?? ""))
     }
 
     /// Dot + name + share for each slice of a segmented bar, aligned under the
@@ -1533,6 +1563,10 @@ private struct LimitWindowSpec: Identifiable {
     /// used/remaining; the stack is drawn only while the mode is used.
     var productPool: Bool = false
     var creditsDetail: String? = nil
+    /// The account has this window but no usable reading: its last one expired
+    /// and no live one arrived. `pct` is 0 only so the struct stays total —
+    /// nothing may read it as a measurement.
+    var unavailable: Bool = false
 }
 
 /// One slice of a pooled window, e.g. a Grok product's points of the weekly cap.
@@ -1639,6 +1673,11 @@ private struct LimitsExplainContent: View {
     /// Live pace numbers + current-rate projection for one window, via the shared
     /// `LimitPace.compute` (same source of truth the bar uses).
     private func line(for spec: LimitWindowSpec) -> String {
+        // Dash row: label and the fact that its reading is gone — no percentage,
+        // no pace, no reset instant (there is nothing to project from).
+        if spec.unavailable {
+            return "\(spec.label): — · \(Strings.limitWindowExpired)"
+        }
         let usedFraction = min(max(spec.pct, 0), 100) / 100.0
         let used = Int((usedFraction * 100).rounded())
         let pace = pace(for: spec)

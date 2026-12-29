@@ -128,6 +128,9 @@ function clearCacheFile(cachePath) {
  *                     normalizer already threw on windowless payloads).
  *   dirOverride       option name overriding the tracker dir
  *                     ("trackerDir", opencode-go).
+ *   reportExpiredWindows  add `expired_windows: [key…]` to a read whose cached
+ *                     window was present but dropped by its reset gate
+ *                     (codex). Omitted when nothing was dropped; never written.
  */
 function createLimitsCache(options) {
   const {
@@ -149,6 +152,7 @@ function createLimitsCache(options) {
     identityRequired = false,
     writeGuard = null,
     dirOverride = null,
+    reportExpiredWindows = false,
   } = options;
 
   // Fields whose content can keep a snapshot usable even when no windowKey
@@ -260,9 +264,11 @@ function createLimitsCache(options) {
     const windows = {};
     let hasSurvivor = false;
     let hasDatedSurvivor = false;
+    const expiredWindows = [];
     for (const windowKey of windowKeys) {
       const window = raw?.[windowKey];
       const usable = isWindowUsable(window, { cachedAtMs, nowMs });
+      if (window && !usable) expiredWindows.push(windowKey);
       if (sparseWindowKeys.includes(windowKey)) {
         if (usable) {
           windows[windowKey] = window;
@@ -305,6 +311,14 @@ function createLimitsCache(options) {
       normalized[field] = readField(field, kind, raw, { nowMs, cachedAtMs, isWindowUsable });
     }
     Object.assign(normalized, windows);
+    // A cached window whose reset passed is dropped (see isWindowUsable), but
+    // "this account has a 5h window and its reading is gone" is different from
+    // "this account has no 5h window": name what was dropped so a client can
+    // hold the row with a dash instead of letting it vanish. Only set when
+    // non-empty, so every other provider's payload is byte-for-byte as before.
+    if (reportExpiredWindows && expiredWindows.length > 0) {
+      normalized.expired_windows = expiredWindows;
+    }
     if (cachedFlag) normalized.cached = true;
 
     const effectiveStale = staleOverride ?? stale;

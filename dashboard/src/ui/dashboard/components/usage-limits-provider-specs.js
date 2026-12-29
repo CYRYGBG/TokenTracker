@@ -37,12 +37,19 @@ export const PROVIDER_LIMIT_SPECS = {
   codex: {
     extra: "codex_meta",
     windows(data) {
+      // `expired_windows` names windows the last successful reading had whose
+      // reset has passed while the live read keeps failing. The server drops
+      // their values (the old percentage would mislead), but this account does
+      // have a 5h window — hold the row with a dash instead of letting it
+      // vanish next to the still-valid weekly bar.
+      const expired = new Set(Array.isArray(data?.expired_windows) ? data.expired_windows : []);
+      const held = (windowKey) => (expired.has(windowKey) ? { unavailable: true } : {});
       return [
-        { key: "5h", labelKey: "limits.label.codex_5h", window: data.primary_window, windowSecondsField: "limit_window_seconds" },
-        { key: "7d", labelKey: "limits.label.codex_7d", window: data.secondary_window, windowSecondsField: "limit_window_seconds" },
-        { key: "credits", labelKey: "limits.label.codex_credits", window: data.credit_window },
-        { key: "spark-5h", labelKey: "limits.label.codex_spark_5h", window: data.spark_primary_window, windowSecondsField: "limit_window_seconds" },
-        { key: "spark-7d", labelKey: "limits.label.codex_spark_7d", window: data.spark_secondary_window, windowSecondsField: "limit_window_seconds" },
+        { key: "5h", labelKey: "limits.label.codex_5h", window: data.primary_window, windowSecondsField: "limit_window_seconds", ...held("primary_window") },
+        { key: "7d", labelKey: "limits.label.codex_7d", window: data.secondary_window, windowSecondsField: "limit_window_seconds", ...held("secondary_window") },
+        { key: "credits", labelKey: "limits.label.codex_credits", window: data.credit_window, ...held("credit_window") },
+        { key: "spark-5h", labelKey: "limits.label.codex_spark_5h", window: data.spark_primary_window, windowSecondsField: "limit_window_seconds", ...held("spark_primary_window") },
+        { key: "spark-7d", labelKey: "limits.label.codex_spark_7d", window: data.spark_secondary_window, windowSecondsField: "limit_window_seconds", ...held("spark_secondary_window") },
       ];
     },
   },

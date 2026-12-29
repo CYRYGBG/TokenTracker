@@ -245,3 +245,41 @@ it("keeps the named custom service visible through a gateway outage until it is 
   rerender(panel({ configured: false }));
   expect(screen.queryByText(/Team gateway/)).not.toBeInTheDocument();
 });
+
+it("holds a Codex window that expired while live reads fail with a dash, in both display modes", () => {
+  setCopyLocale(EN_LOCALE);
+  // Yesterday's reading served after the live read failed: the 5h window has
+  // rolled over (dropped by the server, named in `expired_windows`), the weekly
+  // one is still valid. Dropping the row read as "no 5h quota on this plan".
+  const base = {
+    configured: true,
+    error: null,
+    plan_label: "Plus",
+    stale: true,
+    secondary_window: { used_percent: 16, limit_window_seconds: 604800, reset_at: "2027-01-04T00:00:00.000Z" },
+    provenance: { source: "disk-cache", confidence: "observed", stale: true, captured_at: "2026-12-28T07:32:13.853Z" },
+  };
+  for (const displayMode of ["used", "remaining"]) {
+    const panel = (codex) => <UsageLimitsPanel codex={codex} order={["codex"]} displayMode={displayMode} />;
+    const { container, rerender, unmount } = render(panel({ ...base, expired_windows: ["primary_window"] }));
+    expect(screen.getByText("Codex Plus")).toBeInTheDocument();
+    expect(screen.getByText("Stale")).toBeInTheDocument();
+    expect(screen.getByText("5h")).toBeInTheDocument();
+
+    const held = container.querySelectorAll("[data-limit-unavailable]");
+    expect(held).toHaveLength(1);
+    expect(held[0]).toHaveTextContent("—");
+    expect(held[0]).not.toHaveTextContent("%");
+    // The still-valid weekly bar is untouched; no percentage is invented for the 5h one.
+    expect(screen.getByText(displayMode === "remaining" ? "84%" : "16%")).toBeInTheDocument();
+    expect(screen.queryByText("0%")).not.toBeInTheDocument();
+    expect(screen.queryByText("100%")).not.toBeInTheDocument();
+
+    // Without the marker (a plan that never reported a 5h window) there is no 5h
+    // row at all — and no dash.
+    rerender(panel(base));
+    expect(screen.queryByText("5h")).not.toBeInTheDocument();
+    expect(container.querySelectorAll("[data-limit-unavailable]")).toHaveLength(0);
+    unmount();
+  }
+});

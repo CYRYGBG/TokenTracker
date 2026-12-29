@@ -83,6 +83,10 @@ type CodexUsageLimits = {
   readonly spark_primary_window?: CodexLimitWindow | null;
   readonly spark_secondary_window?: CodexLimitWindow | null;
   readonly reset_credits?: CodexResetCredits | null;
+  /** Windows the last successful reading had whose reset has since passed while
+   * live reads fail (served with `stale: true`). Values are dropped by the
+   * server; the rows are held with a dash. */
+  readonly expired_windows?: readonly string[] | null;
 };
 
 interface UsageLimitsData {

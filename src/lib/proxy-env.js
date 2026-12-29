@@ -203,6 +203,11 @@ function relaunchWithProxyEnvIfNeeded({
 // global symbol and does not recycle the previous agent, so we keep our own
 // handle and close() it after a successful replacement.
 let ownedDispatcher = null;
+// Proxy URL the installed dispatcher tunnels through. `null` means the process
+// sends direct, `undefined` that nothing was applied in this process yet (the
+// library was required without going through bin/tracker.js, as tests do) — only
+// a process that owns its dispatcher lets syncProxyDispatcher keep it current.
+let ownedProxyUrl;
 let lastManualApplyError = null;
 
 function getLastProxyApplyError() {
@@ -211,8 +216,18 @@ function getLastProxyApplyError() {
 
 function resetProxyApplyStateForTests() {
   ownedDispatcher = null;
+  ownedProxyUrl = undefined;
   lastManualApplyError = null;
   resetSystemProxyCacheForTests();
+}
+
+function getAppliedProxyUrl() {
+  return ownedProxyUrl ?? null;
+}
+
+/** True once applyUndiciProxyIfNeeded has decided this process's dispatcher. */
+function isProxyDispatcherOwned() {
+  return ownedProxyUrl !== undefined;
 }
 
 function closeDispatcherQuietly(dispatcher) {
@@ -427,6 +442,7 @@ function applyUndiciProxyIfNeeded({
     if (typeof parts.setter !== "function") return null;
     installDirectAgent(parts);
     lastManualApplyError = null;
+    ownedProxyUrl = null;
     return null;
   }
 
@@ -441,6 +457,7 @@ function applyUndiciProxyIfNeeded({
   if (!proxyUrl) {
     if (ownedDispatcher) installDirectAgent(parts);
     lastManualApplyError = null;
+    ownedProxyUrl = null;
     return null;
   }
 
@@ -468,10 +485,79 @@ function applyUndiciProxyIfNeeded({
   }
 
   lastManualApplyError = null;
+  ownedProxyUrl = proxyUrl;
   return { ok: true, proxyUrl };
 }
 
+/**
+ * Keep a long-lived process on the proxy the system currently advertises.
+ *
+ * applyUndiciProxyIfNeeded decides once, when bin/tracker.js starts. The serve
+ * process then lives for days, and "system" is not a fixed setting: the proxy
+ * app may start after us (login-item race), the user may switch it between TUN
+ * and system-proxy mode, or the active network service may carry no proxy at
+ * all. A process that started before the proxy existed kept connecting direct
+ * for as long as it lived — on a network where chatgpt.com is reset direct,
+ * that silently froze the Codex quota at its last successful reading.
+ *
+ * Only the system source can move under a running process, so only system mode
+ * is synced. Manual and "off" are applied when they are saved; proxy env vars
+ * are fixed at launch. Must not run before applyUndiciProxyIfNeeded has owned
+ * the dispatcher: swapping the global dispatcher under code that never opted in
+ * (library consumers, tests) would be a surprise, not a repair.
+ *
+ * @returns {{checked: boolean, changed: boolean, source?: string|null, from?: string|null, to?: string|null, proxyUrl?: string|null, ok?: boolean}}
+ */
+function syncProxyDispatcher({
+  env = process.env,
+  proxyConfig,
+  platform = process.platform,
+  commandRunner = cp.spawnSync,
+  warn,
+  setGlobalDispatcher,
+  ProxyAgent,
+  Agent,
+} = {}) {
+  if (ownedProxyUrl === undefined) return { checked: false, changed: false };
+  const normalized = normalizeProxyConfig(proxyConfig);
+  // A saved manual proxy that no longer validates stays fail-closed (see
+  // applyUndiciProxyIfNeeded); never slide it onto the system proxy.
+  if (isDeclaredManual(proxyConfig) && normalized.mode !== "manual") {
+    return { checked: false, changed: false, source: "blocked" };
+  }
+  if (normalized.mode !== "system") return { checked: false, changed: false, source: normalized.mode };
+  if (pickProxyUrl(env)) return { checked: false, changed: false, source: "env" };
+
+  // Always ask the system, never the settings page's 30 s probe cache: this
+  // runs once per quota round or sync cycle, and both directions matter — a
+  // proxy that appeared after a negative reading at start (the login-order
+  // race), and one that was just switched off or moved to another port.
+  invalidateSystemProxyCache();
+  const resolved = resolveEffectiveProxyUrl({ env, proxyConfig, platform, commandRunner });
+  const proxyUrl = resolved.proxyUrl || null;
+  if (proxyUrl === ownedProxyUrl) {
+    return { checked: true, changed: false, source: resolved.source, proxyUrl };
+  }
+
+  const from = ownedProxyUrl;
+  const applied = applyUndiciProxyIfNeeded({
+    env, setGlobalDispatcher, ProxyAgent, Agent, proxyConfig, warn, platform, commandRunner,
+  });
+  return {
+    checked: true,
+    changed: true,
+    from,
+    to: ownedProxyUrl ?? null,
+    source: resolved.source,
+    proxyUrl,
+    ok: applied?.ok !== false,
+  };
+}
+
 module.exports = {
+  getAppliedProxyUrl,
+  isProxyDispatcherOwned,
+  syncProxyDispatcher,
   hasProxyEnv,
   parseMacProxyOutput,
   pickProxyUrl,

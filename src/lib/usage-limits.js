@@ -3805,6 +3805,10 @@ const codexLimitsCache = createLimitsCache({
   },
   windowKeys: ["primary_window", "secondary_window", "credit_window", "spark_primary_window", "spark_secondary_window"],
   resetTimeMode: "unix-seconds",
+  // The 5h window outlives its own reset long before the 7-day cache does: when
+  // the live read keeps failing, the weekly bar survives and the 5h row used to
+  // disappear without a trace (personal-v1.5.25).
+  reportExpiredWindows: true,
 });
 
 function readCodexLimitsCache({ home, nowMs = Date.now(), maxAgeMs, identity } = {}) {
@@ -5991,6 +5995,33 @@ function currentUsageLimits(data, injectedNowMs) {
   };
 }
 
+// Re-align the process-global outbound dispatcher with the saved proxy
+// preference and, in system mode, the proxy the system advertises right now.
+// No-op unless this process already applied a proxy at start (bin/tracker.js),
+// so library consumers and tests that `require` this module never have their
+// dispatcher swapped or a `scutil` child spawned under them. The saved
+// preference decides the mode — never infer "system" from a missing argument,
+// which would override a manual proxy or "off" the user chose in Settings.
+async function syncOutboundProxy(options, env) {
+  const proxyEnv = require("./proxy-env");
+  const sync = options.proxySync === undefined ? proxyEnv.syncProxyDispatcher : options.proxySync;
+  if (typeof sync !== "function") return null;
+  // A process that never decided on a proxy at start has nothing to keep in
+  // sync — return before touching any file on disk.
+  if (sync === proxyEnv.syncProxyDispatcher && !proxyEnv.isProxyDispatcherOwned()) return null;
+  let proxyConfig = options.proxyConfig;
+  if (proxyConfig === undefined) {
+    proxyConfig = proxyEnv.readPersistedProxyConfig({
+      configPath: options.trackerDir ? path.join(options.trackerDir, "config.json") : undefined,
+    });
+  }
+  try {
+    return await sync({ env: env ?? process.env, proxyConfig });
+  } catch {
+    return null;
+  }
+}
+
 /** Return cached quota or share one in-flight fetch for the requested provider selection. */
 async function getUsageLimits(options = {}) {
   // Resolve current routing before any aggregate cache or in-flight selection.
@@ -6309,6 +6340,14 @@ async function getUsageLimits(options = {}) {
       qoderCnPreloadedPat: qoderAccount.pats.QODER_CN,
       qoderCnDiskCredentialsUnresolved: qoderAccount.unresolved?.QODER_CN === true,
     };
+  // This round is about to touch the network, so first make sure the process is
+  // still on the proxy the system advertises. bin/tracker.js decides the proxy
+  // once at start; a serve process that started before the proxy existed (proxy
+  // app still launching at login, or switched between TUN and system-proxy
+  // mode later) otherwise stayed direct for its whole lifetime, and on a
+  // network that resets chatgpt.com the Codex quota silently froze at its last
+  // reading (personal-v1.5.25). Bookkeeping only: never fail or slow a reading.
+  await syncOutboundProxy(options, env);
   const promise = fetchUsageLimitsUncached({
     ...options,
     env,

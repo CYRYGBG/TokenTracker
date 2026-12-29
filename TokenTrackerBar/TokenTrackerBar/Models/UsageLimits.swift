@@ -288,11 +288,19 @@ struct CodexLimits: Codable, Equatable {
     /// disk cache (`stale: true`) when the live wham read times out.
     let cachedAt: String?
     let stale: Bool?
+    /// Window keys the last successful reading had whose reset has since passed
+    /// (`primary_window` = the 5h window). The server drops their values — the
+    /// quota rolled over, so the old percentage would mislead — but an account
+    /// that does have a 5h window is not the same as one that does not: the
+    /// panel holds those rows with a dash instead of letting them vanish.
+    /// Absent on payloads from older servers and when nothing was dropped.
+    let expiredWindows: [String]?
 
     enum CodingKeys: String, CodingKey {
         case configured, error, stale
         case accountKey = "account_key"
         case planLabel = "plan_label"
+        case expiredWindows = "expired_windows"
         case primaryWindow = "primary_window"
         case secondaryWindow = "secondary_window"
         case creditWindow = "credit_window"
