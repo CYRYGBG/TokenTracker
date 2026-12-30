@@ -1,7 +1,7 @@
 {
-  "checkedAt": "2026-12-28T02:28:39.885Z",
-  "version": "1.5.24",
-  "upstream": "c2340f514fe784490645e7ba7b722e3abfa9e655",
+  "checkedAt": "2026-12-30T02:24:58.324Z",
+  "version": "1.5.25",
+  "upstream": "1a4962ab940b1b64eaed94badbab5867f1f9030b",
   "dashboard": "dashboard/dist",
   "embeddedServer": "TokenTrackerBar/EmbeddedServer",
   "architecture": "darwin-arm64",
@@ -10,7 +10,7 @@
   "comparisons": {
     "src": {
       "files": 190,
-      "sha256": "703ddf5deee2d96863848ac29364422d903ec75c555583e560af60abb0e42423",
+      "sha256": "45c690b9117ec26e37845b0d5c9e564db33075570f092ab048e095b78dfb2ca1",
       "matchesWorkspace": true
     },
     "bin": {
@@ -19,12 +19,12 @@
       "matchesWorkspace": true
     },
     "dashboard/dist": {
-      "files": 200,
-      "sha256": "5a06c37ce7e4869643f552b707231d22fb588bd29e4a2bfc5f1f8cffed198f0a",
+      "files": 198,
+      "sha256": "65f80c8e3e1844b8b6606ef2a2ff9f2d629aaa476b06c0889555e17a06a1b5dc",
       "matchesWorkspace": true
     },
     "package.json": {
-      "sha256": "48a06f295fa80bd103555d5809cd6a1d4a279c9d799711326d7e5ea6754d5439",
+      "sha256": "7b4aa0eb9419b48f250062738300505ddc36b66c9c8d2c76591568225390ec80",
       "matchesWorkspace": true
     },
     "package-lock.json": {
@@ -52,12 +52,12 @@
   },
   "installers": {
     "TokenTrackerPersonal-macOS-arm64.dmg": {
-      "bytes": 75147449,
-      "sha256": "3a11fd2bd45a280263b91573e4da71419f1a5c7efe5539f503bc830c55c1ad20"
+      "bytes": 75137202,
+      "sha256": "1cb9c4ad6d5228af9f3c71c2036722b88e6473ef5a3ab4aaa28c396eb9306772"
     },
     "TokenTrackerPersonal-Windows-x64-Setup.exe": {
-      "bytes": 381924856,
-      "sha256": "2594236f67441978e0d385e8520253b62c8d3af6fceeb4c9f51517f76b999443"
+      "bytes": 381935031,
+      "sha256": "586044ccc869af1354ffcdeb507a2fe1920203657a3b80c58f4634ae0732e331"
     }
   },
   "windowsRealMachineVerified": false
