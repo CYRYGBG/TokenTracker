@@ -8,11 +8,15 @@ const repoRoot = path.join(__dirname, "..");
 const read = (file) => fs.readFileSync(path.join(repoRoot, file), "utf8");
 const controller = read("TokenTrackerBar/TokenTrackerBar/Services/DashboardWindowController.swift");
 
-test("index.html images never hold back the load event", () => {
-  const images = read("dashboard/index.html").match(/<img\b[^>]*>/g) || [];
-  assert.ok(images.length > 0, "the directory badges should still be in the raw HTML");
-  const eager = images.filter((tag) => !/\bloading="lazy"/.test(tag));
-  assert.deepEqual(eager, []);
+test("index.html carries no remote images at all", () => {
+  const html = read("dashboard/index.html");
+  // The upstream SEO seed block (18 third-party directory badges, an og image
+  // and JSON-LD) was removed from the fork's runtime path entirely: the page
+  // the local app serves must not reference a single remote asset there.
+  assert.deepEqual(html.match(/<img\b[^>]*>/g) || [], []);
+  assert.equal(html.includes("aeo-seed-content"), false);
+  assert.equal(html.includes("application/ld+json"), false);
+  assert.match(html, /<div id="root"><\/div>/);
 });
 
 function runReadyScript(root) {

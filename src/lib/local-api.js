@@ -2215,6 +2215,19 @@ function createLocalApiHandler({ queuePath, serverVersion = null, trackerDataDir
       // pending, give the worker started here a moment to take over, so a
       // sync that recovered drops the notice on this very request.
       const healthBefore = await syncHealth.readLocalSyncHealth(trackerDataDir);
+      // The native app fires this every five minutes in every background tier,
+      // display-off included — on a machine without WebDAV it is the only
+      // regular reason this process touches the network, so it is also a proxy
+      // sync point (see syncProxyDispatcher). Strictly bookkeeping.
+      try {
+        const proxyEnv = require("./proxy-env");
+        if (proxyEnv.isProxyDispatcherOwned()) {
+          proxyEnv.syncProxyDispatcher({
+            env: process.env,
+            proxyConfig: proxyEnv.readPersistedProxyConfig({ configPath: path.join(path.dirname(qp), "config.json") }),
+          });
+        }
+      } catch { /* proxy bookkeeping must never fail a sync */ }
       runSyncCommand(
         {},
         {
