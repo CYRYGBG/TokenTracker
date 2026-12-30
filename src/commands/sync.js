@@ -114,6 +114,9 @@ const {
   parsePrimeAgentIncremental,
   resolveDeepaiCodeSessionFiles,
   parseDeepaiCodeIncremental,
+  resolveFreePiSessionFiles,
+  resolveFreePiInstalls,
+  parseFreePiIncremental,
   resolveMinimaxCodeSessionFiles,
   parseMinimaxCodeIncremental,
   resolveCraftSessionFiles,
@@ -392,6 +395,7 @@ const AUTO_SYNC_SOURCES = new Set([
   "dsh",
   "deepai",
   "every-code",
+  "free-pi",
   "gemini",
   "goose",
   "grok",
@@ -954,8 +958,13 @@ async function cmdSync(argv, context = {}) {
       (cursors.migrations ||= {})[CODEX_USAGE_LINEAGE_REPAIR_KEY] =
         new Date().toISOString();
     }
-    // One-time deep pass for lightweight refreshes so archive-era Codex history
-    // reaches fresh installs without waiting for a manual full sync.
+    // Fork archive backfill marker. Upstream d6895fe0 (#1336) made every
+    // background sync scan archived_sessions/ through a stat-cached inventory,
+    // which covers what this one-time deep pass used to do, so the sources
+    // below no longer gate on it. The key is still written once a complete
+    // archive pass has happened: installs that migrated on 1.4.x keep their
+    // marker, and a background run that could not read every archive does not
+    // finalize it.
     const codexArchiveBackfillDue = Boolean(
       isBackgroundLightweightSync &&
       sourceAllowed("codex") &&
@@ -993,26 +1002,20 @@ async function cmdSync(argv, context = {}) {
       });
       if (codexPaths.native) {
         sources.push({ source: "codex", sessionsDir: path.join(codexPaths.native, "sessions"), inventoryCacheKey: "codexDayInventoryCache" });
-        if (!isBackgroundLightweightSync || backgroundCodexUsageRepair || codexArchiveBackfillDue) {
-          sources.push({ source: "codex", sessionsDir: path.join(codexPaths.native, "archived_sessions"), deep: true });
-        }
+        sources.push({ source: "codex", sessionsDir: path.join(codexPaths.native, "archived_sessions"), deep: true, archiveInventoryCacheKey: "codexArchiveInventoryCache" });
       }
       if (codexPaths.wsl) {
         sources.push({ source: "codex", sessionsDir: path.join(codexPaths.wsl, "sessions"), inventoryCacheKey: "codexDayInventoryCache" });
-        if (!isBackgroundLightweightSync || backgroundCodexUsageRepair || codexArchiveBackfillDue) {
-          sources.push({ source: "codex", sessionsDir: path.join(codexPaths.wsl, "archived_sessions"), deep: true });
-        }
+        sources.push({ source: "codex", sessionsDir: path.join(codexPaths.wsl, "archived_sessions"), deep: true, archiveInventoryCacheKey: "codexArchiveInventoryCache" });
       }
       // Extra Codex roots (#657) from config.scanRoots.codex. Same populated-
       // root rule as requireAnyChild above so an empty shell dir is not walked;
-      // the day-inventory cache is keyed by day directory, so sharing it across
-      // roots is safe.
+      // the day-inventory and archive-inventory caches are keyed by directory
+      // path, so sharing them across roots is safe.
       for (const extraRoot of extraScanRootPaths(scanRoots.codex)) {
         if (!hasAnyScanChild(extraRoot, ["sessions", "archived_sessions"])) continue;
         sources.push({ source: "codex", sessionsDir: path.join(extraRoot, "sessions"), inventoryCacheKey: "codexDayInventoryCache" });
-        if (!isBackgroundLightweightSync || backgroundCodexUsageRepair || codexArchiveBackfillDue) {
-          sources.push({ source: "codex", sessionsDir: path.join(extraRoot, "archived_sessions"), deep: true });
-        }
+        sources.push({ source: "codex", sessionsDir: path.join(extraRoot, "archived_sessions"), deep: true, archiveInventoryCacheKey: "codexArchiveInventoryCache" });
       }
     }
     if (sourceAllowed("acode")) {
@@ -1030,13 +1033,12 @@ async function cmdSync(argv, context = {}) {
           sessionsDir: path.join(acodePaths.native, "sessions"),
           inventoryCacheKey: "acodeDayInventoryCache",
         });
-        if (!isBackgroundLightweightSync) {
-          sources.push({
-            source: "acode",
-            sessionsDir: path.join(acodePaths.native, "archived_sessions"),
-            deep: true,
-          });
-        }
+        sources.push({
+          source: "acode",
+          sessionsDir: path.join(acodePaths.native, "archived_sessions"),
+          deep: true,
+          archiveInventoryCacheKey: "acodeArchiveInventoryCache",
+        });
       }
       if (acodePaths.wsl) {
         sources.push({
@@ -1044,13 +1046,12 @@ async function cmdSync(argv, context = {}) {
           sessionsDir: path.join(acodePaths.wsl, "sessions"),
           inventoryCacheKey: "acodeDayInventoryCache",
         });
-        if (!isBackgroundLightweightSync) {
-          sources.push({
-            source: "acode",
-            sessionsDir: path.join(acodePaths.wsl, "archived_sessions"),
-            deep: true,
-          });
-        }
+        sources.push({
+          source: "acode",
+          sessionsDir: path.join(acodePaths.wsl, "archived_sessions"),
+          deep: true,
+          archiveInventoryCacheKey: "acodeArchiveInventoryCache",
+        });
       }
     }
     if (sourceAllowed("every-code")) {
@@ -1066,6 +1067,17 @@ async function cmdSync(argv, context = {}) {
         sources.push({ source: "every-code", sessionsDir: path.join(codePaths.wsl, "sessions") });
       }
     }
+
+    const codexColdSkipEnabled = opts.auto && sourceAllowed("codex");
+    const deferredCodexAuditSyncs = codexColdSkipEnabled
+      ? await cursorStore.readDeferredCodexAuditSyncs()
+      : 0;
+    const codexColdAuditDue = codexColdSkipEnabled
+      ? isCodexColdScanAuditDue(cursors, Date.now(), deferredCodexAuditSyncs)
+      : false;
+    const bypassArchiveInventoryCache = Boolean(
+      !opts.auto || isFullSourceScan || codexColdAuditDue || backgroundCodexUsageRepair,
+    );
 
     const rolloutFiles = [];
     const seenSessions = new Set();
@@ -1086,13 +1098,64 @@ async function cmdSync(argv, context = {}) {
       cursors[cursorKey] = inventoryCache;
       inventoryCaches.set(cursorKey, inventoryCache);
     }
-    const sourceFileGroups = await Promise.all(uniqueSources.map((entry) => (
-      entry.deep
-        ? listRolloutFilesDeep(entry.sessionsDir)
-        : listRolloutFiles(entry.sessionsDir, entry.inventoryCacheKey
+    const archiveInventoryCaches = new Map();
+    const archiveInventoryPreexisting = new Set();
+    const archiveInventoryCacheKeys = new Set(
+      uniqueSources.map((entry) => entry.archiveInventoryCacheKey).filter(Boolean),
+    );
+    for (const cursorKey of archiveInventoryCacheKeys) {
+      const hasExisting =
+        Object.prototype.hasOwnProperty.call(cursors, cursorKey) &&
+        cursors[cursorKey] !== undefined;
+      if (hasExisting) archiveInventoryPreexisting.add(cursorKey);
+      const archiveCache =
+        cursors[cursorKey] &&
+        typeof cursors[cursorKey] === "object" &&
+        !Array.isArray(cursors[cursorKey])
+          ? cursors[cursorKey]
+          : { version: 1, dirs: {} };
+      archiveInventoryCaches.set(cursorKey, archiveCache);
+    }
+    const archiveInventoryStats = new Map();
+    const sourceFileGroups = await Promise.all(uniqueSources.map((entry) => {
+      if (entry.deep) {
+        if (!entry.archiveInventoryCacheKey) {
+          return listRolloutFilesDeep(entry.sessionsDir);
+        }
+        let stats = archiveInventoryStats.get(entry.archiveInventoryCacheKey);
+        if (!stats) {
+          stats = {};
+          archiveInventoryStats.set(entry.archiveInventoryCacheKey, stats);
+        }
+        return listRolloutFilesDeep(entry.sessionsDir, {
+          dirInventoryCache: archiveInventoryCaches.get(entry.archiveInventoryCacheKey),
+          bypassCache: bypassArchiveInventoryCache,
+          stats,
+        });
+      }
+      return listRolloutFiles(
+        entry.sessionsDir,
+        entry.inventoryCacheKey
           ? { dayInventoryCache: inventoryCaches.get(entry.inventoryCacheKey) }
-          : undefined)
-    )));
+          : undefined,
+      );
+    }));
+    let archiveInventoryCacheDirty = false;
+    for (const cursorKey of archiveInventoryCacheKeys) {
+      const archiveCache = archiveInventoryCaches.get(cursorKey);
+      const stats = archiveInventoryStats.get(cursorKey);
+      const hadExisting = archiveInventoryPreexisting.has(cursorKey);
+      const replacedCorrupt = hadExisting && cursors[cursorKey] !== archiveCache;
+      const hasDirs = Boolean(
+        archiveCache?.dirs && Object.keys(archiveCache.dirs).length > 0,
+      );
+      if (hadExisting || hasDirs) {
+        cursors[cursorKey] = archiveCache;
+      }
+      if (stats?.dirInventoryCacheDirty || replacedCorrupt || (!hadExisting && hasDirs)) {
+        archiveInventoryCacheDirty = true;
+      }
+    }
     for (let sourceIndex = 0; sourceIndex < uniqueSources.length; sourceIndex++) {
       const entry = uniqueSources[sourceIndex];
       const files = sourceFileGroups[sourceIndex];
@@ -1167,13 +1230,6 @@ async function cmdSync(argv, context = {}) {
       }
     }
 
-    const codexColdSkipEnabled = opts.auto && sourceAllowed("codex");
-    const deferredCodexAuditSyncs = codexColdSkipEnabled
-      ? await cursorStore.readDeferredCodexAuditSyncs()
-      : 0;
-    const codexColdAuditDue = codexColdSkipEnabled
-      ? isCodexColdScanAuditDue(cursors, Date.now(), deferredCodexAuditSyncs)
-      : false;
     let codexColdFilter = codexColdSkipEnabled
       ? await filterColdCodexRolloutFiles({
           rolloutFiles,
@@ -3264,6 +3320,40 @@ async function cmdSync(argv, context = {}) {
       }
     }
 
+    // ── free-pi (npx free-pi-cli) — passive ~/.free-pi/agent/sessions/<project>/*.jsonl reader ──
+    // free-pi runs the pi coding agent in its own agent dir, so the sessions are
+    // pi JSONL under a separate root with a separate cursor namespace.
+    let freePiResult = { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0, projectBucketsQueued: 0 };
+    // Skip free-pi when pi/oh-my-pi/OmO resolve to the same agent dir (an explicit
+    // PI_CODING_AGENT_DIR or TOKENTRACKER_*_AGENT_DIR can point them here), so the
+    // same transcripts are never queued twice under two source labels.
+    const freePiFiles = sourceAllowed("free-pi")
+      ? resolveFreePiSessionFiles(process.env, resolveFreePiInstalls(process.env, sourceAllowed))
+      : [];
+    if (freePiFiles.length > 0) {
+      if (progress?.enabled) {
+        progress.start(`Parsing free-pi ${renderBar(0)} | buckets 0`);
+      }
+      try {
+        freePiResult = await parseFreePiIncremental({
+          sessionFiles: freePiFiles,
+          cursors,
+          queuePath,
+          projectQueuePath,
+          env: process.env,
+          onProgress: (p) => {
+            if (!progress?.enabled) return;
+            const pct = p.total > 0 ? p.index / p.total : 1;
+            progress.update(
+              `Parsing free-pi ${renderBar(pct)} ${formatNumber(p.index)}/${formatNumber(p.total)} files | buckets ${formatNumber(p.bucketsQueued)}`,
+            );
+          },
+        });
+      } catch (err) {
+        warnProviderParseFailure("free-pi", err, opts);
+      }
+    }
+
     // ── DeepAI Code — passive reader for the pi-style sessions it embeds
     // (~/.deepai-code/userdata/deepai/pi/*/sessions/**/*.jsonl) ──
     let deepaiResult = { recordsProcessed: 0, eventsAggregated: 0, bucketsQueued: 0, projectBucketsQueued: 0 };
@@ -3873,6 +3963,7 @@ async function cmdSync(argv, context = {}) {
       ompResult.recordsProcessed +
       omoResult.recordsProcessed +
       piResult.recordsProcessed +
+      freePiResult.recordsProcessed +
       primeAgentResult.recordsProcessed +
       deepaiResult.recordsProcessed +
       minimaxCodeResult.recordsProcessed +
@@ -3924,6 +4015,7 @@ async function cmdSync(argv, context = {}) {
       ompResult.bucketsQueued +
       omoResult.bucketsQueued +
       piResult.bucketsQueued +
+      freePiResult.bucketsQueued +
       primeAgentResult.bucketsQueued +
       deepaiResult.bucketsQueued +
       minimaxCodeResult.bucketsQueued +
@@ -3965,9 +4057,11 @@ async function cmdSync(argv, context = {}) {
       !(grokResult.projectBucketsQueued > 0) &&
       !(commandCodeResult.projectBucketsQueued > 0) &&
       !(deepaiResult.projectBucketsQueued > 0) &&
+      !(freePiResult.projectBucketsQueued > 0) &&
       !commandCodeResult.schemaMigrated &&
       !codexColdAuditDue &&
       !codexFallbackRetryRan &&
+      !archiveInventoryCacheDirty &&
       !grokHookSignalConsumed &&
       !cursorApiCheckpointAdvanced &&
       !cursors.migrations?.[KIMI_MODEL_REPAIR_KEY]?.pendingCompaction &&

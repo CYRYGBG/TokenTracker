@@ -54,6 +54,11 @@ const {
   resolvePiSessionFiles,
   resolvePiAgentDir,
   piAgentDirCollidesWithOmp,
+  parseFreePiIncremental,
+  resolveFreePiInstalls,
+  freePiAgentDirCollision,
+  resolveFreePiAgentDir,
+  resolveFreePiSessionFiles,
   parsePrimeAgentIncremental,
   resolvePrimeAgentSessionFiles,
   resolvePrimeAgentDir,
@@ -512,6 +517,120 @@ test("listRolloutFilesDeep finds flat archived_sessions files the strict scanner
 
     const found = await listRolloutFilesDeep(tmp);
     assert.deepEqual(found.sort(), [flat, nested].sort());
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("listRolloutFilesDeep caches unchanged directory inventory with 0 readdir calls, invalidates on change, and prunes deleted dirs (issue #1336)", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "tokentracker-deep-cache-"));
+  const realReaddir = fs.readdir;
+  const countReaddirCalls = async (fn, predicate = () => true) => {
+    let count = 0;
+    fs.readdir = async function countedReaddir(target, ...args) {
+      if (predicate(String(target))) count += 1;
+      return realReaddir.call(this, target, ...args);
+    };
+    try {
+      const value = await fn();
+      return { count, value };
+    } finally {
+      fs.readdir = realReaddir;
+    }
+  };
+  try {
+    const rootA = path.join(tmp, "root-a", "archived_sessions");
+    const rootB = path.join(tmp, "root-b", "archived_sessions");
+    const nestedA1 = path.join(rootA, "2026", "06");
+    const nestedA2 = path.join(rootA, "2026", "07");
+    await fs.mkdir(nestedA1, { recursive: true });
+    await fs.mkdir(nestedA2, { recursive: true });
+    await fs.mkdir(rootB, { recursive: true });
+
+    const flatA = path.join(rootA, "rollout-2026-06-01T10-00-00-019c26ca-e6bb-7e00-b33a-2ac67a11ddb1.jsonl");
+    const nestedFile1 = path.join(nestedA1, "rollout-2026-06-15T10-00-00-019c26ca-e6bb-7e00-b33a-2ac67a11ddb2.jsonl");
+    const nestedFile2 = path.join(nestedA2, "rollout-2026-07-01T10-00-00-019c26ca-e6bb-7e00-b33a-2ac67a11ddb3.jsonl");
+    const flatB = path.join(rootB, "rollout-2026-06-02T10-00-00-019c26ca-e6bb-7e00-b33a-2ac67a11ddb4.jsonl");
+    await Promise.all([
+      fs.writeFile(flatA, "{}\n", "utf8"),
+      fs.writeFile(nestedFile1, "{}\n", "utf8"),
+      fs.writeFile(nestedFile2, "{}\n", "utf8"),
+      fs.writeFile(flatB, "{}\n", "utf8"),
+    ]);
+
+    const cache = { version: 1, dirs: {} };
+    const firstStatsA = {};
+    const firstA = await countReaddirCalls(() =>
+      listRolloutFilesDeep(rootA, { dirInventoryCache: cache, stats: firstStatsA }),
+    );
+    assert.deepEqual(firstA.value, [nestedFile1, nestedFile2, flatA].sort((a, b) => a.localeCompare(b)));
+    assert.equal(firstA.count, 4);
+    assert.equal(firstStatsA.dirInventoryCacheDirty, true);
+
+    // Populate a sibling root into the same shared cache.
+    const firstB = await listRolloutFilesDeep(rootB, { dirInventoryCache: cache });
+    assert.deepEqual(firstB, [flatB]);
+    assert.ok(cache.dirs[rootB]);
+
+    // Second call on unchanged tree: 0 readdir calls, not dirty.
+    const secondStatsA = {};
+    const secondA = await countReaddirCalls(() =>
+      listRolloutFilesDeep(rootA, { dirInventoryCache: cache, stats: secondStatsA }),
+    );
+    assert.deepEqual(secondA.value, firstA.value);
+    assert.equal(secondA.count, 0);
+    assert.equal(secondStatsA.dirInventoryCacheHits, 4);
+    assert.equal(secondStatsA.dirInventoryCacheDirty, undefined);
+
+    // Adding an archived file with an old file mtime into one nested dir only re-reads that dir.
+    const addedOldMtime = path.join(nestedA1, "rollout-2025-01-01T00-00-00-019c26ca-e6bb-7e00-b33a-2ac67a11ddb5.jsonl");
+    await fs.writeFile(addedOldMtime, "{}\n", "utf8");
+    const oldTime = new Date("2025-01-01T00:00:00.000Z");
+    await fs.utimes(addedOldMtime, oldTime, oldTime);
+    const future = new Date(Date.now() + 2000);
+    await fs.utimes(nestedA1, future, future);
+
+    const thirdStatsA = {};
+    const thirdA = await countReaddirCalls(() =>
+      listRolloutFilesDeep(rootA, { dirInventoryCache: cache, stats: thirdStatsA }),
+    );
+    assert.ok(thirdA.value.includes(addedOldMtime), "backdated archived file must be discovered");
+    assert.equal(thirdA.count, 1, "only the changed nested directory should be readdir'd");
+    assert.equal(thirdStatsA.dirInventoryCacheDirty, true);
+
+    // bypassCache forces readdir across all dirs without dirtying when unchanged.
+    const bypassStatsA = {};
+    const bypassA = await countReaddirCalls(() =>
+      listRolloutFilesDeep(rootA, { dirInventoryCache: cache, bypassCache: true, stats: bypassStatsA }),
+    );
+    assert.equal(bypassA.count, 4);
+    assert.deepEqual(bypassA.value, thirdA.value);
+    assert.equal(bypassStatsA.dirInventoryCacheDirty, undefined);
+
+    // Deleting a nested subdirectory prunes it cleanly while preserving rootB in the shared cache.
+    await fs.rm(nestedA2, { recursive: true, force: true });
+    const yearDir = path.join(rootA, "2026");
+    const later = new Date(Date.now() + 4000);
+    await fs.utimes(yearDir, later, later);
+    const pruneStatsA = {};
+    const afterPrune = await listRolloutFilesDeep(rootA, { dirInventoryCache: cache, stats: pruneStatsA });
+    assert.equal(afterPrune.includes(nestedFile2), false);
+    assert.equal(Object.hasOwn(cache.dirs, nestedA2), false, "deleted subdir must be pruned");
+    assert.ok(cache.dirs[rootB], "pruning rootA must not evict sibling rootB");
+    assert.equal(pruneStatsA.dirInventoryCacheDirty, true);
+
+    // Corrupt cached filenames/subdirs/version fall back safely and repair the cache.
+    cache.dirs[rootA].files = ["../escape.jsonl"];
+    cache.dirs[rootA].subdirs = ["../escape"];
+    const repaired = await listRolloutFilesDeep(rootA, { dirInventoryCache: cache });
+    assert.deepEqual(repaired, afterPrune);
+    assert.ok(cache.dirs[rootA].files.includes(path.basename(flatA)));
+    assert.deepEqual(cache.dirs[rootA].subdirs, ["2026"]);
+
+    cache.version = 99;
+    const reset = await listRolloutFilesDeep(rootA, { dirInventoryCache: cache });
+    assert.equal(cache.version, 1);
+    assert.deepEqual(reset, afterPrune);
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
   }
@@ -7323,6 +7442,52 @@ test("parseCopilotIncremental re-reads from start when file is rotated (inode ch
   }
 });
 
+test("parseCopilotIncremental counts a record that was half-written at the last sync", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "tt-copilot-partial-"));
+  try {
+    const otelPath = path.join(tmp, "copilot-otel.jsonl");
+    const queuePath = path.join(tmp, "queue.jsonl");
+    const cursors = { version: 1 };
+    const record = (id) => JSON.stringify(makeCopilotChatSpan({ traceId: id, spanId: id }));
+    const sync = async () =>
+      (await parseCopilotIncremental({ otelPaths: [otelPath], cursors, queuePath })).eventsAggregated;
+
+    await fs.writeFile(otelPath, record("a") + "\n" + record("b").slice(0, 60));
+    assert.equal(await sync(), 1);
+    await fs.appendFile(otelPath, record("b").slice(60) + "\n");
+    assert.equal(await sync(), 1);
+    assert.equal(cursors.copilot.fileOffsets[otelPath].size, (await fs.stat(otelPath)).size);
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("parseCodebuddyIncremental counts a record that was half-written at the last sync", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "tt-codebuddy-partial-"));
+  try {
+    const sessionPath = path.join(tmp, "session.jsonl");
+    const queuePath = path.join(tmp, "queue.jsonl");
+    const cursors = {};
+    const record = (id) => JSON.stringify({
+      id,
+      sessionId: "session",
+      timestamp: 1778641563000,
+      providerData: { messageId: id, model: "hy3", rawUsage: { prompt_tokens: 1000, completion_tokens: id.length } },
+    });
+    const sync = async () =>
+      (await parseCodebuddyIncremental({ projectFiles: [sessionPath], cursors, queuePath, defaultModel: "hy3" }))
+        .eventsAggregated;
+
+    await fs.writeFile(sessionPath, record("a") + "\n" + record("bb").slice(0, 60));
+    assert.equal(await sync(), 1);
+    await fs.appendFile(sessionPath, record("bb").slice(60) + "\n");
+    assert.equal(await sync(), 1);
+    assert.equal(cursors.codebuddy.fileOffsets[sessionPath].size, (await fs.stat(sessionPath)).size);
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
 // Chat extension `file` exporter writes OTEL JS SDK LogRecord-shaped entries
 // (no top-level `type:"span"`, no traceId/spanId, uses `hrTime`).
 function makeCopilotChatLogRecord({
@@ -8187,6 +8352,62 @@ test("parseKimiIncremental reads StatusUpdate events from wire.jsonl", async () 
     // Second run — no new data
     const result2 = await parseKimiIncremental({ wireFiles: [wireFile], cursors, queuePath });
     assert.equal(result2.eventsAggregated, 0);
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("parseKimiIncremental counts a record that was half-written at the last sync", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "tt-kimi-partial-"));
+  try {
+    const wireFile = path.join(tmp, "wire.jsonl");
+    const queuePath = path.join(tmp, "queue.jsonl");
+    const cursors = {};
+    const record = (id) => JSON.stringify({
+      timestamp: 1775833108.22,
+      message: { type: "StatusUpdate", payload: { message_id: id, token_usage: { input_other: 1000, output: 100 } } },
+    });
+    const sync = async () =>
+      (await parseKimiIncremental({ wireFiles: [wireFile], cursors, queuePath })).eventsAggregated;
+
+    await fs.writeFile(wireFile, record("a") + "\n" + record("b").slice(0, 60));
+    assert.equal(await sync(), 1);
+    // The rest arrives, still without its newline: a complete record counts.
+    await fs.appendFile(wireFile, record("b").slice(60));
+    assert.equal(await sync(), 1);
+    await fs.appendFile(wireFile, "\n" + record("c").slice(0, 60));
+    assert.equal(await sync(), 0);
+    // A shorter rewrite is read again from the start without double counting.
+    await fs.writeFile(wireFile, record("d") + "\n");
+    assert.equal(await sync(), 1);
+    assert.equal(cursors.kimi.fileOffsets[wireFile].size, (await fs.stat(wireFile)).size);
+    assert.equal((await readJsonLines(queuePath)).at(-1).total_tokens, 3300);
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("parseKimiCodeIncremental counts a record that was half-written at the last sync", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "tt-kimi-code-partial-"));
+  try {
+    const wireFile = path.join(tmp, "wire.jsonl");
+    const queuePath = path.join(tmp, "queue.jsonl");
+    const cursors = {};
+    const record = (uuid) => JSON.stringify({
+      type: "context.append_loop_event",
+      event: { type: "step.end", uuid, usage: { inputOther: 1000, output: 100 } },
+      time: 1775833108220,
+    });
+    const sync = async () =>
+      (await parseKimiCodeIncremental({ wireFiles: [wireFile], cursors, queuePath, env: { KIMI_CODE_HOME: tmp } }))
+        .eventsAggregated;
+
+    await fs.writeFile(wireFile, record("a") + "\n" + record("b").slice(0, 60));
+    assert.equal(await sync(), 1);
+    await fs.appendFile(wireFile, record("b").slice(60) + "\n");
+    assert.equal(await sync(), 1);
+    assert.equal(await sync(), 0);
+    assert.equal((await readJsonLines(queuePath)).at(-1).total_tokens, 2200);
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
   }
@@ -11208,6 +11429,158 @@ test("parsePiIncremental does not double-count 'dots' provider rows on a second 
   }
 });
 
+test("parseFreePiIncremental queues free-pi-cli sessions under the free-pi source", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "tt-free-pi-"));
+  try {
+    const sessionsDir = path.join(tmp, "sessions", "--myproject--");
+    await fs.mkdir(sessionsDir, { recursive: true });
+    const filePath = path.join(sessionsDir, "2026-11-17T09-00-00-000Z_abcd.jsonl");
+    const queuePath = path.join(tmp, "queue.jsonl");
+    const cursors = { version: 1, files: {}, updatedAt: null };
+
+    const env = { HOME: tmp, TOKENTRACKER_WSL_MODE: "native-only", TOKENTRACKER_FREE_PI_AGENT_DIR: tmp };
+    const ts = Date.UTC(2026, 10, 17, 9, 10, 0);
+    const lines = [
+      buildOmpSessionHeader(),
+      buildOmpAssistantLine({ id: "fp-1", provider: "free-pi", model: "deepseek/deepseek-v4-flash", input: 400, output: 60, timestamp: ts, totalTokens: 460 }),
+    ];
+    await fs.writeFile(filePath, lines.join("\n") + "\n", "utf8");
+
+    const res = await parseFreePiIncremental({ env, sessionFiles: [filePath], cursors, queuePath });
+    assert.equal(res.eventsAggregated, 1);
+
+    const queued = await readJsonLines(queuePath);
+    assert.equal(queued.length, 1);
+    assert.equal(queued[0].source, "free-pi");
+    assert.equal(queued[0].model, "deepseek/deepseek-v4-flash");
+    assert.equal(queued[0].input_tokens, 400);
+    assert.equal(queued[0].output_tokens, 60);
+    assert.equal(queued[0].total_tokens, 460);
+    assert.ok(cursors.freePi.seenIds.includes("fp-1"));
+    assert.equal(cursors.pi, undefined, "free-pi keeps its own cursor namespace");
+
+    const res2 = await parseFreePiIncremental({ env, sessionFiles: [filePath], cursors, queuePath });
+    assert.equal(res2.eventsAggregated, 0);
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("resolveFreePiSessionFiles reads ~/.free-pi/agent/sessions and honors TOKENTRACKER_FREE_PI_AGENT_DIR", async () => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "tt-free-pi-home-"));
+  const env = { HOME: home, TOKENTRACKER_WSL_MODE: "native-only" };
+  try {
+    const cwdDir = path.join(home, ".free-pi", "agent", "sessions", "--myproject--");
+    await fs.mkdir(cwdDir, { recursive: true });
+    const sessionFile = path.join(cwdDir, "2026-11-17T09-00-00-000Z_abcd.jsonl");
+    await fs.writeFile(sessionFile, buildOmpSessionHeader() + "\n", "utf8");
+
+    assert.equal(resolveFreePiAgentDir(env), path.join(home, ".free-pi", "agent"));
+    assert.deepEqual(resolveFreePiSessionFiles(env), [sessionFile]);
+
+    const overrideDir = path.join(home, "custom-agent");
+    const overrideSession = path.join(overrideDir, "sessions", "--other--", "s.jsonl");
+    await fs.mkdir(path.dirname(overrideSession), { recursive: true });
+    await fs.writeFile(overrideSession, buildOmpSessionHeader() + "\n", "utf8");
+    assert.deepEqual(
+      resolveFreePiSessionFiles({ ...env, TOKENTRACKER_FREE_PI_AGENT_DIR: overrideDir }),
+      [overrideSession],
+    );
+
+    assert.deepEqual(resolveFreePiSessionFiles({ ...env, HOME: path.join(home, "no-free-pi") }), []);
+  } finally {
+    await fs.rm(home, { recursive: true, force: true });
+  }
+});
+
+test("free-pi accounts for direct project sessions but not nested pi-style subagent files", async (t) => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "tt-free-pi-layout-"));
+  t.after(() => fs.rm(home, { recursive: true, force: true }));
+  const agent = path.join(home, ".free-pi", "agent");
+  const projectDir = path.join(agent, "sessions", "--example--");
+  const main = path.join(projectDir, "session.jsonl");
+  const nested = path.join(projectDir, "session", "agent", "run-1", "session.jsonl");
+  await fs.mkdir(path.dirname(nested), { recursive: true });
+  for (const [file, id, input] of [[main, "parent-turn", 50], [nested, "child-turn", 20]]) {
+    await fs.writeFile(file, [
+      buildOmpSessionHeader(),
+      buildOmpAssistantLine({ id, model: "example", input, output: 0, timestamp: Date.UTC(2026, 10, 17, 9) }),
+      "",
+    ].join("\n"));
+  }
+
+  const env = { HOME: home, TOKENTRACKER_WSL_MODE: "native-only" };
+  assert.deepEqual(resolveFreePiSessionFiles(env), [main]);
+  // A Pi reader pointed at the same fixture recognizes the nested transcript.
+  assert.deepEqual(new Set(resolvePiSessionFiles({ ...env, TOKENTRACKER_PI_AGENT_DIR: agent })), new Set([main, nested]));
+  const queuePath = path.join(home, "queue.jsonl");
+  await parseFreePiIncremental({ env, cursors: {}, queuePath });
+  assert.deepEqual((await readJsonLines(queuePath)).map(row => [row.source, row.total_tokens]), [["free-pi", 50]]);
+});
+
+test("freePiAgentDirCollision stands free-pi down when pi/oh-my-pi/OmO resolve to its agent dir", async () => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "tt-free-pi-collide-"));
+  const env = { HOME: home, TOKENTRACKER_WSL_MODE: "native-only" };
+  try {
+    const freePiAgentDir = path.join(home, ".free-pi", "agent");
+    await fs.mkdir(path.join(freePiAgentDir, "sessions", "--myproject--"), { recursive: true });
+
+    // Default roots never overlap.
+    assert.equal(freePiAgentDirCollision(env), null);
+
+    // pi installed (~/.pi signal) + PI_CODING_AGENT_DIR pointed at free-pi's dir:
+    // pi would scan these transcripts, so free-pi must yield.
+    await fs.mkdir(path.join(home, ".pi", "agent", "sessions"), { recursive: true });
+    assert.equal(
+      freePiAgentDirCollision({ ...env, PI_CODING_AGENT_DIR: freePiAgentDir }),
+      "pi",
+      "pi reading free-pi's agent dir must make free-pi stand down",
+    );
+
+    // Without the ~/.pi install signal the same variable belongs to oh-my-pi.
+    const noPiSignalHome = path.join(home, "no-pi-signal");
+    assert.equal(
+      freePiAgentDirCollision({
+        ...env,
+        HOME: noPiSignalHome,
+        TOKENTRACKER_FREE_PI_AGENT_DIR: freePiAgentDir,
+        PI_CODING_AGENT_DIR: freePiAgentDir,
+      }),
+      "oh-my-pi",
+      "with no ~/.pi signal, PI_CODING_AGENT_DIR is oh-my-pi's and free-pi must yield",
+    );
+
+    // Explicit overrides on either side of the pair.
+    assert.equal(
+      freePiAgentDirCollision({ ...env, TOKENTRACKER_PI_AGENT_DIR: freePiAgentDir }),
+      "pi",
+    );
+    assert.equal(
+      freePiAgentDirCollision({
+        ...env,
+        TOKENTRACKER_FREE_PI_AGENT_DIR: path.join(home, ".pi", "agent"),
+      }),
+      "pi",
+      "free-pi pointed at pi's agent dir must stand down too",
+    );
+    assert.equal(
+      freePiAgentDirCollision({ ...env, TOKENTRACKER_OMO_AGENT_DIR: freePiAgentDir }),
+      "OmO",
+    );
+
+    // A relocated free-pi root that nothing else claims is fine.
+    assert.equal(
+      freePiAgentDirCollision({
+        ...env,
+        TOKENTRACKER_FREE_PI_AGENT_DIR: path.join(home, "relocated-free-pi", "agent"),
+      }),
+      null,
+    );
+  } finally {
+    await fs.rm(home, { recursive: true, force: true });
+  }
+});
+
 test("resolvePiSessionFiles returns empty when ~/.pi/agent/sessions missing", async () => {
   const result = resolvePiSessionFiles({ HOME: path.join(os.tmpdir(), "no-such-pi-home") });
   assert.deepEqual(result, []);
@@ -13495,6 +13868,200 @@ test("Antigravity backfills native-only steps once and keeps their history when 
   assert.deepEqual(cursors.hourly.buckets[key].totals, first);
   assert.equal(Object.keys(cursors.files).length, 1);
   assert.equal((await sync()).bucketsQueued, 0);
+});
+
+// A fork or /btw side question starts as a copy of its parent: every parent
+// step (mostly cleared, status 5) plus the parent's generation metadata. Only
+// the origin cascade may bill those generations.
+test("Antigravity never bills a fork for the generations it inherited from its parent", async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "tt-antigravity-fork-"));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+  const child = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa";
+  const parent = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb";
+  const model = "gemini-3.8-flash";
+  const { transcriptPath, dbPath, queuePath } = await setupAntigravitySqliteSession(tmp, {
+    convId: child,
+    protos: [
+      buildAntigravityTestProto({ model, lastStepIndex: 0, uncachedInput: 1000, cachedInput: 9000, outputTokens: 50 }),
+      buildAntigravityTestProto({ model, lastStepIndex: 2, uncachedInput: 2000, cachedInput: 18000, outputTokens: 60 }),
+      buildAntigravityTestProto({ model, lastStepIndex: 4, uncachedInput: 30, cachedInput: 70, outputTokens: 5 }),
+      buildAntigravityTestProto({ model, lastStepIndex: 6, uncachedInput: 40, cachedInput: 60, outputTokens: 7 }),
+    ],
+  });
+  const step = ({ input, cached, output, generationIndex, origin }) => Buffer.concat([
+    encodeAntigravityTestLd(1, encodeAntigravityTestVi(1, Date.parse("2026-04-05T13:00:00Z") / 1000)),
+    encodeAntigravityTestLd(9, Buffer.concat([
+      encodeAntigravityTestVi(2, input), encodeAntigravityTestVi(3, output), encodeAntigravityTestVi(5, cached),
+    ])),
+    encodeAntigravityTestLd(20, Buffer.concat([
+      // proto3 omits a zero generation index, as the first copied step does.
+      ...(generationIndex ? [encodeAntigravityTestVi(3, generationIndex)] : []),
+      encodeAntigravityTestLd(4, origin),
+    ])),
+  ]).toString("hex");
+  sqliteCli.execFileSync("sqlite3", [dbPath,
+    `CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);
+    INSERT INTO steps VALUES
+      (1, 15, 5, X'${step({ input: 1000, cached: 9000, output: 50, generationIndex: 0, origin: parent })}'),
+      (3, 15, 3, X'${step({ input: 2000, cached: 18000, output: 60, generationIndex: 1, origin: parent })}'),
+      (5, 15, 3, X'${step({ input: 30, cached: 70, output: 5, generationIndex: 2, origin: child })}'),
+      (7, 15, 5, X'${step({ input: 40, cached: 60, output: 7, generationIndex: 3, origin: child })}');`,
+  ]);
+  const cursors = { files: {} };
+  const sync = async () => parseAntigravityIncremental({
+    sessionFiles: (await listAntigravityTranscriptsWithStatus(tmp)).files, cursors, queuePath,
+  });
+  const key = bucketKey("antigravity", model, "2026-04-05T13:00:00.000Z");
+  const own = 30 + 70 + 5 + 40 + 60 + 7;
+
+  await sync();
+  assert.equal(cursors.hourly.buckets[key].totals.total_tokens, own);
+  assert.equal(cursors.hourly.buckets[key].totals.conversation_count, 2);
+  assert.equal((await sync()).bucketsQueued, 0);
+
+  // A transcript that also exports the copied turns must not revive them.
+  const line = (stepIndex) => JSON.stringify({
+    type: "PLANNER_RESPONSE", step_index: stepIndex, created_at: "2026-04-05T13:00:00Z", model, content: "reply",
+  });
+  await fs.writeFile(transcriptPath, [1, 3, 5].map(line).join("\n") + "\n");
+  await sync();
+  assert.equal(cursors.hourly.buckets[key].totals.total_tokens, own);
+  assert.equal(cursors.hourly.buckets[key].totals.conversation_count, 2);
+
+  // A cursor written before the fix carries the parent's history in its ledger.
+  const [file] = Object.keys(cursors.files);
+  const inherited = { input_tokens: 3000, cached_input_tokens: 27000, output_tokens: 110, total_tokens: 30110,
+    billable_total_tokens: 30110, conversation_count: 2 };
+  const [ledger] = Object.values(cursors.files[file].contributions);
+  for (const [field, value] of Object.entries(inherited)) {
+    ledger.totals[field] += value;
+    cursors.hourly.buckets[key].totals[field] += value;
+  }
+  // The inflated totals are what that sync last queued.
+  cursors.hourly.buckets[key].queuedKey = "pre-fix";
+  cursors.files[file].extractorRevision = 3;
+  assert.equal((await sync()).bucketsQueued, 1);
+  assert.equal(cursors.files[file].extractorRevision, ANTIGRAVITY_EXTRACTOR_REVISION);
+  assert.equal(cursors.hourly.buckets[key].totals.total_tokens, own);
+  assert.equal(cursors.hourly.buckets[key].totals.cached_input_tokens, 130);
+  const queued = (await fs.readFile(queuePath, "utf8")).trim().split("\n").map((row) => JSON.parse(row)).at(-1);
+  assert.equal(queued.total_tokens, own);
+  assert.equal((await sync()).bucketsQueued, 0);
+});
+
+test("Antigravity keeps an unlinked generation that one of the session's own steps references", async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "tt-antigravity-unlinked-"));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+  const child = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa";
+  const parent = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb";
+  const model = "gemini-3.8-flash";
+  const { transcriptPath, dbPath, queuePath } = await setupAntigravitySqliteSession(tmp, {
+    convId: child,
+    // Neither generation carries a step link, so only step references place them.
+    protos: [
+      buildAntigravityTestProto({ model, uncachedInput: 30, cachedInput: 70, outputTokens: 5 }),
+      buildAntigravityTestProto({ model, uncachedInput: 1000, cachedInput: 9000, outputTokens: 50 }),
+    ],
+  });
+  await fs.writeFile(transcriptPath, "");
+  const step = (origin, generationIndex) => Buffer.concat([
+    encodeAntigravityTestLd(1, encodeAntigravityTestVi(1, Date.parse("2026-04-05T13:00:00Z") / 1000)),
+    encodeAntigravityTestLd(20, Buffer.concat([
+      ...(generationIndex ? [encodeAntigravityTestVi(3, generationIndex)] : []),
+      encodeAntigravityTestLd(4, origin),
+    ])),
+  ]).toString("hex");
+  sqliteCli.execFileSync("sqlite3", [dbPath,
+    `CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);
+    INSERT INTO steps VALUES
+      (1, 15, 5, X'${step(parent, 0)}'), (3, 15, 5, X'${step(parent, 1)}'), (5, 15, 5, X'${step(child, 0)}');`,
+  ]);
+  const database = readAntigravityConversationDb(dbPath);
+  // A copied step that omits its index defaults to 0, the index the session's
+  // own step names; generation 1 is referenced by a copied step alone.
+  assert.equal(database.generations.size, 1);
+  assert.equal([...database.generations.values()][0].uncachedInput, 30);
+});
+
+test("Antigravity completed borrowed step omitting generation index does not drop owned unlinked generation 0", async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "tt-antigravity-borrowed-completed-"));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+  const child = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa";
+  const parent = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb";
+  const model = "gemini-3.8-flash";
+  const ts = "2026-04-05T13:00:00Z";
+  const { transcriptPath, dbPath, queuePath } = await setupAntigravitySqliteSession(tmp, {
+    convId: child,
+    // Neither generation carries a step link, so generation 0 is placed only by step references.
+    protos: [
+      buildAntigravityTestProto({ model, uncachedInput: 30, cachedInput: 70, outputTokens: 5 }),
+      buildAntigravityTestProto({ model, uncachedInput: 1000, cachedInput: 9000, outputTokens: 50 }),
+    ],
+  });
+  await fs.writeFile(transcriptPath, "");
+  const step = ({ origin, generationIndex, input, cached, output }) => Buffer.concat([
+    encodeAntigravityTestLd(1, encodeAntigravityTestVi(1, Date.parse(ts) / 1000)),
+    ...(input != null ? [encodeAntigravityTestLd(9, Buffer.concat([
+      encodeAntigravityTestVi(2, input), encodeAntigravityTestVi(3, output), encodeAntigravityTestVi(5, cached),
+    ]))] : []),
+    encodeAntigravityTestLd(20, Buffer.concat([
+      ...(generationIndex ? [encodeAntigravityTestVi(3, generationIndex)] : []),
+      encodeAntigravityTestLd(4, origin),
+    ])),
+  ]).toString("hex");
+  sqliteCli.execFileSync("sqlite3", [dbPath,
+    `CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);
+    INSERT INTO steps VALUES
+      (1, 15, 3, X'${step({ origin: parent, generationIndex: 0, input: 1000, cached: 9000, output: 50 })}'),
+      (3, 15, 3, X'${step({ origin: parent, generationIndex: 1, input: 1000, cached: 9000, output: 50 })}'),
+      (5, 15, 3, X'${step({ origin: child, generationIndex: 0, input: 30, cached: 70, output: 5 })}');`,
+  ]);
+  const database = readAntigravityConversationDb(dbPath);
+  assert.equal(database.nativeSteps.has(1), false);
+  assert.equal(database.nativeSteps.has(3), false);
+  assert.equal(database.nativeSteps.has(5), true);
+  assert.equal(database.inheritedSteps.has(1), true);
+  assert.equal(database.inheritedSteps.has(3), true);
+
+  const cursors = { files: {} };
+  const sync = async () => parseAntigravityIncremental({
+    sessionFiles: (await listAntigravityTranscriptsWithStatus(tmp)).files, cursors, queuePath,
+  });
+  const key = bucketKey("antigravity", model, "2026-04-05T13:00:00.000Z");
+  await sync();
+  assert.equal(cursors.hourly.buckets[key].totals.total_tokens, 105);
+  assert.equal(cursors.hourly.buckets[key].totals.conversation_count, 1);
+
+  // Even when the owned step has no step-level usage counters (billed via the
+  // supplemental pass), a completed borrowed step must not poison seenGenerations.
+  const tmp2 = await fs.mkdtemp(path.join(os.tmpdir(), "tt-antigravity-borrowed-supp-"));
+  t.after(() => fs.rm(tmp2, { recursive: true, force: true }));
+  const s2 = await setupAntigravitySqliteSession(tmp2, {
+    convId: child,
+    protos: [
+      buildAntigravityTestProto({ model, uncachedInput: 30, cachedInput: 70, outputTokens: 5 }),
+      buildAntigravityTestProto({ model, uncachedInput: 1000, cachedInput: 9000, outputTokens: 50 }),
+    ],
+  });
+  await fs.writeFile(s2.transcriptPath, "");
+  const sessionMeta = encodeAntigravityTestLd(2, encodeAntigravityTestVi(1, Date.parse(ts) / 1000)).toString("hex");
+  sqliteCli.execFileSync("sqlite3", [s2.dbPath,
+    `CREATE TABLE trajectory_metadata_blob (key TEXT PRIMARY KEY, data BLOB);
+    INSERT INTO trajectory_metadata_blob VALUES ('metadata', X'${sessionMeta}');
+    CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);
+    INSERT INTO steps VALUES
+      (1, 15, 3, X'${step({ origin: parent, generationIndex: 0 })}'),
+      (3, 15, 3, X'${step({ origin: parent, generationIndex: 1 })}'),
+      (5, 15, 3, X'${step({ origin: child, generationIndex: 0 })}');`,
+  ]);
+  const cursors2 = { files: {} };
+  await parseAntigravityIncremental({
+    sessionFiles: (await listAntigravityTranscriptsWithStatus(tmp2)).files,
+    cursors: cursors2,
+    queuePath: s2.queuePath,
+  });
+  assert.equal(cursors2.hourly.buckets[key].totals.total_tokens, 105);
+  assert.equal(cursors2.hourly.buckets[key].totals.conversation_count, 1);
 });
 
 test("extractAntigravityGenInfo extracts model, context tokens, and step index from protobuf payload", () => {
@@ -16415,4 +16982,87 @@ test("parseKimiCodeIncremental persists model from config.update on cursor for i
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
   }
+});
+
+test("free-pi yields to active readers through symlinks in either direction", async (t) => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "tt-free-pi-links-"));
+  t.after(() => fs.rm(home, { recursive: true, force: true }));
+  for (const [real, alias] of [[".free-pi", ".pi"], [".pi", ".free-pi"]]) {
+    const env = { HOME: path.join(home, real), TOKENTRACKER_WSL_MODE: "native-only" };
+    const target = path.join(env.HOME, real, "agent");
+    const link = path.join(env.HOME, alias, "agent");
+    await fs.mkdir(path.join(target, "sessions"), { recursive: true });
+    await fs.mkdir(path.dirname(link), { recursive: true });
+    await fs.symlink(target, link, "junction");
+    assert.equal(resolveFreePiInstalls(env).collision, "pi");
+    for (const [source, label] of [["pi", "pi"], ["omp", "oh-my-pi"], ["omo", "OmO"]]) {
+      const selected = { ...env, [`TOKENTRACKER_${source.toUpperCase()}_AGENT_DIR`]: link };
+      assert.equal(resolveFreePiInstalls(selected, key => key === source).collision, label);
+      // Only pi shares per-file cursors with free-pi, so only an excluded pi
+      // hands the directory over. oh-my-pi and OmO keep ownership even when a
+      // scoped sync excludes them; otherwise a full sync would replay the file.
+      const excluded = resolveFreePiInstalls(selected, () => false);
+      const handoff = source === "pi";
+      assert.deepEqual(excluded.agentDirs, handoff ? [path.join(env.HOME, ".free-pi", "agent")] : []);
+      assert.equal(excluded.collision, handoff ? null : label);
+    }
+  }
+});
+
+test("free-pi wsl-first prefers a sessions directory without redirecting explicit overrides", async (t) => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "tt-free-pi-first-"));
+  t.after(() => fs.rm(home, { recursive: true, force: true }));
+  const env = { HOME: home, TOKENTRACKER_WSL_MODE: "wsl-first" };
+  const native = path.join(home, ".free-pi");
+  const wslHome = path.join(home, "wsl", ".free-pi");
+  const relativeFile = path.join("agent", "sessions", "project", "session.jsonl");
+  await fs.mkdir(path.dirname(path.join(native, relativeFile)), { recursive: true });
+  await fs.writeFile(path.join(native, relativeFile), "");
+  await fs.mkdir(path.join(wslHome, "agent"), { recursive: true });
+
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  Object.defineProperty(process, "platform", { value: "win32" });
+  t.after(() => Object.defineProperty(process, "platform", platform));
+  t.mock.method(require("../src/lib/wsl-probe"), "discoverWslHome", (name, { existsSync }) =>
+    name === ".free-pi" && (existsSync || fssync.existsSync)(wslHome) ? wslHome : null);
+
+  // Incomplete WSL installs are skipped, but never redirect an explicit path.
+  assert.deepEqual(resolveFreePiSessionFiles(env), [path.join(native, relativeFile)]);
+  for (const override of [{ TOKENTRACKER_FREE_PI_HOME: wslHome },
+    { TOKENTRACKER_FREE_PI_AGENT_DIR: path.join(wslHome, "agent") }]) {
+    assert.deepEqual(resolveFreePiSessionFiles({ ...env, ...override }), []);
+  }
+  await fs.writeFile(path.join(wslHome, "agent", "sessions"), "");
+  assert.deepEqual(resolveFreePiSessionFiles(env), [path.join(native, relativeFile)]);
+  await fs.unlink(path.join(wslHome, "agent", "sessions"));
+  await fs.mkdir(path.dirname(path.join(wslHome, relativeFile)), { recursive: true });
+  await fs.writeFile(path.join(wslHome, relativeFile), "");
+  assert.deepEqual(resolveFreePiSessionFiles(env), [path.join(wslHome, relativeFile)]);
+});
+
+test("free-pi discovers, gates and deduplicates each Windows both-mode install", async (t) => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "tt-free-pi-both-"));
+  t.after(() => fs.rm(home, { recursive: true, force: true }));
+  const env = { HOME: home, TOKENTRACKER_WSL_MODE: "both" };
+  const native = path.join(home, ".free-pi", "agent");
+  const linux = path.join(home, "wsl", ".free-pi", "agent");
+  const file = path.join("sessions", "project", "session.jsonl");
+  await fs.mkdir(path.dirname(path.join(linux, file)), { recursive: true });
+  await fs.writeFile(path.join(linux, file), "");
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  Object.defineProperty(process, "platform", { value: "win32" });
+  t.after(() => Object.defineProperty(process, "platform", platform));
+  t.mock.method(require("../src/lib/wsl-probe"), "discoverWslHome", (name, { env }) =>
+    name === ".free-pi" && env.TOKENTRACKER_WSL_MODE !== "native-only" ? path.dirname(linux) : null);
+  assert.deepEqual(resolveFreePiSessionFiles(env), [path.join(linux, file)]);
+  await fs.mkdir(path.dirname(path.join(native, file)), { recursive: true });
+  await fs.writeFile(path.join(native, file), "");
+  assert.deepEqual(resolveFreePiSessionFiles(env), [path.join(native, file), path.join(linux, file)]);
+  for (const [claimed, remaining] of [[native, linux], [linux, native]]) {
+    const selected = { ...env, TOKENTRACKER_PI_AGENT_DIR: claimed };
+    assert.deepEqual(resolveFreePiSessionFiles(selected), [path.join(remaining, file)]);
+  }
+  await fs.rm(linux, { recursive: true });
+  await fs.symlink(native, linux, "junction");
+  assert.deepEqual(resolveFreePiSessionFiles(env), [path.join(native, file)]);
 });

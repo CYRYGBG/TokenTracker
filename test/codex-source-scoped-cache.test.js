@@ -502,7 +502,7 @@ test("full sync discovers live and archived Codex roots concurrently", async () 
   });
 });
 
-test("first background sync backfills Codex archives once, then stays bounded", async () => {
+test("background auto sync stays bounded while scanning Codex archives with stat-cached inventory", async () => {
   await withTempSyncEnv(async (home) => {
     const codexHome = process.env.CODEX_HOME;
     await writeCodexRollout(
@@ -519,33 +519,26 @@ test("first background sync backfills Codex archives once, then stays bounded", 
     );
 
     const archiveRoot = path.join(codexHome, "archived_sessions");
-    const queuePath = path.join(home, ".tokentracker", "tracker", "queue.jsonl");
-    const cursorsPath = path.join(home, ".tokentracker", "tracker", "cursors.json");
-
-    // Fork archive backfill: the FIRST background sync pays one deep pass so
-    // archive-era history reaches fresh installs without a manual full sync
-    // (the "only claude/zcode counted" incident). Event dedup keeps archive
-    // re-reads no-ops.
-    await cmdSync(["--auto", "--background"]);
-    const afterBackfill = await fs.readFile(queuePath, "utf8");
-    // Live rollout (31) and nested archive (47) share the 2026-06-30 hour and
-    // fold into one 78 bucket row — the archive history is present.
-    assert.match(afterBackfill, /"total_tokens":78/);
-    const cursors = JSON.parse(await fs.readFile(cursorsPath, "utf8"));
-    assert.match(
-      String(cursors.migrations?.codexArchiveBackfill_2026_10_fork || ""),
-      /^\d{4}-\d{2}-\d{2}T/,
-      "completed backfill must be recorded as a final migration timestamp",
-    );
-
-    const { count } = await countReaddir(
+    const first = await countReaddir(
       () => cmdSync(["--auto", "--background"]),
-      (target) => target.startsWith(archiveRoot),
+      (target) => target === archiveRoot || target.startsWith(`${archiveRoot}${path.sep}`),
     );
+    assert.ok(first.count > 0, "first background sync should enumerate archived Codex sessions once");
+    const queue = await fs.readFile(path.join(home, ".tokentracker", "tracker", "queue.jsonl"), "utf8");
+    assert.match(queue, /"source":"codex"/);
+    assert.match(queue, /"total_tokens":78/);
 
-    assert.equal(count, 0, "background auto sync after backfill must not enumerate archived Codex sessions");
-    const queue = await fs.readFile(queuePath, "utf8");
-    assert.equal(queue, afterBackfill, "idle background sync must leave the backfilled queue stable");
+    const cursors = JSON.parse(
+      await fs.readFile(path.join(home, ".tokentracker", "tracker", "cursors.json"), "utf8"),
+    );
+    assert.equal(cursors.codexArchiveInventoryCache?.version, 1);
+    assert.ok(cursors.codexArchiveInventoryCache?.dirs?.[archiveRoot]);
+
+    const second = await countReaddir(
+      () => cmdSync(["--auto", "--background"]),
+      (target) => target === archiveRoot || target.startsWith(`${archiveRoot}${path.sep}`),
+    );
+    assert.equal(second.count, 0, "unchanged cached archive tree must require 0 readdir calls");
   });
 });
 
@@ -624,15 +617,25 @@ test("lightweight flag is an alias for bounded background sync", async () => {
       "019f16bd-6aaa-7777-8888-999999999999",
       58,
     );
+    const claudeRoot = path.join(home, ".claude");
+    await fs.mkdir(path.join(claudeRoot, "projects", "sample"), { recursive: true });
 
-    await cmdSync(["--auto", "--lightweight"]);
+    const { count: claudeReads } = await countReaddir(
+      () => cmdSync(["--auto", "--lightweight"]),
+      (target) => target === claudeRoot || target.startsWith(`${claudeRoot}${path.sep}`),
+    );
 
-    // The lightweight alias still performs the one-time fork archive backfill
-    // on a fresh install, so the archived rollout counts here too: both files
-    // share the 2026-06-30 hour, folding into one 36+58=94 bucket row.
+    assert.equal(claudeReads, 0, "lightweight sync must skip broad non-lightweight provider roots");
     const queue = await fs.readFile(path.join(home, ".tokentracker", "tracker", "queue.jsonl"), "utf8");
     assert.match(queue, /"source":"codex"/);
     assert.match(queue, /"total_tokens":94/);
+
+    const archiveRoot = path.join(codexHome, "archived_sessions");
+    const { count: repeatArchiveReads } = await countReaddir(
+      () => cmdSync(["--auto", "--lightweight"]),
+      (target) => target === archiveRoot || target.startsWith(`${archiveRoot}${path.sep}`),
+    );
+    assert.equal(repeatArchiveReads, 0, "repeat lightweight sync must reuse cached archive inventory");
   });
 });
 
@@ -668,11 +671,11 @@ test("second unchanged background sync does not deep-read archive descendants or
         () => cmdSync(["--auto", "--background"]),
         (target) => target === historicalRolloutPath,
       ),
-      (target) => target.startsWith(`${archiveRoot}${path.sep}`),
+      (target) => target === archiveRoot || target.startsWith(`${archiveRoot}${path.sep}`),
     );
     const after = await fs.readFile(queuePath, "utf8");
 
-    assert.equal(archiveReads, 0, "second background sync must not readdir descendants under archived_sessions");
+    assert.equal(archiveReads, 0, "second background sync must not readdir archived_sessions or its descendants");
     assert.equal(
       historicalStats.count,
       0,
@@ -680,10 +683,7 @@ test("second unchanged background sync does not deep-read archive descendants or
     );
     assert.equal(after, before, "idle background sync must leave Codex queue output stable");
     assert.match(after, /"total_tokens":17/);
-    // The first sync's archive backfill folds the nested archive (67) into the
-    // same hourly bucket as the live rollout (41) — one row, 108 total.
     assert.match(after, /"total_tokens":108/);
-    assert.doesNotMatch(after, /"total_tokens":67/);
   });
 });
 
