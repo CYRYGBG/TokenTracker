@@ -1,5 +1,28 @@
 # UPSTREAM 跟踪与 Fork 改动地图
 
+## 2026-12-30 personal-v1.5.25 集成检查点
+
+发布前 `git fetch upstream`：`upstream/main` 由 `c2340f51` 前移到 `1a4962ab`（v1.5.73，7 个提交），本轮已一并评估。集成基线 `4346546c`（main，1.5.24 之后），发布源码 `16677d06`（标签 `personal-v1.5.25`）。
+
+**采纳（按内容套用，保留上游作者；三组并行移植后并入 main）**：
+
+| 上游 | 内容 | fork 提交 | 验证 |
+|---|---|---|---|
+| `9a02bce1` #1341、`cdb7a9a3` #1339 | Copilot/CodeBuddy/Kimi：同步期间只写一半的记录也计入 | `c3264197`、`7f699a5f` | 上游用例全过 |
+| `4106eede` #1333、`56a75653`、`652ac3a7`、`36d80fcd` 的 rollout 部分 | Antigravity：fork 与 `/btw` 会话不再为继承历史计费（extractor rev 3→4、session version 2→3）、孤儿 generation、借用已完成步骤排除 | `4ad7849d`、`aea382bc`、`f0ba4290`、`f9d88a26` | 核心函数与上游逐行一致（程序化 diff）；rollout-parser Antigravity 55/55 |
+| `d6895fe0` | Codex 归档用带 stat 缓存的清单做后台扫描；**`codexArchiveBackfill_2026_10_fork` 键保留**（降级为"完成过完整归档扫描"的标记） | `c561995c` | 新 `codex-archive-inventory` 6/6、codex-source-scoped-cache 26/26 |
+| `4266a2ef` #1189 | FreePi CLI 采集器（前两轮登记的"下轮带上"） | `27f486f2` | 上游用例 21/21 + parser 7/7；README 登记 49 工具 |
+| `c57bdfd0` + `36d80fcd` 的 macOS 部分 | 熄屏/锁屏（机器醒着）只保留 5 分钟采集同步，暂停 UI/额度轮询；睡眠全停 | `7c0a076f`、`0ac37054` | `BackgroundRefreshPolicyTests` 29 项（CLT 站桩）+ fork 守卫用例 |
+| `754f943c` | 远程徽章图片不再拖住加载遮罩（内容感知揭示 + 3 秒兜底） | `331e421a` | `macos-dashboard-reveal` 3/3 |
+| `10c02c72` #1326、`82b263e3` #1330、`fa0f2e4d` #1354 | 官方价：Claude 新一代、GPT-6.3 Astra Law、Kimi K3.2 Flash、OpenAI Cyber、Spark-X2.6 | `c94597a5`、`981986cd`、`462f697d` | 定价批 318 项 295 过/23 跳（全为官方云比对）；官方定价页逐项核对 |
+| `3c3cb322` #1325 | 热路径记忆化（定价正缓存、LiteLLM 预索引、时区日键、运行时 HTML） | `64986571` | `hot-path-memoization` 5/5；"手动刷新换表 / 冻结估值不动"有专钉用例；删除清理点即红（变异验证）；matcher 差分 252,288 次查找 0 不一致 |
+| `db3f2dc8` #1338 | dashboard 依赖组（收窄：跳过 sentry/posthog） | `41e33ac8` | vitest 与升级前逐条相同；逐路由像素对照 0 差异 |
+| `9f8c39d1` #1371 | 语言选择器用母语名（fork 本就有 fr locale，干净套用） | `b8b391be` | 上游用例 7/7 |
+
+**评估后不采纳**：`b6781df2`（CLI 新版本提示，指向官方渠道）、`c0159e37`/`17af2c04`/`6aaf1604`（官方云）、`7feb9a00`（自部署站点）、`73ce21e8`（排行榜徽章）、`7227b139`/`7c1d9727`/`20db2500`/`e43be26b`/`0eb73373`/`d7a02fc8`（OpenKodo/Doubao/Qoder：本机未用，下次额度集成轮一并评估）、`eac7cb70`（Liquid Glass 视觉打磨，改动面大、收益纯视觉，留待下轮单独评估）、`cbaf8b10`（菜单栏图标 Core Animation 动画，同上）、`4d728375`/`b07a4fc1`/`d1142440`/`0494729e`/`658cdff7`/`e0578907`（官方账号视图与趋势重设计，fork 视图分叉）、`31b91aa0`/`6f6a2bcf`（outcomes 质量每美元，fork 未启用该面）。`575d0dfc`/`7112f176` 为合并提交，内容已按上面四行入。
+
+**本轮顺带对照**：本机 Codex 额度停摆的直接原因（进程启动早于代理出现、之后一直直连）**上游同样存在**（`proxy-env.js` 与 fork 相同，只决定一次），上游自己的 issue 区未见同报。fork 修法（`syncProxyDispatcher` 每轮额度读取/同步周期重对齐）是 fork 自有改动。
+
 ## 2026-12-28 检查点（personal-v1.5.24 开发前 fetch；未集成）
 
 按规范在动手前 `git fetch upstream`：`upstream/main` 由 2026-12-27 复核时的 `6f6a2bcf` 前移到 `c2340f51`（2026-12-27 21:46，3 个提交，新标签 v1.5.71）。

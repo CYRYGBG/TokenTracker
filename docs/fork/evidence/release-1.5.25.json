@@ -1,0 +1,75 @@
+{
+  "release": "personal-v1.5.25",
+  "sourceSha": "16677d06fef23b8eefaaa420dd3693ac3320d5ce",
+  "releaseId": 503332286,
+  "url": "https://github.com/CYRYGBG/TokenTracker/releases/tag/personal-v1.5.25",
+  "createdAtUTC": "2026-12-30T03:18:23.000Z",
+  "assets": [
+    {
+      "name": "TokenTrackerPersonal-macOS-arm64.dmg",
+      "bytes": 75137202,
+      "sha256": "1cb9c4ad6d5228af9f3c71c2036722b88e6473ef5a3ab4aaa28c396eb9306772"
+    },
+    {
+      "name": "TokenTrackerPersonal-Windows-x64-Setup.exe",
+      "bytes": 381935031,
+      "sha256": "586044ccc869af1354ffcdeb507a2fe1920203657a3b80c58f4634ae0732e331"
+    },
+    {
+      "name": "SHA256SUMS.txt",
+      "bytes": 212,
+      "sha256": "ca4176fcb1f0c0872c03efe3e8ede78c47ff49e924a0421ea2b649eb640e3e0c"
+    }
+  ],
+  "checks": {
+    "serverDigestsMatchLocalAndSums": true,
+    "anonymousHeads302": true,
+    "anonymousDownloadsByteIdentical": [
+      "SHA256SUMS.txt",
+      "TokenTrackerPersonal-macOS-arm64.dmg",
+      "TokenTrackerPersonal-Windows-x64-Setup.exe"
+    ],
+    "releasesLatest": "personal-v1.5.25"
+  },
+  "verification": {
+    "nodeFullSuite": "5659 tests / 5618 pass / 0 fail / 41 skipped (ci:local, keychain guard, env -u ANTHROPIC_*)",
+    "agentDocsAlignment": "4/4 plus full file 8/8 after doc edits",
+    "dashboard": {
+      "vitest": "1580: 1571 pass / 9 baseline (api.account-cache 7, SettingsPage 1, MenuBarSection 1)",
+      "lint": 0,
+      "typecheck": 0,
+      "build": "ok"
+    },
+    "dotnet": "193/193",
+    "swiftTypecheck": "0 errors (CLT swiftc -typecheck)",
+    "macOS": {
+      "dmgBytes": 75137202,
+      "hdiutilVerify": "VALID",
+      "codesign": "ok",
+      "forkArtifacts": "pass (staging refresh + embedded smoke + official sentinel untouched)",
+      "isolatedLaunch": "loopback-only :17897, personal dir created, official sentinel ABSENT, codex quota LIVE via provider-api (5h 61% at probe time), clean exit, port released"
+    },
+    "windows": {
+      "setupBytes": 381935031,
+      "verifyPackage": "391 inputs matched / 2970 files / sourceSha=16677d06",
+      "iscc": "6.7.3 under CrossOver tt-inno10, 80.9s",
+      "wineTests": "92 tests / 88 pass / 0 fail / 4 skipped (packaged node.exe, keychain guard, guard log empty)",
+      "wineServiceSmoke": "isolated HOME :17898, endpoints 200, clean env after first attempt inherited ANTHROPIC_* (relaunched with env -u)"
+    },
+    "realDataRegression": "isolated HOME with symlinked sources: run1 +1 codex bucket +14,991 (archived tail the old parser missed; +2 live-window buckets from this session), runs 2-3 zero delta (idempotent); zero keychain attempts",
+    "panelRender": "offscreen renders of the expired-window dash row: codex-expired-window-panel-1.5.25-{light,dark}.png"
+  },
+  "localInstall": {
+    "authorizedByUserTask": "把我本电脑的版本也进行相应的更新",
+    "steps": "AppleScript quit -> delete old bundle -> clean copy from verified DMG -> codesign OK -> clean-env open --startup",
+    "installedVersion": "1.5.25",
+    "serverEnvSuspiciousVars": 0,
+    "collectionResumed": "queue mtime 11:14 immediately after launch",
+    "codexAfterInstall": "stale=false, provenance=provider-api, 5h=100% 7d=16%"
+  },
+  "notes": [
+    "DMG built from the working tree whose content equals release commit 16677d06 (version bump was uncommitted-but-present at build time; src/bin/dashboard payload verified byte-identical to workspace).",
+    "Mac-side build reused the existing macOS EmbeddedServer node_modules; staging payloads (macOS + Windows) refreshed from workspace before verification.",
+    "Wine sync-failure rehearsal (fork-sync-health E2E) not repeated this round: that module is untouched by 1.5.25; unit tests ran 13/13 under wine."
+  ]
+}

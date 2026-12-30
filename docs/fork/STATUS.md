@@ -2,10 +2,27 @@
 
 > 每次任务结束时更新。区分"设计完成 / 代码完成 / 测试通过 / 平台构建通过 / 真实网盘与双机实测通过"。
 
-**更新时间**：2026-12-28（personal-v1.5.24 已发布：Antigravity 额度只显示 Gemini，见下一条目）
-**当前阶段**：**personal-v1.5.24 已发布**（latest，tag/源码 `a11f377c`）。出货线 = `codex/personal-release-20261027`，标签之后只有文档、证据与构建辅助脚本提交。本机 Mac 已于 2026-12-28 12:46 经用户明确授权覆盖安装为 1.5.24（正常退出 → 先删旧包再干净替换 → 干净环境启动；采集与队列节奏立即恢复，WebDAV 无失败记录）；Windows 由用户在应用内更新。1.5.20 / 1.4.17 的草稿 release 与标签保持原样。
+**更新时间**：2026-12-30（personal-v1.5.25 已发布：Codex 五小时额度修复 + 上游批次，见下一条目）
+**当前阶段**：**personal-v1.5.25 已发布**（latest，tag/源码 `16677d06`）。本机 Mac 已于 2026-12-30 11:14 经用户任务授权覆盖安装为 1.5.25（正常退出 → 先删旧包再干净替换 → 干净环境 `open --startup`）；安装后 Codex 额度实时读取（provider-api、非 stale），采集立即恢复，服务进程环境无会话变量残留。Windows 由用户在应用内更新。1.5.20 / 1.4.17 的草稿 release 与标签保持原样。
 
-## 本轮：personal-v1.5.24 — Antigravity 额度只显示 Gemini + 修复本地读取失效（2026-12-28，Mac 侧）
+## 本轮：personal-v1.5.25 — Codex 五小时额度修复 + 三路上游批次（2026-12-29 至 12-30，Mac 侧）
+
+- **本轮授权**：用户发来截图说面板里 Codex 的五小时额度不显示，要求修复；同时调查官方仓库近期更新并跟进值得跟进的更新；最后发布双系统新版本并更新本机电脑版本，"后续无人值守，请你依此完成任务"。沿既定发布模式：不发布 npm、不写上游、不动 Actions。截图未随消息到达本会话，改为在本机复现。
+- **根因（本机实测证据链）**：面板显示的是 12-28 15:32 的磁盘缓存（stale:true、5h 窗口因 reset 过期被丢、只剩 7d 一行）。实时读取自 12-28 15:40 起一直失败：serve 进程 12-28 12:47 启动时，Clash Verge 随系统重启自启但内核 12:57 才起来（其日志为证），`bin/tracker.js` 启动时没探测到系统代理 → 进程一直**直连**；用户 17:10 把 Clash 从 TUN 切到系统代理模式后其它程序都恢复了，唯独这个常驻进程不改（lsof 显示它直连 Cloudflare/阿里云 IP，无 7897 连接）。chatgpt.com 在该网络直连被 RST（探针 64ms ECONNRESET，走代理 200）。
+- **修复 1：常驻进程跟随系统代理**（`46a04ab9`）——`syncProxyDispatcher`：每轮额度读取（未命中缓存时）与每个 WebDAV 周期、本地同步端点调用前重新解析系统代理，变了就换全局 dispatcher（出现/关闭/换端口三个方向都覆盖）；只在启动时已 apply 过代理的进程里生效，manual/off/env 三种模式绝不覆盖。真回环代理测试重演全程：直连启动 → 系统出现代理后全局 fetch 改走代理 → 代理关闭恢复直连（`fork-proxy-follow` 10 项）。
+- **修复 1b：单飞原子性回归**——初版把代理同步 `await` 在额度轮里，破坏了"join 判定 → 注册 in-flight"的同步序列，两个并发调用各起一轮抓取（被上游 #1200 既有用例抓到，`2≠1`）。改为严格同步调用（`a05d425b`），并补并发钉子（一次代理同步、一轮抓取）。
+- **修复 2：过期窗口不再无声消失**（同 `46a04ab9`）——`limits-cache` 新增 opt-in `expired_windows`（Codex 启用）：读缓存时被 reset 门丢掉的窗口按键名上报；macOS 面板与网页仪表盘对这类窗口保留行、画空轨道 + "—"（菜单栏"无读数"的既有约定），过期百分比仍然绝不展示。离屏渲染双外观证据 `codex-expired-window-panel-1.5.25-{light,dark}.png`。
+- **上游批次**（三路并行移植，对照表与取舍见 `UPSTREAM.md` 2026-12-30 检查点）：采集层 8 提交（半写记录、Antigravity 继承计费链、Codex 归档 stat 缓存扫描、FreePi 采集器）、macOS 原生 4 提交（熄屏同步、加载遮罩、评审竞态）、定价与热路径 5 提交（#1326/#1330/#1354/#1325/#1338 收窄版）+ 语言名 `b8b391be`；SEO 内容块移除 `33b55939`（种子块 + JSON-LD + vite 路由 SEO 机器 + vercel/sitemap/robots）。分身报告要点：Antigravity 核心解析函数与上游逐行一致；`codexArchiveBackfill_2026_10_fork` 键保留；#1325 记忆化通过变异验证且"手动刷新换表、冻结估值不动"有专钉用例；本机在用 11 个模型价格一个都没变（`fork-price-fixes.js` 无需新增）。
+- **验证记录**（最终源码 `16677d06`）：
+  - Node 全量 5659：5618 过 / **0 失败** / 41 跳过（`ci:local`，钥匙串守卫全程零触发，`env -u ANTHROPIC_*`）。dashboard vitest 1580：1571 过 / 9 既有基线（api.account-cache 7、SettingsPage 1、MenuBarSection 1）；lint/typecheck/build 全绿。校验器（copy/locale/guardrails/versions）与 `agent-docs-alignment` 全绿。`dotnet test` 193/193。Swift `swiftc -typecheck` 0 错误。
+  - 真实数据回归（隔离 HOME + 链接真实源目录；不带链接时所有采集器静默跳过、回归无效——已写进 README 坑单）：第一轮 +1 个 Codex 桶 +14,991（归档尾巴，旧解析器读不到、真机升级后同样会补上）+2 个当前半小时窗口桶（本会话自身用量）；第二、三轮零变化（幂等）；钥匙串零调用。**新发现搬迁陷阱**：游标按源日志绝对路径做键，特定搬迁形态会让 Antigravity 桶首读翻倍（新旧解析器一致，非本轮引入）——已写进 README。
+  - **macOS**：DMG 75,137,202 B sha256 `1cb9c4ad…`，`hdiutil verify` VALID、codesign OK、`fork-artifacts` 通过（包内 src/bin/dashboard 与工作区逐字节一致 + 打包内 CLI 冒烟：隔离 HOME、断网、官方目录哨兵未动、额度缓存写进个人根、正常退出）。隔离真机启动（只读挂载 DMG、隔离 HOME、:17897、链接真实 `~/.codex`、钥匙串守卫）：仅回环监听、官方目录哨兵 ABSENT、**Codex 额度实时读取（provider-api、5h 61% / 7d 9%）**、正常退出端口释放。本机的 `xcodebuild` 不可用（仅 CLT），编译验证走 `build-personal-macos.py` + `swiftc -typecheck`。
+  - **Windows**：Setup 381,935,031 B sha256 `586044cc…`；`verify-windows-package` 391 输入一致 / 2970 文件 / sourceSha=发布提交；ISCC 6.7.3（CrossOver `tt-inno10`）80.9s。Wine `tt-smoke64`：打包内 `node.exe` 跑 11 个 fork 用例文件 92 项 = 88 过 / 0 失败 / 4 跳过（守卫日志为空 = 零钥匙串调用）；打包内服务隔离 HOME :17898 端点 200。**注意**：第一遍冒烟把这个会话的 `ANTHROPIC_BASE_URL`（bigmodel）带了进去（claude 行在隔离 HOME 里读出真实自定义后端——正是 1.5.22 那条教训），`env -u` 重启后干净。**Windows 实机仍未验收**。
+  - 发布：分支与标签 `personal-v1.5.25` → `16677d06` 已推送；main 顺带并入了远端十月遗留的 5 个 CI 提交（工作流 add/add 冲突保留本地较新版本）。release 503332286 公开并设为 latest；三资产服务端 digest 与本地、`SHA256SUMS.txt` 逐项一致；匿名 HEAD 302、匿名完整下载（SUMS/DMG/Setup）逐字节一致。证据 `docs/fork/evidence/release-1.5.25.json`。
+  - **本机覆盖安装（任务内授权）**：AppleScript 正常退出 → 先删旧包再从核验过的 DMG 干净替换（codesign OK）→ `env -i … open --startup` 干净环境启动；服务进程无会话变量（可疑环境变量 0）；启动后额度实时（stale=false、provider-api、5h 100% / 7d 16%——5h 窗口今天被本轮工作用满，诚实记录）；queue 立即恢复推进。
+- **未验证 / 已知残留**：Windows 实机（安装、托盘、应用内更新到 1.5.25）；Wine 的"同步子进程失败可见"整链重演本轮未重复（模块未动，单元 13/13）；`dashboard/index.html` 头部的 OG/twitter 占位 meta 与 `dashboard/public/` 的官网静态残留（privacy/terms/pricing/iphone/feed/llms/indexnow 等）仍在，运行时无网络请求，下轮清理；`scripts/fork-ui-smoke.cjs` 过时（等 `/devices` 标题，应用早已重定向 `/settings?section=sync`），本轮以逐路由像素对照替代；代理跟随的 scutil 探测是同步 `spawnSync`（≤2s 上限），每轮额度读取/同步周期至多一次。
+
+## 上一轮：personal-v1.5.24 — Antigravity 额度只显示 Gemini + 修复本地读取失效（2026-12-28，Mac 侧）
 
 - **本轮授权**：用户发来 macOS 面板截图（Antigravity 显示 "Cl 5h 100% / Cl 7d 100%"）说：这里展示的 antigravity 额度并不是 Gemini 模型的额度而是 Claude 模型的额度（套餐附带、并不常用），不需要展示这个，需要展示 Gemini 模型的额度；"一并修复"。沿用 1.5.23 的授权模式发布双平台新版本（不发布 npm、不写上游、不动 Actions、不覆盖安装本机应用）。
 - **排查（本机实测，全部只读、隔离或注入拒绝 runner）**：装着的 1.5.22 每次刷新都落在**远端** Cloud Code 摘要上——它只返回 "Claude and GPT models" 组（3p-weekly / 3p-5h，无 reset），Gemini 组只在 IDE 的本地语言服务里有。远端优先本不该发生：fork 是本地优先。逐层探针（进程扫描 ✓、lsof 端口 ✓、`hub_53313.json` ✓ → 本地 RPC 全挂）抓到直接原因：`requestLocalJson` 的真实路径引用 `http` / `https`，而 **`346714f1`（12-18 上游对齐）把 `node:http` / `node:https` 的 require 从模块头删掉了**，上游同期的重构把这两个导入也一并删走，fork 保留的本地路径还在用。每次本地 RPC 都抛 `ReferenceError: https is not defined` → "no working API port found" → 远端回退。既有用例全部注入 `requestFn`，所以测试一直全绿。上游 `c2340f51` 上同样没有这两个 require——上游已不依赖本地 RPC，构不成上游 bug；见 `UPSTREAM.md` 2026-12-28 条目。

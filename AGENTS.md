@@ -126,6 +126,7 @@ UTC、半小时桶、append-only；读取方按 `(source, model, hour_start)` �
 - **数据根目录按版本解析**（fork）：个人版（`TOKENTRACKER_PERSONAL=1`）的一切文件都在 `~/.tokentracker-personal`，不得读写官方的 `~/.tokentracker`；未设开关时仍用 `~/.tokentracker`。CLI 代码不直接拼官方目录名，用 `trackerRootDirName()` / `trackerRootDir()`（`src/lib/tracker-paths.js`）；原生端用 `Constants.trackerDirectory`（macOS）和 `%LOCALAPPDATA%\TokenTrackerPersonal`（Windows）。守卫：`test/fork-official-root-guard.test.js`、`test/fork-native-paths.test.js`。
 - **写进其他工具的钩子脚本带版本标记**（fork）：init 生成的 notify / OpenClaw 脚本由别的工具用自己的环境启动，生成时用 `editionEnv()` 写明版本（`src/lib/fork-edition.js`）；个人版没有 npm 包，不回退到公共包（`fallbackPackageName()`）。读别的应用存在钥匙串里的密钥被拒绝后不自动重试（`src/lib/fork-keychain-refusal.js`）。
 - **测试不读真实钥匙串**：macOS 上 `security` 读钥匙串会弹密码框，还可能读到开发者自己的凭证。会走到钥匙串的调用在测试里一律注入 `securityRunner` / `keychainReader`。
+- **常驻进程的出站代理跟随系统**（fork）：serve 只在启动时决定一次代理不够——代理应用可能晚于本进程出现、或在 TUN/系统代理间切换。每轮额度读取（未命中缓存时）、WebDAV 周期与本地同步端点先经 `syncProxyDispatcher`（`src/lib/proxy-env.js`）重对齐；它只作用于启动时已 apply 过代理的进程，manual/off/env 三种保存模式绝不覆盖，且必须是同步调用（放进 `await` 会打断额度轮的单飞注册序列，#1200 用例即红）。守卫：`test/fork-proxy-follow.test.js`。
 
 ### 解析器正确性（上游经验，长期有效）
 
