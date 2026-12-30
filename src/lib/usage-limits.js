@@ -6002,7 +6002,11 @@ function currentUsageLimits(data, injectedNowMs) {
 // dispatcher swapped or a `scutil` child spawned under them. The saved
 // preference decides the mode — never infer "system" from a missing argument,
 // which would override a manual proxy or "off" the user chose in Settings.
-async function syncOutboundProxy(options, env) {
+// Synchronous on purpose: getUsageLimits must go from "this caller fetches" to
+// registering the in-flight promise without an await in between — an await
+// there let two back-to-back callers each start a fetch round (#1200's
+// single-flight guarantee). A failing sync is swallowed by the caller's try.
+function syncOutboundProxy(options, env) {
   const proxyEnv = require("./proxy-env");
   const sync = options.proxySync === undefined ? proxyEnv.syncProxyDispatcher : options.proxySync;
   if (typeof sync !== "function") return null;
@@ -6016,7 +6020,7 @@ async function syncOutboundProxy(options, env) {
     });
   }
   try {
-    return await sync({ env: env ?? process.env, proxyConfig });
+    return sync({ env: env ?? process.env, proxyConfig });
   } catch {
     return null;
   }
@@ -6346,8 +6350,9 @@ async function getUsageLimits(options = {}) {
   // app still launching at login, or switched between TUN and system-proxy
   // mode later) otherwise stayed direct for its whole lifetime, and on a
   // network that resets chatgpt.com the Codex quota silently froze at its last
-  // reading (personal-v1.5.25). Bookkeeping only: never fail or slow a reading.
-  await syncOutboundProxy(options, env);
+  // reading (personal-v1.5.25). Bookkeeping only: never fail, never slow a
+  // reading, and strictly synchronous — see syncOutboundProxy.
+  syncOutboundProxy(options, env);
   const promise = fetchUsageLimitsUncached({
     ...options,
     env,

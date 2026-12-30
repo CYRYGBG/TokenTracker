@@ -83,19 +83,28 @@ test("public discovery surfaces describe every supported tool", () => {
   }
 
   const index = read("dashboard/index.html");
+  // The fork removed the crawlable marketing inventory from the page the local
+  // app serves (personal-v1.5.25): no tool list, no pet/widget/achievement
+  // copy, no remote assets, no JSON-LD — the discovery copy lives only in
+  // copy.csv for the official-site build.
   assert.doesNotMatch(index, /13 AI coding/);
-  assert.match(index, new RegExp(`Supported AI coding tools \\(${TOOL_COUNT}\\)`));
-  assert.match(index, /TRAE Work CN/);
-  assert.match(index, /AStudio/);
+  assert.doesNotMatch(index, new RegExp(`Supported AI coding tools \\(${TOOL_COUNT}\\)`));
+  assert.doesNotMatch(index, /TRAE Work CN/);
+  assert.doesNotMatch(index, /AStudio/);
   assert.doesNotMatch(index, /\bAcode\b/);
-  assert.match(index, /Devin CLI/);
-  assert.match(index, /Cline/);
-  assert.match(index, /DuMate/);
-  assert.match(index, /Desktop pet/);
-  assert.match(index, /Four desktop widgets/);
-  assert.match(index, /Achievements/);
-  assert.match(index, /Service Status page/);
-  assert.match(index, /__TOKENTRACKER_DISCOVERY_TRACKED_USAGE__/);
+  assert.doesNotMatch(index, /Devin CLI/);
+  assert.doesNotMatch(index, /Cline/);
+  assert.doesNotMatch(index, /DuMate/);
+  assert.doesNotMatch(index, /Desktop pet/);
+  assert.doesNotMatch(index, /Four desktop widgets/);
+  assert.doesNotMatch(index, /Achievements/);
+  assert.doesNotMatch(index, /Service Status page/);
+  assert.doesNotMatch(index, /<img\b/);
+  assert.equal(
+    (index.match(/<script\b/g) || []).length,
+    2,
+    "only the WebKit polyfill and the module entry script remain",
+  );
   assert.match(read("dashboard/src/content/copy.csv"), /landing\.discovery\.tracked_usage,.*usage limits for 19 providers/i);
 
   const llms = read("dashboard/public/llms.txt");
@@ -164,9 +173,15 @@ test("npm metadata carries the current product hook", () => {
 
 test("dashboard JSON-LD scripts parse as valid JSON", () => {
   const index = read("dashboard/index.html");
-  const blocks = [...index.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)]
+  assert.equal(
+    [...index.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].length,
+    0,
+    "the fork's served page carries no JSON-LD",
+  );
+  const share = read("dashboard/share.html");
+  const blocks = [...share.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)]
     .map((match) => match[1]);
-  assert.ok(blocks.length > 0, "dashboard/index.html includes JSON-LD");
+  assert.ok(blocks.length > 0, "dashboard/share.html includes JSON-LD");
 
   const parsed = blocks.map((block, i) => {
     try {
@@ -176,32 +191,6 @@ test("dashboard JSON-LD scripts parse as valid JSON", () => {
     }
   });
 
-  const graph = parsed.flatMap((doc) => (Array.isArray(doc["@graph"]) ? doc["@graph"] : [doc]));
-
-  const faq = graph.find((node) => node["@type"] === "FAQPage");
-  assert.ok(faq, "JSON-LD includes an FAQPage");
-  const supportedClis = (faq.mainEntity || []).find((entity) =>
-    entity.name === "Which AI coding CLIs does Token Tracker support?",
-  );
-  assert.ok(supportedClis, "FAQ includes the supported-CLIs question");
-  assert.equal(supportedClis["@type"], "Question");
-
-  const tools = graph.find((node) => node["@type"] === "ItemList" && node.name === "Supported AI coding agent CLIs");
-  assert.ok(tools, "JSON-LD includes the coding-tools ItemList");
-  assert.ok(Array.isArray(tools.itemListElement), "coding-tools ItemList is an array");
-  assert.equal(tools.itemListElement.length, TOOL_COUNT);
-  assert.equal(new Set(tools.itemListElement.map((item) => item.name)).size, TOOL_COUNT);
-  assert.ok(tools.itemListElement.some((item) => item.name === "AStudio"));
-  assert.ok(tools.itemListElement.some((item) => item.name === "LM Studio"));
-  assert.ok(tools.itemListElement.some((item) => item.name === "Unsloth Studio"));
-  assert.ok(tools.itemListElement.some((item) => item.name === "Devin CLI"));
-  assert.ok(tools.itemListElement.some((item) => item.name === "Cline"));
-  assert.ok(tools.itemListElement.some((item) => item.name === "MiniMax Code"));
-  assert.ok(tools.itemListElement.some((item) => item.name === "Command Code"));
-  assert.ok(tools.itemListElement.some((item) => item.name === "DeepAI Code"));
-  assert.ok(tools.itemListElement.some((item) => item.name === "DuMate"));
-  assert.match(supportedClis.acceptedAnswer.text, new RegExp(`${TOOL_COUNT} AI coding tools`));
-  assert.match(supportedClis.acceptedAnswer.text, /AStudio/);
-  assert.match(supportedClis.acceptedAnswer.text, /Devin CLI/);
-  assert.match(supportedClis.acceptedAnswer.text, /Command Code/);
+  // The structural FAQ/ItemList assertions guarded the seed block the fork
+  // removed; what remains to pin is that any JSON-LD kept parses cleanly.
 });

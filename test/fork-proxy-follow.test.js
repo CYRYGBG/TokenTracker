@@ -294,11 +294,60 @@ test("each uncached quota round syncs the outbound proxy first; cached rounds do
   assert.equal(calls.length, 1, "a round served from the two-minute cache does no proxy work");
 
   resetUsageLimitsCache({ invalidateInFlight: true });
-  const afterFailure = await getUsageLimits(round(async () => {
+  const afterFailure = await getUsageLimits(round(() => {
     throw new Error("scutil exploded");
   }));
   assert.ok(afterFailure && typeof afterFailure === "object", "a failing sync is swallowed");
   assert.equal(afterFailure.codex.configured, false);
+});
+
+test("concurrent callers share one round: one proxy sync, one fetch round (#1200 atomicity)", async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "tt-proxy-concurrent-"));
+  t.after(() => {
+    resetUsageLimitsCache({ invalidateInFlight: true });
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const dir = path.join(home, ".codex");
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, "auth.json"), JSON.stringify({
+    tokens: { access_token: "fixture", account_id: "account-fixture" },
+  }));
+  resetUsageLimitsCache({ invalidateInFlight: true });
+  const syncCalls = [];
+  let whamFetches = 0;
+  // One live provider (Codex), a deferred fetch: the two callers overlap
+  // inside getUsageLimits before either reaches the fetch. The proxy step
+  // between the join decision and the in-flight registration must stay
+  // synchronous, or both callers fetch.
+  let releaseFetch;
+  const gate = new Promise((resolve) => { releaseFetch = resolve; });
+  const options = () => ({
+    home,
+    trackerDir: home,
+    env: {},
+    platform: "linux",
+    hiddenProviders: USAGE_LIMITS_PROVIDER_IDS.filter((id) => id !== "codex"),
+    proxySync: (input) => { syncCalls.push(input); return { checked: false, changed: false }; },
+    async fetchImpl(url) {
+      if (url.endsWith("/wham/usage")) whamFetches += 1;
+      await gate;
+      return {
+        status: 200,
+        json: async () => ({
+          plan_type: "plus",
+          rate_limit: { primary_window: { used_percent: 5, limit_window_seconds: 18000, reset_at: Math.floor(Date.now() / 1000) + 3600 } },
+        }),
+      };
+    },
+  });
+  const first = getUsageLimits(options());
+  const second = getUsageLimits(options());
+  releaseFetch();
+  const [a, b] = await Promise.all([first, second]);
+  assert.equal(a.codex.primary_window.used_percent, 5);
+  assert.equal(b.codex.primary_window.used_percent, 5, "the joined caller gets the same round's data");
+  assert.equal(syncCalls.length, 1, "the joined caller must not repeat the proxy sync");
+  assert.equal(whamFetches, 1, "the joined caller must not start a second fetch round");
 });
 
 test("a WebDAV sync cycle through the global dispatcher syncs the proxy first; an injected fetch is left alone", async (t) => {
