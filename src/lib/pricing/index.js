@@ -58,6 +58,8 @@ const seedRaw = loadSeedSync();
 let customPrices = [];
 let customPricesKey = "[]";
 
+const MAX_POSITIVE_CACHE_ENTRIES = 4096;
+
 const state = {
   loaded: false,
   generation: 0,
@@ -67,8 +69,10 @@ const state = {
   litellmPerMillionMap: buildLitellmPerMillionMap(seedRaw), // USD/MTok
   source: Object.keys(seedRaw).length ? "seed-snapshot:sync" : null,
   // negativeCache prevents re-walking the LiteLLM map for models we've already
-  // determined are unknown. Cleared on every reload.
+  // determined are unknown; positiveCache avoids repeating normalizers, regexes,
+  // and 2.5k-key scans for known models on every queue row. Both clear on reload.
   negativeCache: new Set(),
+  positiveCache: new Map(),
   refreshPromise: null,
   refreshOptions: null,
   lastRefreshAttempt: 0,
@@ -99,6 +103,7 @@ async function ensurePricingLoaded(opts = {}) {
       state.loaded = true;
       state.revision += 1;
       state.negativeCache.clear();
+      state.positiveCache.clear();
       return state;
     } finally {
       state.loadingPromise = null;
@@ -116,7 +121,7 @@ async function reloadPricing(opts = {}) {
 function setCustomPrices(prices) {
   const key = JSON.stringify(prices);
   if (key === customPricesKey) return;
-  customPricesKey = key; customPrices = prices; state.revision++; state.negativeCache.clear();
+  customPricesKey = key; customPrices = prices; state.revision++; state.negativeCache.clear(); state.positiveCache.clear();
 }
 function customPrice(model, source) { return customPrices.find(r=>r.model===model && r.source===source); }
 function getPricingStatus() { return {source:state.source,version:state.version||'bundled-seed',updated_at:state.updatedAt||null,revision:state.revision,history_policy:'Saved ledger estimates retain their first observed price basis. Explicit re-estimation is available. Session analysis uses current rates. Provider-reported amounts and expenses are preserved.',custom_prices:customPrices}; }
@@ -144,6 +149,7 @@ function refreshPricing(opts = {}) {
       state.refreshFailed = false;
       state.revision += 1;
       state.negativeCache.clear();
+      state.positiveCache.clear();
       return true;
     } catch (_) { if (generation === state.generation) state.refreshFailed = true; return false; }
     finally { if (generation === state.generation) state.refreshPromise = null; }
@@ -173,20 +179,43 @@ function resetPricingForTests() {
   state.source = Object.keys(seedRaw).length ? "seed-snapshot:sync" : null;
   state.revision += 1;
   state.negativeCache.clear();
+  state.positiveCache.clear();
 }
 
 function getPricingRevision() {
   return state.revision;
 }
 
+function resolveLookupSource(opts) {
+  if (typeof opts === "string") return opts.toLowerCase();
+  if (opts && typeof opts.source === "string") return opts.source.toLowerCase();
+  return null;
+}
+
+function cachePositiveLookup(cacheKey, result) {
+  const promotionEndsAtMs = result.value?.ultrafast_promotion_ends_at
+    ? Date.parse(result.value.ultrafast_promotion_ends_at)
+    : NaN;
+  const entry = {
+    hit: true,
+    source: result.source,
+    value: result.value,
+    promotionEndsAtMs,
+  };
+  if (state.positiveCache.has(cacheKey)) {
+    state.positiveCache.delete(cacheKey);
+  } else if (state.positiveCache.size >= MAX_POSITIVE_CACHE_ENTRIES) {
+    state.positiveCache.delete(state.positiveCache.keys().next().value);
+  }
+  state.positiveCache.set(cacheKey, entry);
+  return entry;
+}
+
 function getModelPricing(model, opts = {}) {
   if (!model) return ZERO_PRICING;
-  let lookupSource = null;
-  if (typeof opts === "string") {
-    lookupSource = opts.toLowerCase();
-  } else if (typeof opts.source === "string") {
-    lookupSource = opts.source.toLowerCase();
-  }
+  const lookupSource = resolveLookupSource(opts);
+  // Fork: a custom price for this source + model wins over every table, before
+  // either per-revision cache is consulted.
   const custom = customPrice(model, lookupSource);
   if (custom) return {input:custom.input,output:custom.output,cache_read:custom.cache_read,cache_write:custom.cache_write};
   const cacheKey = lookupSource ? `${lookupSource}\0${model}` : model;
@@ -195,28 +224,33 @@ function getModelPricing(model, opts = {}) {
     return ZERO_PRICING;
   }
 
-  const result = lookupPricing(model, {
-    curated: curatedOverrides,
-    litellm: state.litellmPerMillionMap,
-    source: lookupSource,
-  });
-  if (result.hit) {
-    const value = result.value;
-    // Price the recorded bucket, not today's date, across the GPT-6.2 launch
-    // promotion. Undated model displays use the currently effective multiplier.
-    const at = typeof opts === "object" ? opts.at : undefined;
-    const parsed = at == null ? NaN : Date.parse(at);
-    const timestamp = Number.isFinite(parsed) ? parsed : Date.now();
-    if (value.ultrafast_promotion_ends_at &&
-        timestamp >= Date.parse(value.ultrafast_promotion_ends_at)) {
-      return { ...value, ultrafast_multiplier: value.ultrafast_regular_multiplier };
+  let cached = state.positiveCache.get(cacheKey);
+  if (!cached) {
+    const result = lookupPricing(model, {
+      curated: curatedOverrides,
+      litellm: state.litellmPerMillionMap,
+      source: lookupSource,
+    });
+    if (!result.hit) {
+      state.negativeCache.add(cacheKey);
+      if (state.refreshOptions) void refreshPricing();
+      return ZERO_PRICING;
     }
-    return value;
+    cached = cachePositiveLookup(cacheKey, result);
   }
 
-  state.negativeCache.add(cacheKey);
-  if (state.refreshOptions) void refreshPricing();
-  return ZERO_PRICING;
+  const value = cached.value;
+  // Price the recorded bucket, not today's date, across the GPT-6.2 launch
+  // promotion. Undated model displays use the currently effective multiplier.
+  if (Number.isFinite(cached.promotionEndsAtMs)) {
+    const at = typeof opts === "object" && opts !== null ? opts.at : undefined;
+    const parsed = at == null ? NaN : Date.parse(at);
+    const timestamp = Number.isFinite(parsed) ? parsed : Date.now();
+    if (timestamp >= cached.promotionEndsAtMs) {
+      return { ...value, ultrafast_multiplier: value.ultrafast_regular_multiplier };
+    }
+  }
+  return { ...value };
 }
 
 // Callers hit this once per queue row, and a miss walks the whole LiteLLM map,
@@ -255,11 +289,18 @@ function computeModelPricingInfo(model, opts, sourceKey) {
   }
   const custom = customPrice(model, sourceKey);
   if (custom) return {status:[custom.input,custom.output,custom.cache_read,custom.cache_write].some(v=>v>0)?"priced":"free",source:"custom",...getModelPricing(model,opts)};
-  const result = lookupPricing(model, {
-    curated: curatedOverrides,
-    litellm: state.litellmPerMillionMap,
-    source: sourceKey,
-  });
+  const positiveKey = model ? (sourceKey ? `${sourceKey}\0${model}` : model) : "";
+  let result = positiveKey ? state.positiveCache.get(positiveKey) : null;
+  if (!result) {
+    result = lookupPricing(model, {
+      curated: curatedOverrides,
+      litellm: state.litellmPerMillionMap,
+      source: sourceKey,
+    });
+    if (result.hit && positiveKey) {
+      cachePositiveLookup(positiveKey, result);
+    }
+  }
   const rates = getModelPricing(model, opts);
   return {
     status: !result.hit ? "unpriced" : [rates.input, rates.output, rates.cache_read, rates.cache_write]
@@ -360,7 +401,7 @@ function rowSubsetContext(row, reasoningIncludedInOutput) {
     model === "gpt-5.6" || model.includes("gpt-5.6-sol") || model.includes("gpt-6-astra") ||
     model.includes("gpt-6-sol") || model.includes("gpt-6.1-sol") ||
     model.includes("gpt-6.1-terra") || /gpt-6[.-]2-(?:astra|sol)/.test(model) ||
-    (/gpt-6[.-]3-(?:astra-healthcare|astra)(?:-?(?:low|medium|high|xhigh|max)(?:-fast)?|-fast)?$/.test(model) &&
+    (/gpt-6[.-]3-(?:astra-law|astra-healthcare|astra)(?:-?(?:low|medium|high|xhigh|max)(?:-fast)?|-fast)?$/.test(model) &&
       // Batch/Flex delivery SKUs are not Standard requests; never add the long premium.
       !/(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/i.test(model)) ||
     // GPT-6.1 Terra Healthcare long-context tier, including the dashed
@@ -369,7 +410,12 @@ function rowSubsetContext(row, reasoningIncludedInOutput) {
     /(?:^|[^a-z0-9])gpt-6[.-]1-terra-healthcare(?:(?:-?(?:low|medium|high|xhigh|max)(?:-fast)?)|-fast)?$/.test(model) ||
     // GPT-6 Luna Healthcare long-context tier. Base gpt-6-luna is pre-existing
     // and unchanged (no long-context premium applied).
-    /(?:^|[^a-z0-9])gpt-6-luna-healthcare(?:(?:-?(?:low|medium|high|xhigh|max)(?:-fast)?)|-fast)?$/.test(model);
+    /(?:^|[^a-z0-9])gpt-6-luna-healthcare(?:(?:-?(?:low|medium|high|xhigh|max)(?:-fast)?)|-fast)?$/.test(model) ||
+    // OpenAI Cyber long-context tier (>272K input: 2x input/cache, 1.5x output)
+    // for gpt-6.2-cyber and gpt-6-cyber, same alias set as the lookup matcher.
+    // gpt-5.6-cyber has no published long-context tier (max input 272K).
+    (/(?:^|[^a-z0-9])(?:gpt-6[.-]2-cyber|gpt-6-cyber)(?![0-9])(?:-(?:thinking|minimal|low|medium|high|xhigh|max))*$/.test(model) &&
+      !/(?:^|[-/:_\s.(])(?:batch|flex)(?:$|[-/:_\s.)])/i.test(model));
   // Both premium families below read "observed subset" columns: how much of the
   // row's own token columns came from requests with a given property. They are
   // annotations, never addends — total_tokens stays the sum of the base columns

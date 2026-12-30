@@ -113,6 +113,79 @@ test("live price refresh clears negative matches, keeps source rules scoped and 
     "free",
   );
 });
+test("memoized rate lookups follow a price refresh: new records take the new rate, frozen estimates keep theirs", async (t) => {
+  // Positive lookups are memoized per price table. This pins the two things that
+  // memoization must not change: a refresh swaps the table for records observed
+  // afterwards, and records estimated earlier keep the rate they were frozen with.
+  const dir = await temporary(t);
+  t.after(() => {
+    pricing.setCustomPrices([]);
+    pricing.resetPricingForTests();
+  });
+  const costs = require("../src/lib/fork-costs");
+  const cachePath = path.join(dir, "pricing.json");
+  const catalog = (input) => async () => ({
+    "fixture-memo-model": {
+      input_cost_per_token: input / 1e6,
+      output_cost_per_token: (2 * input) / 1e6,
+    },
+  });
+  const record = (hour_start) => ({
+    source: "codex",
+    model: "fixture-memo-model",
+    hour_start,
+    input_tokens: 1e6,
+    output_tokens: 1e6,
+    total_tokens: 2e6,
+  });
+  const firstHour = "2026-11-01T10:00:00Z";
+  const laterHour = "2026-11-01T11:00:00Z";
+  const price = (opts) => pricing.getModelPricing("fixture-memo-model", opts);
+  const info = (opts) => pricing.getModelPricingInfo("fixture-memo-model", opts);
+
+  await pricing.reloadPricing({ cachePath, fetchImpl: catalog(1) });
+  assert.equal(price().input, 1);
+  assert.equal(info().input, 1);
+  assert.equal(info().output, 2);
+  const first = (await costs.capture(dir, [record(firstHour)]))[0];
+  assert.equal(pricing.computeRowCost(first), 3);
+  const firstVersion = first.fork_price_version;
+  assert.equal(firstVersion, pricing.getPricingStatus().version);
+
+  // Manual refresh: nothing memoized under the old table may answer again.
+  await pricing.reloadPricing({ cachePath, fetchImpl: catalog(5) });
+  assert.equal(price().input, 5);
+  assert.equal(info().input, 5);
+  assert.equal(info().output, 10);
+  const [frozen, observed] = await costs.capture(dir, [record(firstHour), record(laterHour)]);
+  assert.equal(pricing.computeRowCost(frozen), 3, "the earlier record keeps its first estimate");
+  assert.equal(frozen.fork_price_version, firstVersion);
+  assert.equal(pricing.computeRowCost(observed), 15, "a record first observed now takes the new rate");
+  assert.notEqual(observed.fork_price_version, firstVersion);
+  assert.equal(
+    pricing.computeRowCost((await costs.capture(dir, [record(firstHour), record(laterHour)], { reestimate: true }))[0]),
+    15,
+    "an explicit re-estimation is the only thing that rewrites the earlier record",
+  );
+
+  // The scheduled refresh a lookup triggers after a miss is the same swap.
+  assert.equal(await pricing.refreshPricing({ fetchImpl: catalog(9), now: Date.now() + 120_000 }), true);
+  assert.equal(price().input, 9);
+  assert.equal(info().input, 9);
+  assert.equal(pricing.computeRowCost((await costs.capture(dir, [record("2026-11-01T12:00:00Z")]))[0]), 27);
+
+  // A custom price outranks a memoized table hit, and its removal falls back to the current table.
+  pricing.setCustomPrices([
+    { source: "codex", model: "fixture-memo-model", input: 70, output: 80, cache_read: 0, cache_write: 0 },
+  ]);
+  assert.equal(price({ source: "codex" }).input, 70);
+  assert.equal(info({ source: "codex" }).input, 70);
+  assert.equal(info({ source: "codex" }).source, "custom");
+  assert.equal(price().input, 9, "other sources keep the table rate");
+  assert.equal(pricing.computeRowCost((await costs.capture(dir, [record("2026-11-01T13:00:00Z")]))[0]), 150);
+  pricing.setCustomPrices([]);
+  assert.equal(price({ source: "codex" }).input, 9);
+});
 test("offline pricing refresh falls back to cache in the same process", async (t) => {
   const dir = await temporary(t);
   t.after(() => pricing.resetPricingForTests());
