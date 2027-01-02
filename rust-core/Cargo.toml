@@ -1,0 +1,45 @@
+[package]
+name = "tokentracker-server"
+version = "1.6.0"
+edition = "2021"
+description = "Personal AI coding usage statistics server and WebDAV sync engine in Rust"
+license = "MIT"
+
+[[bin]]
+name = "tokentracker-server"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+axum = { version = "0.7", features = ["json", "query", "tokio"] }
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
+clap = { version = "4", features = ["derive"] }
+dirs = "5"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+hex = "0.4"
+quick-xml = "0.37"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "gzip", "blocking"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "process", "fs", "signal", "io-util"] }
+toml = "0.8"
+tower-http = { version = "0.6", features = ["fs", "cors"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+walkdir = "2"
+zstd = "0.13"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Security_Cryptography", "Win32_Foundation", "Win32_System_Memory", "Win32_System_Registry"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

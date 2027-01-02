@@ -17,7 +17,7 @@ import {
 } from "../lib/auth-token";
 import { copy } from "../lib/copy";
 import { useLocale } from "../hooks/useLocale.js";
-import { useDayKey } from "../hooks/use-day-key";
+import { useDayRollover } from "../hooks/use-day-key";
 import { useCurrency } from "../hooks/useCurrency.js";
 import { useTokenFormat } from "../hooks/useTokenFormat.js";
 import { TOKEN_FORMAT_MODES } from "../lib/token-format.js";
@@ -376,7 +376,7 @@ export function DashboardPage({
   // minute; downstream memos/effects re-run when it flips at midnight.
   // Must stay above `range`: that memo's dependency array reads todayKey, and
   // a later `const` in the same scope is a TDZ crash on first render.
-  const todayKey = useDayKey({
+  const { todayKey, effectiveNow } = useDayRollover({
     timeZone,
     offsetMinutes: tzOffsetMinutes,
     now: mockNow,
@@ -391,10 +391,10 @@ export function DashboardPage({
     return getRangeForPeriod(period, {
       timeZone,
       offsetMinutes: tzOffsetMinutes,
-      now: mockNow,
+      now: effectiveNow,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- see comment above
-  }, [mockNow, period, todayKey, timeZone, tzOffsetMinutes, customFrom, customTo]);
+  }, [effectiveNow, mockNow, period, todayKey, timeZone, tzOffsetMinutes, customFrom, customTo]);
   const from = range.from;
   const to = range.to;
   const allowTimes = isLocalMode && !accountView && !publicMode && !mockEnabled && !screenshotMode;
@@ -575,7 +575,7 @@ export function DashboardPage({
     cacheKey,
     timeZone,
     tzOffsetMinutes,
-    now: mockNow,
+    now: effectiveNow,
     accountView,
     accountAccessToken,
     accountRevision,
@@ -601,7 +601,7 @@ export function DashboardPage({
     cacheKey: cacheKey ? `${cacheKey}.daily-breakdown` : "daily-breakdown",
     timeZone,
     tzOffsetMinutes,
-    now: mockNow,
+    now: effectiveNow,
     accountView,
     accountAccessToken,
     accountRevision,
@@ -689,7 +689,7 @@ export function DashboardPage({
     cacheKey,
     timeZone: trendTimeZone,
     tzOffsetMinutes: trendTzOffsetMinutes,
-    now: mockNow,
+    now: effectiveNow,
     sharedRows: shareDailyToTrend ? daily : null,
     sharedRange: shareDailyToTrend ? { from, to } : null,
     accountView,
@@ -712,7 +712,7 @@ export function DashboardPage({
       timeZone: trendTimeZone,
       tzOffsetMinutes: trendTzOffsetMinutes,
       timeWindow,
-      now: mockNow,
+      now: effectiveNow,
       // Carry the account (cross-device cloud) scope into the zoom modal so its
       // granularity drill-down reads the SAME source as the main trend chart —
       // otherwise the zoom silently shows local/default-scope data in account view.
@@ -723,7 +723,7 @@ export function DashboardPage({
       deviceId: usageDeviceId,
     }),
     [
-      baseUrl, accessToken, guestAllowed, cacheKey, trendTimeZone, trendTzOffsetMinutes, timeWindow, mockNow,
+      baseUrl, accessToken, guestAllowed, cacheKey, trendTimeZone, trendTzOffsetMinutes, timeWindow, effectiveNow,
       accountView, accountAccessToken, accountRevision, accountViewResolving,
       selectedDevice, selectedProfile,
     ],
@@ -743,7 +743,7 @@ export function DashboardPage({
     cacheKey,
     timeZone,
     tzOffsetMinutes,
-    now: mockNow,
+    now: effectiveNow,
     accountView,
     accountAccessToken,
     accountRevision,

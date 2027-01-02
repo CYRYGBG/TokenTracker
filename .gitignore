@@ -4,6 +4,7 @@ node_modules/
 # matches directories, which let two self-referential symlinks get committed.
 node_modules
 dist/
+rust-core/target/
 TokenTrackerWin/installer/runtime/
 build/
 .tmp/

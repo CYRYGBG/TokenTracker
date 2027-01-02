@@ -121,6 +121,14 @@ final class ServerManager: ObservableObject {
     private func findEmbeddedServer() -> (nodePath: String, entryPath: String)? {
         guard let resourceURL = Bundle.main.resourceURL else { return nil }
 
+        let fm = FileManager.default
+        let rustPath = resourceURL
+            .appendingPathComponent("EmbeddedServer/tokentracker-server")
+            .path
+        if fm.isExecutableFile(atPath: rustPath) {
+            return (rustPath, "")
+        }
+
         let nodePath = resourceURL
             .appendingPathComponent("EmbeddedServer/node")
             .path
@@ -128,7 +136,6 @@ final class ServerManager: ObservableObject {
             .appendingPathComponent("EmbeddedServer/tokentracker/bin/tracker.js")
             .path
 
-        let fm = FileManager.default
         guard fm.isExecutableFile(atPath: nodePath),
               fm.fileExists(atPath: entryPath) else {
             return nil
@@ -206,7 +213,8 @@ final class ServerManager: ObservableObject {
     private func launchServer(nodePath: String, entryPath: String) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: nodePath)
-        process.arguments = [entryPath, "serve", "--port", "\(Constants.serverPort)", "--no-sync", "--no-open"]
+        let serveArgs = ["serve", "--port", "\(Constants.serverPort)", "--no-sync", "--no-open"]
+        process.arguments = entryPath.isEmpty ? serveArgs : [entryPath] + serveArgs
         process.currentDirectoryURL = FileManager.default.temporaryDirectory
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
@@ -216,6 +224,11 @@ final class ServerManager: ObservableObject {
         env["NODE_ENV"] = "production"
         env["HOME"] = env["HOME"] ?? NSHomeDirectory()
         env["TOKENTRACKER_APP_SHELL"] = "macos"
+        if entryPath.isEmpty, let resourceURL = Bundle.main.resourceURL {
+            env["TOKENTRACKER_DASHBOARD_DIR"] = resourceURL
+                .appendingPathComponent("EmbeddedServer/dashboard/dist")
+                .path
+        }
         process.environment = env
 
         process.terminationHandler = { [weak self] _ in

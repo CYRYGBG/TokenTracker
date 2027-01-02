@@ -514,14 +514,7 @@ internal sealed class ServerManager : IDisposable
     // ── Runtime resolution ─────────────────────────────────────────────
 
     private static (string NodePath, string EntryPath)? FindEmbeddedServer()
-    {
-        var baseDir = AppContext.BaseDirectory;
-        var nodePath = Path.Combine(baseDir, "EmbeddedServer", "node.exe");
-        var entryPath = Path.Combine(baseDir, "EmbeddedServer", "tokentracker", "bin", "tracker.js");
-        return File.Exists(nodePath) && File.Exists(entryPath)
-            ? (nodePath, entryPath)
-            : null;
-    }
+        => EmbeddedServerLocator.FindEmbeddedServer(AppContext.BaseDirectory);
 
     /// <summary>Dev fallback: system Node + an explicit tracker.js, for self-test against the repo.</summary>
     private static (string NodePath, string EntryPath)? FindDevServer()
@@ -689,11 +682,7 @@ internal sealed class ServerManager : IDisposable
             RedirectStandardError = true,
             WorkingDirectory = Path.GetTempPath(),
         };
-        psi.ArgumentList.Add(entryPath);
-        foreach (var a in args) psi.ArgumentList.Add(a);
-        psi.Environment["TOKENTRACKER_PERSONAL"] = "1";
-        psi.Environment["NODE_ENV"] = "production";
-        psi.Environment["TOKENTRACKER_APP_SHELL"] = "windows";
+        EmbeddedServerLocator.ConfigureTrackerArgumentsAndEnvironment(psi, AppContext.BaseDirectory, entryPath, args);
         // The tray host owns the five-minute background sync timer and receives
         // completion events for the UI. Disable the embedded server's own
         // one-minute fallback to avoid sync.lock contention and stale totals.

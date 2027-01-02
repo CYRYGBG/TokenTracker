@@ -1,5 +1,29 @@
 # UPSTREAM 跟踪与 Fork 改动地图
 
+## 2027-01-02 官方近期更新评估（只读评估，未集成）
+
+按规范执行 `git fetch upstream --tags`：`upstream/main` 由 2026-12-30 检查点 `1a4962ab`（v1.5.73）前移至 `01cb90e5`（v1.5.77 及之后 5 个提交，最新提交 2027-01-02 08:26 +0800），共新增 **16 个提交**（其中 4 个为发布提交 `v1.5.74`–`v1.5.77`，12 个实质提交）。当前本地 HEAD `b2dfbe4d`（`personal-v1.5.25` 之后仅文档提交），本轮仅做全量阅读与只读评估，未改动任何源码、未构建、未发布。
+
+### 建议跟进（按优先级）
+
+| 优先级 | 上游提交 / PR | 内容 | 本 fork / 本机核实证据与移植要点 |
+|---|---|---|---|
+| **P0** | `205e512a` / #1417 | Codex 超过 256 MiB 的 `.jsonl.zst` 压缩归档改为逐行流式解压（基于 Node 22.15+ 内置 `zlib.createZstdDecompress`，8 GiB 炸弹上限；单会话多文件场景维持跳过防 OOM），同步修复 `rollout.js` 与 `codex-rollout-parser.js` | **直接命中用户核心工具与本机真实数据**：本机 `~/.codex/archived_sessions/` 有 259 个 `.jsonl.zst`，最大文件压缩 116.79 MiB、实测解压 **266.87 MiB**（另有 251.03 MiB 文件紧贴阈值）。fork 此前只在 `rollout.js` 临时把上限拉到 512 MiB，但 `codex-rollout-parser.js:46` 仍为 256 MiB，Sessions 页面仍跳过该归档。打包内置 Node 为 22.22.2 支持流式 zstd。`rollout.js` 有 1 处小冲突，移植时需**保留 `codexCollectionGaps` 缺口记录**并做双跑幂等 + 源删保史回归。 |
+| **P1** | `01cb90e5` / #1434 | Dashboard 跨本地午夜自动翻日（午夜定时器 + `focus`/`visibilitychange` 触发），同时刷新 `range` 与 `useActivityHeatmap` | **补齐 fork 既有 `useDayKey` 的真实遗漏**：fork 在 1.5.11 已有 `useDayKey`（60s 轮询）驱动 `from/to`，因此补丁在 `DashboardPage.jsx` 冲突；但核查确认 `useActivityHeatmap`（`DashboardPage.jsx:745`）仍传静态 `now: mockNow`（生产为 `null`），跨午夜后 52 周热力图不会前进，且休眠唤醒不能即时校日。建议增强 `useDayKey`（加午夜定时 + `focus`/`visibilitychange`）并接入 `useActivityHeatmap`，附上游 `DashboardPage.day-rollover.test.jsx`。 |
+| **P1–P2** | `0b239127` #1400、`49d5f29e` #1402、`d241b063` #1418、`aaa771ef` #1419、`49dcde43` #1420 | 官方价批次：LongCat-2.5 & Hy4.1 Flash；Gemini 3.6/3.7/3.8 Flash 2027 按使用时间分段定价（引入 `price_change` 调度）；腾讯 Hy4 5 折延续至 2027-03-31；Grok 5 Beta / 576k；BuildItOmi Arka | 本机个人账本已有 `workbuddy :: hy4`（5 桶 / 1.76M tokens）及大量 Gemini/Codex/GLM/DSH 用量。`#1400`、`#1419` 的 `src/` 干净套用；`#1402 → #1418 → #1420` 需按序合入并跳过 `cloudflare/worker/`、`dashboard/edge-patches/`、`migrations/` 及纯官方云对账测试。注意 `#1402` 在 `pricing/index.js`（fork 自定义价/版本字段）与 `skill-usage.js` 有小冲突；结合 `fork-costs.js` 冻结机制，新价自动作用于新观测记录、不静默改写历史。 |
+| **P2** | `54493a5b` / #1384 | Pi 会话与增量采集补计 `compaction`、`branch_summary` 与非 subagent `usage` 条目，`PI_USAGE_VERSION = 1` | 本机未用 pi，但符合"保留上游全部工具采集正确性"原则。仅 `session-analytics.js:129` 邻近一行上下文冲突，成本很低，适合采集批顺带纳入。 |
+| **P2（可选）** | `5286a0ec` / #1393 | Kimi 额度优先读 `usages`，月额度套餐不再显示卡在 0% 的虚假周额度，第三窗口文案改为 Monthly/月 | 本机未用 Kimi；`src/` 干净套用，UI 侧仅两处测试与已排除的 `WidgetSnapshotWriter.swift` 冲突（夹带的 `test/cloud-billing-*` 月末修复忽略）。可按需在额度/采集集成轮顺带收入。 |
+
+### 不建议跟进 / 暂缓
+
+| 上游提交 / 分支 | 内容 | 结论 |
+|---|---|---|
+| `61cd3cae` | 重置雷达（Reset Radar）+ 渐进式液态玻璃（Progressive Liquid Glass），+9233 行 | **不跟进**。重置雷达默认请求官方云 `api.tokentracker.cc/functions/tokentracker-reset-radar`（回退第三方公开站）并深度绑定桌宠气泡/灵动岛/庆祝动画，违背本 fork 移除官方云与装饰功能的边界（AGENTS.md §2）；渐进式液态玻璃属大改动纯视觉（与上轮已暂缓的 `eac7cb70` 同类），维护成本高。 |
+| `ff8121ab` / #1415 | `antigravity-cli-limits.js` 兼容 macOS `antigravity usage` 帮助文案 | **暂不跟进**。fork 当前走本地 IDE RPC 优先 + 仅展示 Gemini（REQUIREMENTS §15），本机未装 `agy`，此路径未启用；若日后改走官方 CLI 再一并纳入。 |
+| `078ebd4d` / #1378 | 自托管实例侧边栏显示账号名 | **不跟进**。官方账号/自托管路径已移除。 |
+| `6eb0cb54`、`a556ab3f`、`84099b57`、`9e48209a` | 发布提交 v1.5.74–v1.5.77（含宠物测试正则小修） | **不跟进**。fork 版本独立、宠物路径已移除。 |
+| 3 个未合入 Dependabot 分支 | `@sentry/node`、`@electric-sql/pglite`、`dashboard-dependencies`（`@sentry/react`/`posthog-js`/`lucide-react`/`three`） | **不急于跟进**。均非安全通告修复，其中 sentry/posthog 在 fork 跳过，其余可留到下轮集成顺带更新。 |
+
 ## 2026-12-30 personal-v1.5.25 集成检查点
 
 发布前 `git fetch upstream`：`upstream/main` 由 `c2340f51` 前移到 `1a4962ab`（v1.5.73，7 个提交），本轮已一并评估。集成基线 `4346546c`（main，1.5.24 之后），发布源码 `16677d06`（标签 `personal-v1.5.25`）。

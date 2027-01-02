@@ -79,12 +79,12 @@ def main():
     preflight()
     if args.check:
         return
+    rust_bin = ROOT / "rust-core/target/aarch64-apple-darwin/release/tokentracker-server"
     if args.prepare:
         run("npm", "ci", "--prefix", "dashboard", "--no-audit", "--no-fund")
         run("npm", "run", "dashboard:build")
-        run("bash", "TokenTrackerBar/scripts/bundle-node.sh", "--arch", "arm64")
-    for required in ("dashboard/dist/index.html", "TokenTrackerBar/EmbeddedServer/node",
-                     "TokenTrackerBar/EmbeddedServer/tokentracker/node_modules"):
+        run("cargo", "build", "--manifest-path", "rust-core/Cargo.toml", "--release", "--target", "aarch64-apple-darwin")
+    for required in ("dashboard/dist/index.html", "rust-core/target/aarch64-apple-darwin/release/tokentracker-server"):
         if not (ROOT / required).exists():
             raise RuntimeError(f"Missing {required}. Run python3 scripts/build-personal-macos.py --prepare first.")
     BUILD.mkdir(parents=True, exist_ok=True)
@@ -129,14 +129,15 @@ def main():
                  CFBundleShortVersionString=version, LSMinimumSystemVersion="12.0")
     (app / "Contents/Info.plist").write_bytes(plistlib.dumps(plist))
     shutil.copy2(ROOT / "TokenTrackerBar/TokenTrackerBar/AppIcon.icns", resources / "AppIcon.icns")
-    shutil.copytree(ROOT / "TokenTrackerBar/EmbeddedServer", resources / "EmbeddedServer")
-    payload = resources / "EmbeddedServer/tokentracker"
-    # Always copy current source and production assets, never stale staging.
-    for name in ["src", "bin", "dashboard/dist"]:
-        shutil.rmtree(payload / name)
-        shutil.copytree(ROOT / name, payload / name)
-    for name in ["package.json", "package-lock.json", "LICENSE", "THIRD_PARTY_NOTICES.md"]:
-        shutil.copy2(ROOT / name, payload / name)
+    embedded = resources / "EmbeddedServer"
+    embedded.mkdir()
+    server_dst = embedded / "tokentracker-server"
+    shutil.copy2(rust_bin, server_dst)
+    server_dst.chmod(0o755)
+    shutil.copytree(ROOT / "dashboard/dist", embedded / "dashboard/dist")
+    for forbidden in ("node", "tokentracker", "node_modules", "src", "bin"):
+        if (embedded / forbidden).exists():
+            raise RuntimeError(f"Forbidden Node runtime artifact present in EmbeddedServer: {forbidden}")
     catalogs = [ROOT / "TokenTrackerBar/TokenTrackerBar/Assets.xcassets",
                 vortex / "Sources/Vortex/Resources/Assets.xcassets"]
     for catalog in catalogs:
