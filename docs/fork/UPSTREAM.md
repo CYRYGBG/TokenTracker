@@ -1,6 +1,13 @@
 # UPSTREAM 跟踪与 Fork 改动地图
 
-## 2027-01-02 官方近期更新评估（只读评估，未集成）
+## 2027-01-02 `rust` 分支（`personal-v1.6.0`）已集成上游更新
+
+在 `upstream/main`（`01cb90e5`）只读评估基础上，已于独立 `rust` 分支（发布提交 `391f4f49`，tag `personal-v1.6.0`）在 Rust 后端 `rust-core/` 与前端 `dashboard/` 中完成以下集成，其余不建议跟进条目继续保持排除状态：
+
+- **已采纳并实现**：`205e512a`（#1417 Codex 流式 `.jsonl.zst` 解压至 8 GiB）、`01cb90e5`（#1434 `useDayKey` + 跨午夜/`focus`/`visibilitychange` + 热力图刷新）、`#1400/#1402/#1418/#1419/#1420`（`curated-overrides.json` + Rust 分段定价/价格匹配）、`54493a5b`（#1384 Pi `compaction`/`branch_summary`/非子代理 `usage` 采集）、`5286a0ec`（#1393 Kimi 月额度 `usages` + 菜单栏显示增强）。
+- **未跟进**：`61cd3cae`（重置雷达依赖官方云/桌宠与液态玻璃）、`ff8121ab`（未启用的 Antigravity CLI 路径）、`078ebd4d`（官方自托管账号）、官方发布提交 `v1.5.74–v1.5.77` 与 3 个非安全 Dependabot 分支。
+
+## 2027-01-02 官方近期更新评估（只读基线档案）
 
 按规范执行 `git fetch upstream --tags`：`upstream/main` 由 2026-12-30 检查点 `1a4962ab`（v1.5.73）前移至 `01cb90e5`（v1.5.77 及之后 5 个提交，最新提交 2027-01-02 08:26 +0800），共新增 **16 个提交**（其中 4 个为发布提交 `v1.5.74`–`v1.5.77`，12 个实质提交）。当前本地 HEAD `b2dfbe4d`（`personal-v1.5.25` 之后仅文档提交），本轮仅做全量阅读与只读评估，未改动任何源码、未构建、未发布。
 

@@ -1,0 +1,78 @@
+{
+  "release": "personal-v1.6.0",
+  "branch": "rust",
+  "sourceSha": "391f4f493d1a028817396e660f9ac9ac683af988",
+  "releaseId": 507397221,
+  "url": "https://github.com/CYRYGBG/TokenTracker/releases/tag/personal-v1.6.0",
+  "createdAt": "2027-01-02T16:27:05+08:00",
+  "assets": [
+    {
+      "name": "TokenTrackerPersonal-macOS-arm64.dmg",
+      "bytes": 14259057,
+      "sha256": "8ccc6978c87f6fae483124986b08f52f46a624fcc4288dbba90697f480ea6d7a"
+    },
+    {
+      "name": "TokenTrackerPersonal-Windows-x64-Setup.exe",
+      "bytes": 357137875,
+      "sha256": "9356e1ed8b3440989bcbe992e1bdb3567fcf3e0a2ff2b0f2adebb7aa4e862e32"
+    },
+    {
+      "name": "SHA256SUMS.txt",
+      "bytes": 212,
+      "sha256": "d459792af980f6c3f4c52fbae49e81b5f45f6a1fc0f2531adfa5af7956d9a192"
+    }
+  ],
+  "checks": {
+    "serverSizesMatchLocal": true,
+    "anonymousDownloadsChecksumOK": true,
+    "anonymousSumsByteIdentical": true,
+    "releasesLatest": "personal-v1.6.0"
+  },
+  "verification": {
+    "cargoTest": "12 passed / 0 failed (aarch64-apple-darwin debug)",
+    "cargoCrossBuild": "aarch64-apple-darwin release + x86_64-pc-windows-gnu release exit 0",
+    "realDataParityAndDoubleSync": {
+      "isolatedTempCloneTokens": 30942157304,
+      "isolatedTempCloneCostUsd": 7349.931932,
+      "deltaVsJs": 0.0,
+      "daysMatched": 124,
+      "sourcesMatched": 6,
+      "heatmapDaysMatched": 193,
+      "topProjectsMatched": 10,
+      "devicesMatched": 3,
+      "sync1": {
+        "files_processed": 18677,
+        "buckets_written": 2011,
+        "project_buckets_written": 1541,
+        "skipped_files": 0
+      },
+      "sync2": {
+        "files_processed": 0,
+        "buckets_written": 0,
+        "project_buckets_written": 0,
+        "skipped_files": 0
+      }
+    },
+    "dotnet": "194 passed / 0 failed / 0 skipped (including ServerManagerRustTests)",
+    "dashboard": {
+      "vitest": "184/187 files (1578/1587 tests) pass; 3 legacy suites (api.account-cache, SettingsPage, MenuBarSection)",
+      "lint": 0,
+      "typecheck": 0,
+      "validateCopy": "2641 entries pass",
+      "validateLocale": "100% zh/zh-TW pass",
+      "build": "ok"
+    },
+    "macOS": {
+      "dmgBytes": 14259057,
+      "embeddedServer": ["dashboard", "tokentracker-server"],
+      "zeroNodeRuntime": true,
+      "isolatedDmgSmoke": "mounted DMG, :17897, isolated HOME, official dir absent, serverVersion=1.6.0, clean SIGTERM child exit in 0.2s"
+    },
+    "windows": {
+      "setupBytes": 357137875,
+      "verifyPackage": "455 files, zero Node.js artifacts, version=1.6.0",
+      "iscc": "6.7.3 under CrossOver tt-inno10, 56.425s",
+      "wineSmoke": "tt-smoke64 bottle, tokentracker-server.exe :17898 isolated HOME, serverVersion=1.6.0, /api/runtime-config.js and /functions/tokentracker-usage-summary HTTP 200"
+    }
+  }
+}

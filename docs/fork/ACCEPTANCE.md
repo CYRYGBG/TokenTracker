@@ -105,3 +105,14 @@
 | Windows 包 | 本机交叉构建；`verify-windows-package` 393 输入一致；打包内 `node.exe` 在 Wine 下跑 8 个 fork 用例文件全过（`fork-antigravity-quota` 20/20）；打包内服务同步失败重演通过。**Windows 实机仍未验收** |
 | 发布 | 验证通过：release 500260607 公开（2026-12-28T02:59:04Z，latest），三资产服务端 SHA-256 与本地、`SHA256SUMS.txt` 逐项一致；匿名 HEAD 200；匿名完整下载与本地逐字节一致（见 `evidence/release-1.5.24.json`） |
 | 回归 | Node 5566：5531 过 / 0 失败 / 35 跳过；dashboard vitest 1568 过（9 既有基线 + 1 条满载抖动单跑通过）、typecheck / lint / build 通过；copy / locale / guardrails / ui-hardcode / bot-frames / versions 校验器全绿 |
+
+## 1.6.0 新增验收（2027-01-02，`rust` 分支）
+
+| 项目 | 结果 |
+|---|---|
+| 全量 Rust 后端与双平台编译 | 验证通过：`rust-core/`（Axum + Rustls + Bundled SQLite + Streaming Zstd），`cargo test` 12/12 通过；`aarch64-apple-darwin` 与 `x86_64-pc-windows-gnu` Release 双目标交叉编译通过 |
+| 真实个人账本双端一致性与双跑零重复 | 验证通过（隔离副本，未改真实 `~/.tokentracker-personal`）：Summary / Daily (124d) / Breakdown (6 源) / Heatmap (193d) / Top-10 Projects / Devices (3 设备) / Report 与 JS 基准完全对齐（`30,942,157,304` tokens，`\$7,349.931932`，`delta = 0.000000`）；首次同步 18,677 文件（含 266.87 MiB `.zst`）写入 2,011 桶 + 1,541 项目桶（`skipped_files = 0`），第二次连续同步写入 0 条 |
+| 上游核心更新集成 | 验证通过：`#1417` 流式 `.zst`、`#1434` 午夜翻日（`DashboardPage.day-rollover.test.jsx`）、`#1400/#1402/#1418/#1419/#1420` 分段定价、`#1384` Pi 补计、`#1393` Kimi `usages` 与菜单栏展示均通过对应单元测试与端到端校验 |
+| macOS 安装包（零 Node.js 运行时） | 验证通过：DMG `14,259,057` bytes，ad-hoc 签名通过；`EmbeddedServer` 仅含 `tokentracker-server` + `dashboard/dist`；只读挂载、隔离 HOME `:17897` 启动返回 `serverVersion: "1.6.0"`、未建 `~/.tokentracker`、子进程 `SIGTERM` 0.2s 干净退出 |
+| Windows 安装包（零 Node.js 运行时） | 构建与 Wine 冒烟通过：`.NET` 194/194（含 `ServerManagerRustTests`）；`verify-windows-package` 455 文件、零 Node 产物；ISCC 6.7.3 编译 `357,137,875` bytes Setup；Wine `tt-smoke64` 隔离冒烟 `:17898` 返回 `serverVersion: "1.6.0"` 及 HTTP 200。**Windows 实机安装升级待用户在真机点击更新验收** |
+| 发布与匿名下载校验 | 验证通过：GitHub Release `507397221`（tag `personal-v1.6.0`，`latest`）公开，三资产大小精确匹配，匿名下载 `shasum -a 256 -c SHA256SUMS.txt` 逐字节通过（见 `evidence/release-1.6.0.json`） |

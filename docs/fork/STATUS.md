@@ -2,20 +2,26 @@
 
 > 每次任务结束时更新。区分"设计完成 / 代码完成 / 测试通过 / 平台构建通过 / 真实网盘与双机实测通过"。
 
-**更新时间**：2027-01-02（完成项目全量阅读与上游 `1a4962ab..01cb90e5` 只读评估，未改源码）
-**当前阶段**：**personal-v1.5.25 已发布**（latest，tag/源码 `16677d06`）。本机 Mac 已于 2026-12-30 11:14 经用户任务授权覆盖安装为 1.5.25（正常退出 → 先删旧包再干净替换 → 干净环境 `open --startup`）；安装后 Codex 额度实时读取（provider-api、非 stale），采集立即恢复，服务进程环境无会话变量残留。Windows 由用户在应用内更新。1.5.20 / 1.4.17 的草稿 release 与标签保持原样。
+**更新时间**：2027-01-02（`rust` 分支完成全量 Rust 后端重写 + 上游关键更新集成并发布 `personal-v1.6.0`）
+**当前阶段**：**`personal-v1.6.0` 已发布**（latest，分支 `rust`，源码提交 `391f4f49` / tag `personal-v1.6.0`）。全量 Rust 后端 `tokentracker-server` 已替换 Node.js 运行时并集成 `#1417`、`#1434`、`#1400/#1402/#1418/#1419/#1420`、`#1384`、`#1393`；macOS arm64 DMG 与 Windows x64 Setup 安装包均已上传公开并完成匿名校验下载。原个人版应用可直接通过应用内更新升级；未覆盖安装本机 `/Applications/TokenTrackerPersonal.app`，未改动真实 `~/.tokentracker-personal`。
 
-## 2027-01-02 上游更新调研与项目体检（只读评估，未改源码）
+## 本轮：personal-v1.6.0 — 全量 Rust 后端重写 + 上游关键更新（2027-01-02，Mac 侧，无人值守发布）
 
-- **做了什么**：全量阅读本仓库文档与核心模块（CLI / fork 同步与长期存储 / Dashboard / macOS / Windows），`git fetch upstream --tags` 将 `upstream/main` 更新至 `01cb90e5`（v1.5.77 之后 5 提交，新增 16 提交），逐项审阅 diff、对 HEAD 执行 `git apply --check` 干跑，并只读核对本机个人账本模型分布与 `~/.codex/archived_sessions/` 压缩归档解压体积（仅元数据/字节数，不读对话内容）。详细评估表见 `docs/fork/UPSTREAM.md` 2027-01-02 检查点。
-- **核心发现**：
-  - **P0 强烈建议跟进**：`205e512a`（#1417 Codex >256 MiB 压缩归档流式读取）——实测本机最大 Codex 归档解压 **266.87 MiB**，当前 fork 仅在 `rollout.js` 临时提到 512 MiB，Sessions 侧 `codex-rollout-parser.js:46` 仍停留在 256 MiB 上限导致跳过。
-  - **P1 建议跟进**：`01cb90e5`（#1434 午夜自动翻日）——核实 fork 既有 `useDayKey` 漏掉了 `useActivityHeatmap`（`now: mockNow` 跨午夜冻结）且缺少 `focus`/`visibilitychange` 即时校日；以及 5 个官方定价更新（`#1400/#1402/#1418/#1419/#1420`，其中 `#1402/#1418` 引入按时间分段费率，本机账本含 `workbuddy :: hy4`）。
-  - **P2 顺带/可选**：`54493a5b`（#1384 Pi 压缩/分支/usage 补计）、`5286a0ec`（#1393 Kimi 月额度修复）。
-  - **不跟进**：`61cd3cae`（重置雷达依赖官方云/第三方站且绑定桌宠与灵动岛，渐进式液态玻璃为高成本纯视觉）、`ff8121ab`（Antigravity CLI 路径当前未启用）、`078ebd4d`（官方自托管账号名）、4 个官方发布提交与 3 个非安全 Dependabot 分支。
-- **验证边界**：仅执行只读代码审查、`git apply --check` 干跑与只读本地文件大小/模型计数探针；未修改任何应用源码、未运行测试套件、未构建、未提交、未推送。
-- **下一步**：待用户确认是否启动下一集成轮（如先合入 P0 `#1417` + P1 午夜热力图修复 + 5 项定价更新 + `#1384`/`#1393`）。
-- **阻塞**：无。
+- **本轮授权**：用户要求在独立 `rust` 分支全量用 Rust 重写后端（解决 Node.js/V8 堆内存溢出问题），同时跟进值得跟进的官方更新并无人值守完成双系统新版本发布，且支持从原个人版应用端直接选择下载更新（不发布 npm、不写上游、不动 Actions、不覆盖安装本机应用）。
+- **核心架构与同步集成**：
+  - 新增 `rust-core/`（`tokentracker-server` v1.6.0），用 Rust + Axum + Reqwest（rustls）+ Bundled SQLite + Streaming Zstd 实现 CLI、本地 API、全部采集器与增量游标、会话索引、定价引擎、历史账本/明细持久化、WebDAV 同步、Session 同步、额度查询与代理跟随（零 Node.js 运行时依赖）。
+  - 集成并落地值得跟进的上游更新：`#1417`（Codex `.jsonl.zst` 流式解压上限 8 GiB，攻克本机 266.87 MiB 大归档）、`#1434`（Dashboard `useDayKey` 午夜自动翻日 + `focus`/`visibilitychange` + 热力图刷新）、`#1400/#1402/#1418/#1419/#1420`（新版模型与分段定时定价）、`#1384`（Pi 压缩/分支/`usage` 统计）、`#1393`（菜单栏显示与 Kimi 月额度 `usages` 适配）。
+  - macOS（`ServerManager.swift`）与 Windows（`EmbeddedServerLocator.cs` + `ServerManager.cs`）原生外壳改为优先启动零 Node 依赖的 `tokentracker-server(.exe)`；`build-personal-macos.py` 与 `verify-windows-package.cjs` 同步更新并在安装包内移除 Node 运行时。
+- **验证记录**（`rust` 分支，`391f4f49`）：
+  - `cargo test --manifest-path rust-core/Cargo.toml`：12/12 通过；`aarch64-apple-darwin` 与 `x86_64-pc-windows-gnu` Release 双目标交叉编译通过。
+  - 真实个人账本隔离副本一致性 + 双跑回归：Rust 与原 JS 在 Summary / Daily / Breakdown / Heatmap / Top-10 Projects / Devices / Report 全量零误差一致（`30,942,157,304` tokens，`\$7,349.931932`，`delta = 0.000000`）；首次同步处理 `18,677` 文件（含 266.87 MiB `.zst`）、写入 `2,011` 桶与 `1,541` 项目桶（`skipped_files = 0`），第二次连续同步写入 `0` 条（无重复计数）。
+  - `.NET` 测试：`194/194` 通过（含 `ServerManagerRustTests`）；`dashboard`：`lint` / `typecheck` / `validate:copy` (2641) / `validate:locale` (zh/zh-TW 100%) / `build` 全绿，vitest `184/187` 文件（`1578/1587`，其余 3 组为已移除官方账号功能的遗留套件）；`agent-docs-alignment`、`fork-official-root-guard`、`fork-native-paths`（12/12）通过。
+  - 最终安装包冒烟与校验：
+    - macOS arm64 DMG（`14,259,057` bytes，sha256 `8ccc6978c87f6fae483124986b08f52f46a624fcc4288dbba90697f480ea6d7a`）：只读挂载、验证 `EmbeddedServer` 仅含 `tokentracker-server` + `dashboard/dist`、隔离 HOME `:17897` 启动返回 `serverVersion: "1.6.0"`、未建 `~/.tokentracker`、子进程 `SIGTERM` 0.2s 干净退出。
+    - Windows x64 Setup（`357,137,875` bytes，sha256 `9356e1ed8b3440989bcbe992e1bdb3567fcf3e0a2ff2b0f2adebb7aa4e862e32`）：`verify-windows-package` 455 文件、零 Node 产物；Inno Setup 6.7.3（CrossOver `tt-inno10`）56.425s 编译完成；Wine `tt-smoke64` 隔离冒烟 `:17898` 返回 `serverVersion: "1.6.0"` 及 HTTP 200。**Windows 实机安装升级待用户实机升级验证。**
+  - 发布验证：GitHub Release `507397221`（tag `personal-v1.6.0`，`latest`）三资产大小一致，匿名 `releases/latest` + 匿名下载 `shasum -a 256 -c SHA256SUMS.txt` 逐字节校验通过，证据见 `docs/fork/evidence/release-1.6.0.json`。
+- **下一步**：用户可在现有 macOS / Windows 个人版中通过“检查更新”直接升级至 `personal-v1.6.0`（Rust 核心版），并可选择合并 `rust` 分支回 `main`。
+- **阻塞**：无（Windows 实机界面/托盘交互及真实坚果云与双机实时增量仍需在真机端体验验证）。
 
 ## 本轮：personal-v1.5.25 — Codex 五小时额度修复 + 三路上游批次（2026-12-29 至 12-30，Mac 侧）
 
